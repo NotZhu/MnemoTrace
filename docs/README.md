@@ -10,7 +10,7 @@ MnemoTrace 是面向 LLM 智能体的开源、自托管记忆引擎。本索引�
 
 1. 按[快速开始](../README.zh-CN.md#快速开始)启动服务、签发 API 密钥，并跑通一次写入和召回。
 2. 用 [HTTP API 接入指南](reference/http-api.md) 走完会话创建、异步写入、任务轮询和证据召回。
-3. 读[记忆引擎架构](architecture/memory.md)，理解空间、会话、事实、证据组和双时间轴。
+3. 读[记忆引擎架构](architecture/memory.md)，理解空间、会话、事实、事实来源和双时间轴。
 
 ## 按任务选择
 
@@ -30,7 +30,7 @@ MnemoTrace 是面向 LLM 智能体的开源、自托管记忆引擎。本索引�
 
 ### 引擎维护与评测
 
-- **理解引擎**：事实时间轴、证据组、写入与召回流程、擦除边界。见[记忆引擎架构](architecture/memory.md)；测试入口见[验证依据](architecture/memory.md#验证依据)。
+- **理解引擎**：事实时间轴、事实来源、写入与召回流程、擦除边界。见[记忆引擎架构](architecture/memory.md)；测试入口见[验证依据](architecture/memory.md#验证依据)。
 - **运行评测**：数据集、命令、指标和发布校验。见[评测指南](../eval/README.md)。
 
 ## 阅读约定

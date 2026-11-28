@@ -156,7 +156,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Session
-         * @description 擦除会话原文、任务及失去独立证据的抽取事实。
+         * @description 擦除会话、原文、写入任务和摘要。抽取事实在最后一个来源被擦除时撤下。
          */
         delete: operations["deleteSession"];
         options?: never;
@@ -414,7 +414,7 @@ export interface components {
     schemas: {
         /**
          * CutoffTriggerResponse
-         * @description 一次设置或提前事实截止的可见依据，无来源时返回空数组。
+         * @description 一次设置或调整事实截止的可见依据，无来源时返回空数组。
          */
         CutoffTriggerResponse: {
             /** Fact Id */

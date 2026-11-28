@@ -115,7 +115,7 @@ async def get_session(
 async def delete_session(
     space_id: ResourceId, session_id: ResourceId, storage: AuthorizedStorage
 ) -> Response:
-    """擦除会话原文、任务及失去独立证据的抽取事实。"""
+    """擦除会话、原文、写入任务和摘要。抽取事实在最后一个来源被擦除时撤下。"""
     identifier = SessionId(session_id)
     async with storage.maintenance_session(SpaceId(space_id)) as writer:
         if not await writer.has_session(identifier):

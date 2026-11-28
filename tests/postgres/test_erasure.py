@@ -90,7 +90,7 @@ def test_only_sensitivity_and_erasure_prune_the_stored_profile(
             async with storage.session(scope.id, write=True) as writer:
                 revised = {
                     "sensitive": replace(first, sensitive=True),
-                    "cutoff": first.close(valid_until=35.0, cutoff_recorded_at=40.0),
+                    "cutoff": replace(first, invalid_at=35.0, expired_at=40.0),
                     "labels": replace(first, labels=(Label("technology"),)),
                 }[change]
                 await writer.save_facts((revised,), changed_at=40.0)
@@ -126,12 +126,16 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
             async with storage.session(sibling.id, write=True) as writer:
                 await writer.register_session(removed.session_id)
                 await writer.append_messages((replace(removed, space_id=sibling.id),))
-            old = fact(
-                subject,
-                "old",
-                text="删除标记",
-                provenance=(removed.id, kept.id),
-            ).close(valid_until=18.0, cutoff_recorded_at=20.0)
+            old = replace(
+                fact(
+                    subject,
+                    "old",
+                    text="删除标记",
+                    provenance=(removed.id,),
+                ),
+                invalid_at=18.0,
+                expired_at=20.0,
+            )
             future = replace(
                 fact(subject, "future", text="删除标记", provenance=(removed.id,)),
                 valid_at=120.0,
@@ -139,8 +143,9 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
             previous = fact(
                 subject, "survivor", text="保留标记", provenance=(removed.id,)
             )
-            corrected = replace(previous, provenance=(kept.id,))
-            survivor = replace(corrected, sensitive=True)
+            survivor = replace(
+                previous, provenance=(removed.id, kept.id), sensitive=True
+            )
             manual = fact(subject, "manual", text="手工擦除")
             profile = Profile(
                 scope.id,
@@ -158,11 +163,6 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                 await writer.append_messages((removed, kept))
                 await writer.save_facts((old, future, manual), changed_at=25.0)
                 await writer.save_facts((previous,), changed_at=25.0)
-                await writer.save_facts(
-                    (corrected,),
-                    changed_at=30.0,
-                    support_groups={corrected.id: ((kept.id,),)},
-                )
                 await writer.save_facts((survivor,), changed_at=40.0)
                 await writer.save_profile(profile)
                 await writer.upsert_vectors(
@@ -210,14 +210,13 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                 assert await reader.get_facts(
                     (old.id, future.id, manual.id, survivor.id)
                 ) == {
-                    survivor.id: survivor,
+                    survivor.id: replace(survivor, provenance=(kept.id,)),
                 }
                 assert await reader.get_salience((survivor.id,)) == {
                     survivor.id: reinforced
                 }
                 assert await reader.list_fact_changes(old.id) == ()
-                (change,) = await reader.list_fact_changes(survivor.id)
-                assert (change.before, change.after) == (corrected, survivor)
+                assert await reader.list_fact_changes(survivor.id) == ()
                 assert (
                     await reader.search_lexical(
                         "删除",
@@ -242,10 +241,10 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
     run(exercise())
 
 
-def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
+def test_erasure_keeps_cross_session_sources_and_cleans_cutoff_audit(
     database: PgDatabase,
 ) -> None:
-    """触发事实有独立来源时仍存续，已擦除的截止审计和不完整证据组一起清理。"""
+    """逐个清理跨会话的原文引用，最后一个来源被擦除时撤下抽取事实。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -256,15 +255,12 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
             original = message(scope, "original", session=SessionId("original"))
             erased = message(scope, "erased")
             joint = message(scope, "joint", session=SessionId("kept"))
-            independent = message(scope, "independent", session=joint.session_id)
             old = replace(
                 fact(subject, "old", provenance=(original.id,)), valid_at=10.0
             )
-            closed = old.close(valid_until=20.0, cutoff_recorded_at=25.0)
+            closed = replace(old, invalid_at=20.0, expired_at=25.0)
             cause = replace(
-                fact(
-                    subject, "cause", provenance=(erased.id, joint.id, independent.id)
-                ),
+                fact(subject, "cause", provenance=(erased.id, joint.id, erased.id)),
                 valid_at=23.0,
             )
             successor = replace(fact(subject, "successor"), valid_at=20.0)
@@ -272,7 +268,6 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
                 CutoffTrigger(cause.id, 23.0, (erased.id, joint.id)),
                 CutoffTrigger(successor.id, 20.0),
             )
-            groups = ((erased.id, joint.id), (independent.id,))
             async with storage.session(scope.id, write=True) as writer:
                 for session_id in (
                     original.session_id,
@@ -280,22 +275,18 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
                     joint.session_id,
                 ):
                     await writer.register_session(session_id)
-                await writer.append_messages((original, erased, joint, independent))
+                await writer.append_messages((original, erased, joint))
                 await writer.upsert_entity(subject)
                 await writer.save_facts((old, cause), changed_at=23.0)
                 await writer.save_facts(
-                    (closed, cause, successor),
+                    (closed, successor),
                     changed_at=25.0,
-                    support_groups={cause.id: groups},
                     cutoff_triggers={old.id: triggers},
                 )
-                await writer.save_facts(
-                    (cause,), changed_at=26.0, support_groups={cause.id: groups}
-                )
-                assert len(await writer.list_fact_changes(cause.id)) == 2
-                assert await writer.get_fact_support_groups((cause.id,)) == {
-                    cause.id: groups
-                }
+                assert await writer.save_facts((cause,), changed_at=26.0) == ()
+                assert len(await writer.list_fact_changes(cause.id)) == 1
+                assert await writer.get_fact(cause.id) == cause
+                assert cause.provenance == (erased.id, joint.id)
                 assert (await writer.list_fact_changes(old.id))[
                     0
                 ].cutoff_triggers == triggers
@@ -305,19 +296,13 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
                 assert (
                     await writer.delete_session_data(erased.session_id) == frozenset()
                 )
-                assert await writer.get_fact_support_groups((cause.id,)) == {
-                    cause.id: ((independent.id,),),
-                }
                 assert await writer.get_fact(cause.id) == replace(
-                    cause, provenance=(independent.id,)
+                    cause, provenance=(joint.id,)
                 )
                 assert await writer.get_fact(old.id) == closed
                 assert await writer.get_fact(successor.id) == successor
-                assert await writer.get_messages(
-                    (erased.id, joint.id, independent.id)
-                ) == {
-                    joint.id: joint,
-                    independent.id: independent,
+                assert await writer.get_messages((erased.id, joint.id)) == {
+                    joint.id: joint
                 }
                 (remaining_change,) = await writer.list_fact_changes(old.id)
                 assert remaining_change.before is None
@@ -330,6 +315,12 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
                     embedding_space="v1",
                 )
                 assert hits == ((cause.id, 1.0),)
+            async with storage.session(scope.id, write=True) as writer:
+                assert await writer.delete_session_data(joint.session_id) == frozenset(
+                    (cause.id,)
+                )
+                assert await writer.get_fact(cause.id) is None
+                assert await writer.get_fact(old.id) == closed
 
     run(exercise())
 

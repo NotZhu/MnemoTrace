@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from ..domain.entity import Entity
 from ..domain.fact import Fact, intervals_disjoint
 from ..domain.ids import EntityId, FactId
-from ..ports.storage import CutoffTrigger, SupportGroups, flatten_support_groups
+from ..ports.storage import CutoffTrigger
 from .adjudication import FactComparison, FactPair, PreparedFact, Verdict
 
 
@@ -16,7 +16,6 @@ class FactWrites:
     """保存供写入用例提交的事实和实际需要的依赖。"""
 
     facts: tuple[Fact, ...]
-    support_groups: Mapping[FactId, SupportGroups]
     cutoff_triggers: Mapping[FactId, tuple[CutoffTrigger, ...]]
     entities: tuple[Entity, ...]
     vectors: Mapping[FactId, tuple[float, ...]]
@@ -36,17 +35,14 @@ def calculate_fact_writes(
     comparisons: Sequence[FactComparison],
     *,
     existing_facts: Mapping[FactId, Fact],
-    existing_support_groups: Mapping[FactId, SupportGroups],
     changed_at: float,
 ) -> FactWrites:
-    """根据固定裁决和最新证据组计算待保存的事实快照。
+    """根据固定裁决和当前事实快照计算待保存的变更。
 
     Args:
         prepared: 按输入顺序排列的候选事实。
         comparisons: 按原配对顺序排列的比较结果。
         existing_facts: 构造比较时使用的旧事实快照。
-        existing_support_groups: 同一写会话中重复或矛盾裁决涉及的旧事实证据组。
-            无来源的事实对应空元组。
         changed_at: 本次审计变更时刻。首次获知截止的时刻另受各事实录入时间约束。
 
     Returns:
@@ -70,7 +66,6 @@ def calculate_fact_writes(
         incoming,
         targets,
         existing_facts,
-        existing_support_groups,
         suspended,
         changed_at,
     )
@@ -78,7 +73,6 @@ def calculate_fact_writes(
 
     # 为可写入的新事实组装最终快照及所需的证据、实体和向量。
     updated: dict[FactId, Fact] = {}
-    support_groups: dict[FactId, SupportGroups] = {}
     entities: dict[EntityId, Entity] = {}
     vectors: dict[FactId, tuple[float, ...]] = {}
     for item in prepared:
@@ -90,7 +84,6 @@ def calculate_fact_writes(
                 if snapshot.invalid_at is not None
                 else snapshot
             )
-            support_groups[fact.id] = (fact.provenance,)
             vectors[fact.id] = item.vector
             for entity in item.entities:
                 entities.setdefault(entity.id, entity)
@@ -103,17 +96,20 @@ def calculate_fact_writes(
         final_fact = updated.get(target, facts[target])
         if not _covers_interval(incoming[source], final_fact):
             continue
-        _append_support(
+        evidence = incoming[source].fact
+        merged = replace(
             final_fact,
-            incoming[source].fact,
-            existing_support_groups,
-            updated,
-            support_groups,
+            provenance=(*final_fact.provenance, *evidence.provenance),
+            sensitive=final_fact.sensitive or evidence.sensitive,
+            profile_groups=tuple(
+                sorted(set(final_fact.profile_groups) | set(evidence.profile_groups))
+            ),
         )
+        if merged != final_fact:
+            updated[target] = merged
 
     return FactWrites(
         tuple(updated.values()),
-        support_groups,
         cutoff_triggers,
         tuple(entities.values()),
         vectors,
@@ -197,7 +193,6 @@ def _resolve_cutoffs(
     incoming: Mapping[FactId, PreparedFact],
     targets: Mapping[FactId, FactId],
     existing: Mapping[FactId, Fact],
-    groups: Mapping[FactId, SupportGroups],
     suspended: set[FactId],
     changed_at: float,
 ) -> tuple[dict[FactId, Fact], dict[FactId, tuple[CutoffTrigger, ...]], set[FactId]]:
@@ -234,7 +229,7 @@ def _resolve_cutoffs(
             confirmed_support_targets.clear()
             continue
         closed: dict[FactId, Fact] = {}
-        triggers = _apply_cutoffs(cutoffs, facts, incoming, groups, closed, changed_at)
+        triggers = _apply_cutoffs(cutoffs, facts, incoming, closed, changed_at)
         rechecked_support_targets = {
             source: target
             for source, target in pending_support_targets.items()
@@ -327,45 +322,10 @@ def _project_conflicts(
     ], uncertain
 
 
-def _append_support(
-    fact: Fact,
-    evidence: Fact,
-    existing_support_groups: Mapping[FactId, SupportGroups],
-    updated: dict[FactId, Fact],
-    support_groups: dict[FactId, SupportGroups],
-) -> None:
-    target = fact.id
-    groups = (
-        support_groups[target]
-        if target in support_groups
-        else existing_support_groups[target]
-    )
-    sensitive = fact.sensitive or evidence.sensitive
-    profile_groups = tuple(
-        sorted(set(fact.profile_groups) | set(evidence.profile_groups))
-    )
-    members = frozenset(evidence.provenance)
-    if any(frozenset(existing) == members for existing in groups):
-        if sensitive != fact.sensitive or profile_groups != fact.profile_groups:
-            updated[target] = replace(
-                fact, sensitive=sensitive, profile_groups=profile_groups
-            )
-        return
-    groups = (*groups, evidence.provenance)
-    support_groups[target] = groups
-    updated[target] = replace(
-        fact,
-        provenance=flatten_support_groups(groups),
-        sensitive=sensitive,
-        profile_groups=profile_groups,
-    )
-
-
 def _apply_cutoffs(
     cutoffs: Sequence[_Cutoff],
     facts: Mapping[FactId, Fact],
     incoming: Mapping[FactId, PreparedFact],
-    existing_support_groups: Mapping[FactId, SupportGroups],
     updated: dict[FactId, Fact],
     changed_at: float,
 ) -> dict[FactId, tuple[CutoffTrigger, ...]]:
@@ -389,18 +349,19 @@ def _apply_cutoffs(
             )
             if source is None:
                 continue
-            group = source.fact.provenance
+            source_ids = source.fact.provenance
         else:
-            groups = existing_support_groups[later_id]
-            group = groups[0] if groups else ()
-        valid_end = cutoff.valid_end
-        updated[earlier_id] = (
-            earlier.close(
-                valid_until=valid_end,
-                cutoff_recorded_at=max(changed_at, earlier.recorded_at),
-            )
-            if earlier.invalid_at is None
-            else earlier.shorten_validity(valid_end)
+            source_ids = facts[later_id].provenance
+        updated[earlier_id] = replace(
+            earlier,
+            invalid_at=cutoff.valid_end,
+            expired_at=(
+                earlier.expired_at
+                if earlier.expired_at is not None
+                else max(changed_at, earlier.recorded_at)
+            ),
         )
-        triggers[earlier_id].append(CutoffTrigger(later_id, valid_end, group))
+        triggers[earlier_id].append(
+            CutoffTrigger(later_id, cutoff.valid_end, source_ids)
+        )
     return {fact_id: tuple(items) for fact_id, items in triggers.items()}

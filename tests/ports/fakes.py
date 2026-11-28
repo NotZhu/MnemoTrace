@@ -46,8 +46,6 @@ from mnemotrace.ports.storage import (
     SessionUnavailable,
     SpaceSession,
     SpaceUnavailable,
-    SupportGroups,
-    flatten_support_groups,
     validate_cutoff_triggers,
     validate_embedding_dimension,
 )
@@ -123,7 +121,6 @@ class FakeSpaceSession:
         self._fact_salience: dict[FactId, FactSalience] = {}
         self._entities: dict[EntityId, Entity] = {}
         self._profile: Profile | None = None
-        self._groups: dict[FactId, SupportGroups] = {}
         self._changes: list[tuple[FactChange, frozenset[MessageId]]] = []
         self._change_cursors = count(1)
         self._vectors: dict[str, dict[FactId, _CosineVector]] = {}
@@ -275,29 +272,11 @@ class FakeSpaceSession:
             if message_id in self._messages
         }
 
-    async def get_fact_support_groups(
-        self, fact_ids: Sequence[FactId]
-    ) -> Mapping[FactId, SupportGroups]:
-        """读取现有事实的证据组。
-
-        Args:
-            fact_ids: 待查事实标识。
-
-        Returns:
-            以现有事实标识为键的证据组映射。
-        """
-        return {
-            fact_id: self._groups[fact_id]
-            for fact_id in fact_ids
-            if fact_id in self._facts
-        }
-
     async def save_facts(
         self,
         facts: Sequence[Fact],
         *,
         changed_at: float,
-        support_groups: Mapping[FactId, SupportGroups] | None = None,
         cutoff_triggers: Mapping[FactId, tuple[CutoffTrigger, ...]] | None = None,
     ) -> tuple[FactChange, ...]:
         """保存事实快照并记录实际变化。
@@ -305,7 +284,6 @@ class FakeSpaceSession:
         Args:
             facts: 待保存的事实快照。
             changed_at: 写入变更记录的 UTC epoch 秒。
-            support_groups: 需要替换的完整证据组。
             cutoff_triggers: 按裁决顺序排列的截止触发项。
 
         Returns:
@@ -316,13 +294,9 @@ class FakeSpaceSession:
         """
         changed_at = timestamp(changed_at, "changed_at", DomainError)
         pending = {fact.id: fact for fact in facts}
-        groups_by_id = support_groups or {}
         triggers_by_id = cutoff_triggers or {}
-        if (
-            len(pending) != len(facts)
-            or (groups_by_id.keys() | triggers_by_id.keys()) - pending.keys()
-        ):
-            raise ValueError("证据组及截止触发信息须属于本批唯一的事实")
+        if len(pending) != len(facts) or triggers_by_id.keys() - pending.keys():
+            raise ValueError("截止触发信息须属于本批唯一的事实")
         causes = ChainMap(pending, self._facts)
         changes = []
         for fact in facts:
@@ -341,36 +315,18 @@ class FakeSpaceSession:
                 or set(fact.provenance) - self._messages.keys()
             ):
                 raise ValueError("事实引用的实体和来源须在绑定空间内存在")
-            old_groups = self._groups.get(fact.id)
-            groups = groups_by_id.get(fact.id)
-            if groups is None:
-                if before is not None and before.provenance != fact.provenance:
-                    raise ValueError("改变已有事实的来源须提供完整证据组")
-                groups = (
-                    old_groups
-                    if old_groups is not None
-                    else ((fact.provenance,) if fact.provenance else ())
-                )
-            if (
-                any(not group for group in groups)
-                or flatten_support_groups(groups) != fact.provenance
-            ):
-                raise ValueError("证据组须非空且展开后与事实来源一致")
             triggers = triggers_by_id.get(fact.id, ())
             validate_cutoff_triggers(
                 before, fact, triggers, causes, existing_causes=self._facts
             )
-            if before == fact and groups == old_groups:
+            if before == fact:
                 continue
-            changes.append((before, fact, groups, triggers))
+            changes.append((before, fact, triggers))
 
         saved = []
-        for before, fact, groups, triggers in changes:
+        for before, fact, triggers in changes:
             self._facts[fact.id] = fact
-            self._groups[fact.id] = groups
             sources = frozenset(fact.provenance)
-            if before is not None:
-                sources = sources.union(before.provenance)
             for trigger in triggers:
                 sources = sources.union(trigger.source_message_ids)
             change = FactChange(
@@ -575,7 +531,6 @@ class FakeSpaceSession:
             self._fact_revision += 1
         for fact_id in deleted:
             del self._facts[fact_id]
-            del self._groups[fact_id]
             self._fact_salience.pop(fact_id, None)
         for vectors in self._vectors.values():
             for fact_id in deleted:
@@ -606,18 +561,16 @@ class FakeSpaceSession:
             if message.session_id == session_id
         }
         deleted: set[FactId] = set()
-        for fact_id, groups in self._groups.items():
-            remaining = tuple(group for group in groups if messages.isdisjoint(group))
-            if remaining == groups:
+        for fact_id, fact in self._facts.items():
+            remaining = tuple(
+                source for source in fact.provenance if source not in messages
+            )
+            if remaining == fact.provenance:
                 continue
-            fact = self._facts[fact_id]
             if not remaining and fact.source is Source.EXTRACTED:
                 deleted.add(fact_id)
-                continue
-            self._groups[fact_id] = remaining
-            self._facts[fact_id] = replace(
-                fact, provenance=flatten_support_groups(remaining)
-            )
+            else:
+                self._facts[fact_id] = replace(fact, provenance=remaining)
         await self.delete_facts(tuple(deleted))
         self._changes = [
             (change, sources)
@@ -640,7 +593,6 @@ class FakeSpaceSession:
         self._message_positions.clear()
         self._sessions.clear()
         self._facts.clear()
-        self._groups.clear()
         self._fact_salience.clear()
         self._entities.clear()
         self._profile = None

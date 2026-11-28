@@ -219,8 +219,11 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
         clock = FakeClock()
         now = clock.now()
         reference_time = now - 10.0
-        closed = replace(_FACT, id=FactId("closed")).close(
-            valid_until=reference_time, cutoff_recorded_at=reference_time
+        closed = replace(
+            _FACT,
+            id=FactId("closed"),
+            invalid_at=reference_time,
+            expired_at=reference_time,
         )
         future = replace(_FACT, id=FactId("future"), valid_at=reference_time + 5.0)
         sensitive = replace(_FACT, id=FactId("sensitive"), sensitive=True)
@@ -284,8 +287,8 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
         clock = FakeClock()
         write_time = clock.now()
         reference_time = write_time - 10.0
-        fact = _FACT.close(
-            valid_until=reference_time + 5.0, cutoff_recorded_at=reference_time
+        fact = replace(
+            _FACT, invalid_at=reference_time + 5.0, expired_at=reference_time
         )
         await storage.create_space(_SPACE)
         async with storage.session(_SPACE.id, write=True) as session:
@@ -401,7 +404,9 @@ def test_fact_query_time_filters_and_cursor() -> None:
             labels=(food,),
             provenance=(message.id,),
             source=Source.EXTRACTED,
-        ).close(valid_until=100.0, cutoff_recorded_at=100.0)
+            invalid_at=100.0,
+            expired_at=100.0,
+        )
         current = replace(
             _FACT,
             id=FactId("b"),
@@ -410,9 +415,7 @@ def test_fact_query_time_filters_and_cursor() -> None:
             provenance=(message.id,),
             source=Source.EXTRACTED,
         )
-        unknown_end = replace(_FACT, id=FactId("c")).close(
-            valid_until=90.0, cutoff_recorded_at=100.0
-        )
+        unknown_end = replace(_FACT, id=FactId("c"), invalid_at=90.0, expired_at=100.0)
         future = replace(
             _FACT,
             id=FactId("d"),
@@ -514,7 +517,7 @@ def test_profile_retains_valid_entries_after_fact_updates() -> None:
             await session.save_facts((labeled,), changed_at=30.0)
             assert await session.get_profile() == saved
 
-            closed = labeled.close(valid_until=50.0, cutoff_recorded_at=40.0)
+            closed = replace(labeled, invalid_at=50.0, expired_at=40.0)
             await session.save_facts((closed,), changed_at=40.0)
             before = await read_visible_profile(session, reference_time=49.0)
             assert before is not None and before.data[group] == (expires, remains)
@@ -644,7 +647,7 @@ def test_validate_cutoff_trigger_sources(
 ) -> None:
     """来源必须属于写入后的触发事实，原先无来源的已有事实允许省略。"""
     cutoff_at = 20.0
-    closed = _FACT.close(valid_until=cutoff_at, cutoff_recorded_at=30.0)
+    closed = replace(_FACT, invalid_at=cutoff_at, expired_at=30.0)
     cause = replace(
         _FACT,
         id=FactId("cause"),
@@ -686,7 +689,7 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
         await storage.create_space(_SPACE)
         cutoff, published_at = 40.0, 50.0
         original = replace(_FACT, valid_at=20.0)
-        closed = original.close(valid_until=cutoff, cutoff_recorded_at=published_at)
+        closed = replace(original, invalid_at=cutoff, expired_at=published_at)
         successor = replace(
             original,
             id=FactId("successor"),
@@ -785,8 +788,12 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             content="喜欢喝茶，也喜欢看书",
         )
         withdrawn = replace(
-            _FACT, source=Source.EXTRACTED, provenance=(removed.id, kept.id)
-        ).close(valid_until=18.0, cutoff_recorded_at=18.0)
+            _FACT,
+            source=Source.EXTRACTED,
+            provenance=(removed.id,),
+            invalid_at=18.0,
+            expired_at=18.0,
+        )
         scheduled = replace(
             _FACT,
             id=FactId("scheduled"),
@@ -804,7 +811,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             source=Source.EXTRACTED,
             provenance=(removed.id,),
         )
-        correction = replace(old, provenance=(kept.id,))
+        correction = replace(old, provenance=(removed.id, kept.id))
         current = replace(correction, labels=(Label("hobbies"),))
         profile = Profile(
             _SPACE.id, {"偏好": (ProfileEntry("喝茶", (withdrawn.id,)),)}, 25.0
@@ -820,7 +827,6 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             await session.save_facts(
                 (correction,),
                 changed_at=20.0,
-                support_groups={correction.id: ((kept.id,),)},
             )
             await session.save_facts((current,), changed_at=25.0)
             await session.save_salience(
@@ -844,16 +850,12 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             assert await session.get_messages((removed.id, kept.id)) == {kept.id: kept}
             assert await session.get_facts(
                 (withdrawn.id, scheduled.id, current.id)
-            ) == {current.id: current}
+            ) == {current.id: replace(current, provenance=(kept.id,))}
             assert await session.get_salience((withdrawn.id, current.id)) == {
                 current.id: reinforced
             }
             assert await session.list_fact_changes(withdrawn.id) == ()
-            (retained_change,) = await session.list_fact_changes(current.id)
-            assert (retained_change.before, retained_change.after) == (
-                correction,
-                current,
-            )
+            assert await session.list_fact_changes(current.id) == ()
             assert (
                 await session.search_lexical(
                     "茶",

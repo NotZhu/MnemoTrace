@@ -62,7 +62,7 @@ def test_resolving_known_comparisons_ignores_pair_orientation() -> None:
         }
 
         updated = ComparisonCandidates(
-            {old.id: old.close(valid_until=30.0, cutoff_recorded_at=100.0)}, (reverse,)
+            {old.id: replace(old, invalid_at=30.0, expired_at=100.0)}, (reverse,)
         )
         assert (
             resolve_known_comparisons(prepared[:1], updated, previous, decisions) == {}

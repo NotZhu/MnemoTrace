@@ -45,9 +45,6 @@ def _decide(
         prepared,
         decisions,
         existing_facts={item.id: item for item in old},
-        existing_support_groups={
-            item.id: (item.provenance,) if item.provenance else () for item in old
-        },
         changed_at=110.0,
     )
 
@@ -76,7 +73,7 @@ def test_duplicate_fact_merges_profile_groups_and_keeps_its_identity() -> None:
     )
 
 
-def test_duplicates_choose_one_stable_target_and_keep_independent_groups() -> None:
+def test_duplicates_choose_one_stable_target_and_merges_sources() -> None:
     """重复只更新录入时间和 ID 排在最前的旧事实。"""
     old, repeat, same_group = _prepare(
         candidate("old"),
@@ -102,9 +99,6 @@ def test_duplicates_choose_one_stable_target_and_keep_independent_groups() -> No
     assert result.facts == (
         replace(selected, provenance=(*selected.provenance, *repeat.fact.provenance)),
     )
-    assert result.support_groups == {
-        selected.id: (selected.provenance, repeat.fact.provenance)
-    }
     assert not result.cutoff_triggers and not result.vectors
     assert result.entities == ()
 
@@ -118,7 +112,6 @@ def test_later_confirmation_cannot_support_original_start() -> None:
         FactComparison((late.fact.id, first.fact.id), "duplicate"),
     )
     assert result.facts == ()
-    assert result.support_groups == {}
 
 
 @pytest.mark.parametrize(
@@ -152,12 +145,8 @@ def test_duplicate_evidence_must_cover_original_end(
                 old.fact, provenance=(*old.fact.provenance, *repeat.fact.provenance)
             ),
         )
-        assert result.support_groups == {
-            old.fact.id: (old.fact.provenance, repeat.fact.provenance)
-        }
     else:
         assert result.facts == ()
-        assert result.support_groups == {}
 
 
 def test_duplicate_relation_is_not_transitive() -> None:
@@ -172,9 +161,9 @@ def test_duplicate_relation_is_not_transitive() -> None:
         FactComparison((second.fact.id, third.fact.id), "duplicate"),
     )
     assert [fact.id for fact in result.facts] == [first.fact.id, third.fact.id]
-    assert result.support_groups[first.fact.id] == (
-        first.fact.provenance,
-        second.fact.provenance,
+    assert result.facts[0].provenance == (
+        *first.fact.provenance,
+        *second.fact.provenance,
     )
     assert set(result.vectors) == {first.fact.id, third.fact.id}
 
@@ -195,9 +184,9 @@ def test_unknown_allows_direct_support_of_existing_fact_only() -> None:
         FactComparison((repeat.fact.id, other.fact.id), "unknown"),
     )
     assert [fact.id for fact in result.facts] == [original.fact.id]
-    assert result.support_groups[original.fact.id] == (
-        original.fact.provenance,
-        repeat.fact.provenance,
+    assert result.facts[0].provenance == (
+        *original.fact.provenance,
+        *repeat.fact.provenance,
     )
     assert result.cutoff_triggers == {}
 
@@ -246,10 +235,13 @@ def test_termination_and_multiple_cutoffs_use_actual_application_order() -> None
     )
 
 
-def test_bounded_conflict_closes_old_fact_at_later_start() -> None:
-    """已有事实被后生效的有限冲突截止，旧区间不再恢复。"""
+@pytest.mark.parametrize("old_end", (15.0, 20.0, 50.0))
+def test_bounded_conflict_updates_cutoff_only_for_overlapping_facts(
+    old_end: float,
+) -> None:
+    """后生效的冲突按其起点截断，截止处相接或错开的事实保持原区间。"""
     old, later = _prepare(
-        candidate("old", start=10.0, end=50.0, text="从 10 至 50 秒默认用英文"),
+        candidate("old", start=10.0, end=old_end, text="此前默认用英文"),
         candidate(
             "later",
             start=20.0,
@@ -261,6 +253,11 @@ def test_bounded_conflict_closes_old_fact_at_later_start() -> None:
     result = _decide(
         (later,), (old.fact,), FactComparison((later.fact.id, old.fact.id), "conflict")
     )
+    if old_end <= 20.0:
+        assert result.facts == (replace(later.fact, expired_at=110.0),)
+        assert result.cutoff_triggers == {}
+        return
+
     assert {fact.id: (fact.valid_at, fact.invalid_at) for fact in result.facts} == {
         old.fact.id: (10.0, 20.0),
         later.fact.id: (20.0, 30.0),
@@ -268,15 +265,24 @@ def test_bounded_conflict_closes_old_fact_at_later_start() -> None:
     assert result.cutoff_triggers[old.fact.id] == (
         CutoffTrigger(later.fact.id, 20.0, later.fact.provenance),
     )
+    assert next(fact for fact in result.facts if fact.id == old.fact.id).expired_at == (
+        old.fact.expired_at
+    )
 
 
 @pytest.mark.parametrize(
     "nearest_first", [True, False], ids=["nearest-first", "nearest-last"]
 )
 def test_earliest_existing_successor_closes_backfill(nearest_first: bool) -> None:
-    """补录只记录最早生效的已有冲突事实及其证据组。"""
+    """补录只记录最早生效的已有冲突事实及其全部来源。"""
     nearest, latest, historical = _prepare(
-        candidate("nearest", start=60.0, end=80.0, text="60 至 80 秒期间默认用英文"),
+        candidate(
+            "nearest",
+            start=60.0,
+            end=80.0,
+            text="60 至 80 秒期间默认用英文",
+            other_evidence=(MessageId("confirmation"),),
+        ),
         candidate("latest", start=80.0, text="从 80 秒起默认用日文"),
         candidate("historical", start=20.0, text="从 20 秒起默认用中文"),
     )
@@ -319,10 +325,6 @@ def test_cutoff_enables_duplicate_evidence_to_cover_final_interval() -> None:
     updated = next(fact for fact in result.facts if fact.id == original.fact.id)
     assert updated.invalid_at == 30.0
     assert updated.provenance == (*original.fact.provenance, *matching.fact.provenance)
-    assert result.support_groups[original.fact.id] == (
-        original.fact.provenance,
-        matching.fact.provenance,
-    )
     assert result.cutoff_triggers[original.fact.id] == (
         CutoffTrigger(termination.fact.id, 30.0, termination.fact.provenance),
     )
@@ -385,8 +387,8 @@ def test_batch_change_keeps_disjoint_facts_and_uses_later_evidence() -> None:
     )
 
 
-def test_projected_cutoff_uses_the_compared_support_group() -> None:
-    """归并到较早代表后，截止归因仍引用实际参与比较的独立证据组。"""
+def test_projected_cutoff_uses_the_compared_candidate_sources() -> None:
+    """归并到较早代表后，截止归因仍引用实际参与比较的候选原文。"""
     old, representative, corroboration = _prepare(
         candidate("old", start=10.0),
         candidate("representative", start=20.0),
@@ -398,10 +400,9 @@ def test_projected_cutoff_uses_the_compared_support_group() -> None:
         FactComparison((representative.fact.id, corroboration.fact.id), "duplicate"),
         FactComparison((corroboration.fact.id, old.fact.id), "conflict"),
     )
-    assert result.support_groups[representative.fact.id] == (
-        representative.fact.provenance,
-        corroboration.fact.provenance,
-    )
+    assert next(
+        fact for fact in result.facts if fact.id == representative.fact.id
+    ).provenance == (*representative.fact.provenance, *corroboration.fact.provenance)
     assert result.cutoff_triggers == {
         old.fact.id: (
             CutoffTrigger(representative.fact.id, 20.0, corroboration.fact.provenance),
@@ -433,9 +434,7 @@ def test_cutoff_requires_support_retained_by_new_representative(
     result = _decide((representative, alias, later), (old.fact,), *comparisons)
     saved = {fact.id: fact for fact in result.facts}
     assert saved[representative.fact.id].invalid_at == 40.0
-    assert result.support_groups[representative.fact.id] == (
-        representative.fact.provenance,
-    )
+    assert saved[representative.fact.id].provenance == representative.fact.provenance
     if direct_conflict:
         assert saved[old.fact.id].invalid_at == 20.0
         assert result.cutoff_triggers[old.fact.id] == (
@@ -480,9 +479,9 @@ def test_newly_covering_support_can_trigger_a_cutoff(
     if closes_representative:
         assert saved[representative.fact.id].invalid_at == 40.0
         assert saved[old.fact.id].invalid_at == 20.0
-        assert result.support_groups[representative.fact.id] == (
-            representative.fact.provenance,
-            alias.fact.provenance,
+        assert saved[representative.fact.id].provenance == (
+            *representative.fact.provenance,
+            *alias.fact.provenance,
         )
         assert result.cutoff_triggers[old.fact.id] == (
             CutoffTrigger(representative.fact.id, 20.0, alias.fact.provenance),
@@ -490,14 +489,14 @@ def test_newly_covering_support_can_trigger_a_cutoff(
     else:
         assert saved[representative.fact.id].invalid_at is None
         assert old.fact.id not in saved
-        assert result.support_groups[representative.fact.id] == (
-            representative.fact.provenance,
+        assert (
+            saved[representative.fact.id].provenance == representative.fact.provenance
         )
         assert result.cutoff_triggers == {}
 
 
 def test_newly_covering_support_can_enable_an_earlier_cutoff() -> None:
-    """后继先确认较新的证据组，再沿时间线确认较早的证据组。"""
+    """后继先确认较新的候选来源，再沿时间线确认较早的候选来源。"""
     old, first, first_alias, second, second_alias, latest = _prepare(
         candidate("old", start=10.0, text="用户默认用法文"),
         candidate("first", start=20.0, text="用户默认用英文"),
@@ -559,13 +558,12 @@ def test_duplicate_evidence_requires_a_surviving_independent_cutoff(
     if disputed:
         assert set(saved) == {first.fact.id, earlier.fact.id}
         assert saved[first.fact.id] == first.fact
-        assert result.support_groups[first.fact.id] == (first.fact.provenance,)
         assert not result.cutoff_triggers
     else:
         assert saved[first.fact.id].invalid_at == 35.0
-        assert result.support_groups[first.fact.id] == (
-            first.fact.provenance,
-            first_alias.fact.provenance,
+        assert saved[first.fact.id].provenance == (
+            *first.fact.provenance,
+            *first_alias.fact.provenance,
         )
         assert result.cutoff_triggers[first.fact.id][-1] == CutoffTrigger(
             earlier.fact.id, 35.0, earlier.fact.provenance

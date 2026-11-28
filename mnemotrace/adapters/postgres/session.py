@@ -1,8 +1,7 @@
 """实现空间行锁保护下的写入和清理。"""
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from itertools import groupby
+from dataclasses import replace
 
 from psycopg import DataError, sql
 from psycopg.rows import args_row
@@ -28,8 +27,6 @@ from ...ports.storage import (
     FactChange,
     SessionRegistration,
     SessionUnavailable,
-    SupportGroups,
-    flatten_support_groups,
     validate_cutoff_triggers,
 )
 from . import search
@@ -44,13 +41,6 @@ from .profile_schedule import (
 from .reader import PostgresReader
 from .rows import entity_from_row, profile_to_json
 from .session_summary_schedule import schedule_summaries
-
-
-@dataclass(frozen=True)
-class _StoredFactSupport:
-    groups: SupportGroups
-    next_group: int
-    next_position: int
 
 
 class PostgresSession(PostgresReader):
@@ -195,60 +185,11 @@ class PostgresSession(PostgresReader):
             if set(await cursor.fetchall()) != set(ids):
                 raise ValueError("引用的事实须在绑定空间内已存在")
 
-    async def get_fact_support_groups(
-        self, fact_ids: Sequence[FactId]
-    ) -> Mapping[FactId, SupportGroups]:
-        """按写入顺序读取绑定空间中事实的证据组。
-
-        Args:
-            fact_ids: 待查找的事实标识。
-
-        Returns:
-            已存在事实到证据组的映射。
-        """
-        return {
-            fact_id: support.groups
-            for fact_id, support in (await self._read_fact_support(fact_ids)).items()
-        }
-
-    async def _read_fact_support(
-        self, fact_ids: Sequence[FactId]
-    ) -> dict[FactId, _StoredFactSupport]:
-        cursor = await self._conn.execute(
-            """
-            SELECT f.fact_id, p.support_group, p.position, p.message_id
-            FROM mnemotrace.facts AS f
-            LEFT JOIN mnemotrace.fact_provenance AS p USING (space_id, fact_id)
-            WHERE f.space_id = %s AND f.fact_id = ANY(%s::text[])
-            ORDER BY f.fact_id, p.support_group, p.position
-            """,
-            (self.space_id.value, [fact_id.value for fact_id in fact_ids]),
-        )
-        stored: dict[FactId, _StoredFactSupport] = {}
-        for fact_id, rows in groupby(await cursor.fetchall(), key=lambda row: row[0]):
-            groups: list[tuple[MessageId, ...]] = []
-            next_group = 0
-            next_position = 0
-            for number, members in groupby(rows, key=lambda row: row[1]):
-                if number is None:
-                    continue
-                messages = []
-                for _, _, position, message_id in members:
-                    messages.append(MessageId(message_id))
-                    next_position = max(next_position, position + 1)
-                groups.append(tuple(messages))
-                next_group = number + 1
-            stored[FactId(fact_id)] = _StoredFactSupport(
-                tuple(groups), next_group, next_position
-            )
-        return stored
-
     async def save_facts(
         self,
         facts: Sequence[Fact],
         *,
         changed_at: float,
-        support_groups: Mapping[FactId, SupportGroups] | None = None,
         cutoff_triggers: Mapping[FactId, tuple[CutoffTrigger, ...]] | None = None,
     ) -> tuple[FactChange, ...]:
         """保存一批事实及其变更记录，为新事实生成词法索引。
@@ -256,8 +197,7 @@ class PostgresSession(PostgresReader):
         Args:
             facts: 待保存的事实快照，每个标识只能出现一次。
             changed_at: 写入变更记录的 UTC epoch 秒。
-            support_groups: 指定事实变更后的完整证据组。
-            cutoff_triggers: 按裁决顺序记录设置或提前截止的触发事实及来源。
+            cutoff_triggers: 按裁决顺序记录设置或调整截止的触发事实及来源。
 
         Returns:
             本次实际写入的变更，按游标升序排列。
@@ -267,13 +207,12 @@ class PostgresSession(PostgresReader):
         """
         changed_at = timestamp(changed_at, "changed_at", DomainError)
         conn = self._conn
-        groups_by_id = support_groups or {}
         triggers_by_id = cutoff_triggers or {}
         pending = {fact.id: fact for fact in facts}
         if len(pending) != len(facts):
             raise ValueError("同批每个事实 ID 只接受一份快照")
-        if (groups_by_id.keys() | triggers_by_id.keys()) - pending.keys():
-            raise ValueError("证据组及截止触发信息须属于本批事实")
+        if triggers_by_id.keys() - pending.keys():
+            raise ValueError("截止触发信息须属于本批事实")
         if not facts:
             return ()
         for fact in facts:
@@ -288,51 +227,27 @@ class PostgresSession(PostgresReader):
                 }
             )
         )
-        old_groups = (
-            await self._read_fact_support(tuple(groups_by_id)) if groups_by_id else {}
-        )
         causes = {**existing, **pending}
         changes: list[FactWrite] = []
         for fact in facts:
             before = existing.get(fact.id)
-            full_support_groups = groups_by_id.get(fact.id)
-            if full_support_groups is not None and (
-                any(not group for group in full_support_groups)
-                or flatten_support_groups(full_support_groups) != fact.provenance
-            ):
-                raise ValueError("证据组须非空且展开后与事实来源一致")
-            if before is None:
-                if fact.source is Source.MANUAL and fact.provenance:
-                    raise ValueError("新建手工事实的 provenance 必须为空")
-                if full_support_groups is None:
-                    full_support_groups = (fact.provenance,) if fact.provenance else ()
-            elif full_support_groups is None and before.provenance != fact.provenance:
-                raise ValueError("改变已有事实的来源须提供完整证据组")
-            support_groups_to_insert = full_support_groups
-            append_at = None
-            stored = old_groups.get(fact.id)
-            if stored is not None and full_support_groups is not None:
-                previous = stored.groups
-                if full_support_groups == previous:
-                    support_groups_to_insert = None
-                elif full_support_groups[: len(previous)] == previous:
-                    support_groups_to_insert = full_support_groups[len(previous) :]
-                    append_at = (stored.next_group, stored.next_position)
+            if before is not None:
+                validate_fact_update(before, fact)
+            elif fact.source is Source.MANUAL and fact.provenance:
+                raise ValueError("新建手工事实的 provenance 必须为空")
+            previous_source_count = len(before.provenance) if before is not None else 0
             triggers = triggers_by_id.get(fact.id, ())
             validate_cutoff_triggers(
                 before, fact, triggers, causes, existing_causes=existing
             )
-            if before == fact and support_groups_to_insert is None:
+            if before == fact:
                 continue
-            if before is not None:
-                validate_fact_update(before, fact)
             changes.append(
                 FactWrite(
                     before=before,
                     after=fact,
-                    support_groups_to_insert=support_groups_to_insert,
+                    new_source_ids=fact.provenance[previous_source_count:],
                     triggers=triggers,
-                    append_at=append_at,
                 )
             )
         async with conn.transaction():
@@ -584,21 +499,18 @@ class PostgresSession(PostgresReader):
         )
         return deleted
 
-    async def _erase_support_groups(
+    async def _erase_fact_sources(
         self, erased_message_ids: Sequence[str]
     ) -> list[FactId]:
-        """删除命中的证据组，返回失去全部证据的抽取事实。"""
+        """删除命中的原文引用，返回失去全部来源的抽取事实。"""
         if not erased_message_ids:
             return []
         async with self._conn.cursor(row_factory=args_row(FactId)) as cursor:
             await cursor.execute(
                 """
-                DELETE FROM mnemotrace.fact_provenance AS member
-                USING mnemotrace.fact_provenance AS erased
-                WHERE erased.space_id = %s AND erased.message_id = ANY(%s::text[])
-                  AND (member.space_id, member.fact_id, member.support_group)
-                    = (erased.space_id, erased.fact_id, erased.support_group)
-                RETURNING member.fact_id
+                DELETE FROM mnemotrace.fact_provenance
+                WHERE space_id = %s AND message_id = ANY(%s::text[])
+                RETURNING fact_id
                 """,
                 (self.space_id.value, list(erased_message_ids)),
             )
@@ -635,7 +547,7 @@ class PostgresSession(PostgresReader):
         )
 
     async def delete_session_data(self, session_id: SessionId) -> frozenset[FactId]:
-        """在同一事务内撤销对话并撤下失去完整证据的抽取事实。
+        """在同一事务内撤销对话并撤下失去全部来源的抽取事实。
 
         Args:
             session_id: 绑定空间内待清理的会话标识。
@@ -655,7 +567,7 @@ class PostgresSession(PostgresReader):
                     scope,
                 )
                 erased_message_ids = [row[0] for row in await cursor.fetchall()]
-            unsupported_facts = await self._erase_support_groups(erased_message_ids)
+            unsupported_facts = await self._erase_fact_sources(erased_message_ids)
             await self._delete_fact_changes_for_messages(erased_message_ids)
             deleted = await self._delete_facts(unsupported_facts)
             removed_messages = await conn.execute(

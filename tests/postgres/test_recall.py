@@ -111,8 +111,11 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
                 valid_at=100.0,
             )
             unknown = fact(subject, "unknown", text=text)
-            stopped = replace(fact(subject, "stopped", text=text), valid_at=10.0).close(
-                valid_until=100.0, cutoff_recorded_at=100.0
+            stopped = replace(
+                fact(subject, "stopped", text=text),
+                valid_at=10.0,
+                invalid_at=100.0,
+                expired_at=100.0,
             )
             future = replace(fact(subject, "future", text=text), valid_at=101.0)
             hidden = tuple(
@@ -254,11 +257,7 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
                 if not updated:
                     async with storage.session(scope.id, write=True) as writer:
                         await writer.save_facts(
-                            (
-                                current.close(
-                                    valid_until=50.0, cutoff_recorded_at=100.0
-                                ),
-                            ),
+                            (replace(current, invalid_at=50.0, expired_at=100.0),),
                             changed_at=100.0,
                         )
                     updated = True
@@ -362,8 +361,8 @@ def test_graph_recall_filters_every_bridge_before_expanding(
                 for name in ("有效", "截止", "隐藏", "其他谓词", "未知起点")
             )
             good = _relation(root, valid, "a-good")
-            ended = _relation(root, closed, "b-ended").close(
-                valid_until=20.0, cutoff_recorded_at=20.0
+            ended = replace(
+                _relation(root, closed, "b-ended"), invalid_at=20.0, expired_at=20.0
             )
             good_tail = _relation(valid, tip, "c-good-tail")
             ended_tail = _relation(closed, tip, "d-ended-tail")

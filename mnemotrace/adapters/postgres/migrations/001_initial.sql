@@ -179,8 +179,8 @@ CREATE TABLE mnemotrace.fact_provenance (
     fact_id text COLLATE "C" NOT NULL,
     position integer NOT NULL,
     message_id text COLLATE "C" NOT NULL,
-    support_group integer NOT NULL CHECK (support_group >= 0),
     PRIMARY KEY (space_id, fact_id, position),
+    UNIQUE (space_id, fact_id, message_id),
     FOREIGN KEY (space_id, fact_id) REFERENCES mnemotrace.facts ON DELETE CASCADE,
     FOREIGN KEY (space_id, message_id) REFERENCES mnemotrace.messages
 );

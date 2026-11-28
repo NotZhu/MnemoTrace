@@ -50,7 +50,6 @@ from mnemotrace.ports.storage import (
     CutoffTrigger,
     SpaceReader,
     Storage,
-    SupportGroups,
 )
 
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
@@ -267,13 +266,6 @@ def test_remember_commits_messages_facts_indexes_and_audit(
                     reference_time=100.0,
                     embedding_space=embedder.embedding_space,
                 ) == ((created.after.id, 1.0),)
-            async with storage.session(scope.id, write=True) as writer:
-                assert await writer.get_fact_support_groups(
-                    (old.id, created.after.id)
-                ) == {
-                    old.id: (),
-                    created.after.id: ((result.message_ids[0],),),
-                }
 
     run(exercise())
 
@@ -401,9 +393,7 @@ def test_remember_adds_erasable_evidence_to_manual_fact(
                 old, provenance=result.message_ids, sensitive=sensitive
             )
             async with storage.session(scope.id, write=True) as writer:
-                assert await writer.get_fact_support_groups((old.id,)) == {
-                    old.id: (result.message_ids,)
-                }
+                assert await writer.get_fact(old.id) == change.after
                 assert (await writer.list_fact_changes(old.id))[0] == change
                 assert await writer.get_profile() == (None if sensitive else profile)
 
@@ -412,7 +402,6 @@ def test_remember_adds_erasable_evidence_to_manual_fact(
                 assert await writer.get_fact(old.id) == replace(
                     old, sensitive=sensitive
                 )
-                assert await writer.get_fact_support_groups((old.id,)) == {old.id: ()}
                 assert await writer.list_fact_changes(old.id) == (created,)
                 assert await writer.get_profile() == (None if sensitive else profile)
 
@@ -577,7 +566,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
 
 
 @pytest.mark.parametrize("update", ["metadata", "shorten", "disjoint"])
-def test_remember_revalidates_time_and_reads_latest_support_groups(
+def test_remember_revalidates_time_and_reads_latest_sources(
     database: PgDatabase, update: str
 ) -> None:
     """有效区间变更按最新范围裁决，证据变化沿用比较结果。"""
@@ -596,7 +585,7 @@ def test_remember_revalidates_time_and_reads_latest_support_groups(
             model = _Model(verdicts={old.text: verdict}, hook=gate)
             memory = _memory(scope, storage, model, _Embedder())
             session_id = await memory.create_session()
-            evidence = message(scope, "evidence", session=session_id)
+            evidence = message(scope, "evidence", session=SessionId("competing"))
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
@@ -605,16 +594,16 @@ def test_remember_revalidates_time_and_reads_latest_support_groups(
                 await gate.ready[0].wait()
                 async with storage.session(scope.id, write=True) as writer:
                     if update == "metadata":
+                        await writer.register_session(evidence.session_id)
                         await writer.append_messages((evidence,))
                         await writer.save_facts(
                             (replace(old, sensitive=True, provenance=(evidence.id,)),),
                             changed_at=105.0,
-                            support_groups={old.id: ((evidence.id,),)},
                         )
                     else:
                         cutoff = 20.0 if update == "shorten" else 100.0
                         await writer.save_facts(
-                            (old.close(valid_until=cutoff, cutoff_recorded_at=105.0),),
+                            (replace(old, invalid_at=cutoff, expired_at=105.0),),
                             changed_at=105.0,
                         )
                 gate.resume[0].set()
@@ -632,9 +621,11 @@ def test_remember_revalidates_time_and_reads_latest_support_groups(
                 (change,) = result.fact_changes
                 assert change.after.sensitive and change.after.id == old.id
                 async with storage.session(scope.id, write=True) as writer:
-                    assert await writer.get_fact_support_groups((old.id,)) == {
-                        old.id: ((evidence.id,), (result.message_ids[0],)),
-                    }
+                    assert await writer.get_fact(old.id) == replace(
+                        old,
+                        sensitive=True,
+                        provenance=(evidence.id, result.message_ids[0]),
+                    )
             elif update == "shorten":
                 assert result.fact_changes == ()
             else:
@@ -847,7 +838,7 @@ def test_remember_rejects_unavailable_space_or_session_before_inference(
     run(exercise())
 
 
-@pytest.mark.parametrize("fault", ["comparison", "support-groups", "audit", "vector"])
+@pytest.mark.parametrize("fault", ["comparison", "audit", "vector"])
 def test_remember_rolls_back_failed_writes(
     database: PgDatabase, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -890,24 +881,15 @@ def test_remember_rolls_back_failed_writes(
                 await save_vectors(writer, items, embedding_space=embedding_space)
                 raise RuntimeError("合成向量故障")
 
-            async def incomplete_groups(
-                writer: PostgresSession, fact_ids: Sequence[FactId]
-            ) -> Mapping[FactId, SupportGroups]:
-                return {}
-
             if fault == "audit":
                 monkeypatch.setattr(postgres_session, "write_fact_batch", audit_fault)
             if fault == "vector":
                 monkeypatch.setattr(PostgresSession, "upsert_vectors", vector_fault)
-            if fault == "support-groups":
-                monkeypatch.setattr(
-                    PostgresSession, "get_fact_support_groups", incomplete_groups
-                )
             if fault == "comparison":
                 with pytest.raises(InvalidStructuredOutput):
                     await memory.remember(_CURRENT, session_id=session_id)
             else:
-                with pytest.raises(RuntimeError, match="证据组读取不完整|合成.*故障"):
+                with pytest.raises(RuntimeError, match="合成.*故障"):
                     await memory.remember(_CURRENT, session_id=session_id)
 
             async with storage.session(scope.id) as reader:
@@ -1213,8 +1195,12 @@ def test_remember_records_write_lock_duration_for_long_timeline(
             )
             history = tuple(
                 replace(
-                    old, id=FactId(f"history-{index:03}"), text=f"历史安排 {index}"
-                ).close(valid_until=120.0, cutoff_recorded_at=20.0)
+                    old,
+                    id=FactId(f"history-{index:03}"),
+                    text=f"历史安排 {index}",
+                    invalid_at=120.0,
+                    expired_at=20.0,
+                )
                 for index in range(250)
             )
             cross_slot = tuple(

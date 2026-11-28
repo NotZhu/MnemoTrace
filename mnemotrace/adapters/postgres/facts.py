@@ -8,7 +8,8 @@ from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 
 from ...domain.fact import Fact
-from ...ports.storage import CutoffTrigger, FactChange, SupportGroups
+from ...domain.ids import MessageId
+from ...ports.storage import CutoffTrigger, FactChange
 from .rows import fact_to_row
 from .search import lexical_terms
 
@@ -34,18 +35,12 @@ _UPDATE_FACT = """
 
 @dataclass(frozen=True)
 class FactWrite:
-    """保存适配器已验证的事实快照、待插入证据组和截止依据。
-
-    support_groups_to_insert 为 None 时保留证据关系，为空元组时插入零个证据组。
-    append_at 是追加证据组的起始组号和位置。为 None 时从零分配，
-    替换已有事实的证据组时先删除旧关系，替换为空元组时也会删除。
-    """
+    """保存已验证的事实快照、待追加来源和截止依据。"""
 
     before: Fact | None
     after: Fact
-    support_groups_to_insert: SupportGroups | None
+    new_source_ids: tuple[MessageId, ...]
     triggers: tuple[CutoffTrigger, ...]
-    append_at: tuple[int, int] | None = None
 
 
 def _fact_row_changes(before: Fact, after: Fact) -> bool:
@@ -84,12 +79,10 @@ async def write_fact_batch(
         for change in changes
         if change.before is not None and _fact_row_changes(change.before, change.after)
     ]
-    relinked = [
-        change.after
+    existing_with_new_sources = [
+        change.after.id.value
         for change in changes
-        if change.before is not None
-        and change.support_groups_to_insert is not None
-        and change.append_at is None
+        if change.before is not None and change.new_source_ids
     ]
     try:
         async with conn.cursor() as cursor:
@@ -108,32 +101,38 @@ async def write_fact_batch(
                 await cursor.executemany(
                     _UPDATE_FACT, [fact_to_row(fact) for fact in updated]
                 )
-            if relinked:
+            next_positions: dict[str, int] = {}
+            if existing_with_new_sources:
                 await cursor.execute(
                     """
-                    DELETE FROM mnemotrace.fact_provenance
+                    SELECT fact_id, max(position) + 1 FROM mnemotrace.fact_provenance
                     WHERE space_id = %s AND fact_id = ANY(%s::text[])
+                    GROUP BY fact_id
                     """,
-                    (relinked[0].space_id.value, [fact.id.value for fact in relinked]),
+                    (changes[0].after.space_id.value, existing_with_new_sources),
                 )
-            support_rows = [
-                row
+                next_positions = dict(await cursor.fetchall())
+            source_rows = [
+                (
+                    change.after.space_id.value,
+                    change.after.id.value,
+                    position,
+                    source.value,
+                )
                 for change in changes
-                if change.support_groups_to_insert is not None
-                for row in _support_rows(
-                    change.after,
-                    change.support_groups_to_insert,
-                    start=change.append_at or (0, 0),
+                for position, source in enumerate(
+                    change.new_source_ids,
+                    start=next_positions.get(change.after.id.value, 0),
                 )
             ]
-            if support_rows:
+            if source_rows:
                 await cursor.executemany(
                     """
                     INSERT INTO mnemotrace.fact_provenance
-                        (space_id, fact_id, position, support_group, message_id)
-                    VALUES (%s, %s, %s, %s, %s)
+                        (space_id, fact_id, position, message_id)
+                    VALUES (%s, %s, %s, %s)
                     """,
-                    support_rows,
+                    source_rows,
                 )
             await cursor.executemany(
                 """
@@ -185,31 +184,12 @@ async def write_fact_batch(
     return tuple(records)
 
 
-def _support_rows(
-    fact: Fact, groups: SupportGroups, *, start: tuple[int, int]
-) -> list[tuple[str, str, int, int, str]]:
-    first_group, first_position = start
-    members = (
-        (group_number, message_id)
-        for group_number, group in enumerate(groups, start=first_group)
-        for message_id in group
-    )
-    return [
-        (fact.space_id.value, fact.id.value, position, group_number, message_id.value)
-        for position, (group_number, message_id) in enumerate(
-            members, start=first_position
-        )
-    ]
-
-
 def _change_row(
     change: FactWrite, changed_at: float
 ) -> tuple[str, str, float, Jsonb | None, Jsonb, list[str]]:
     previous = fact_to_row(change.before) if change.before is not None else None
     current = fact_to_row(change.after)
     sources = dict.fromkeys(current["provenance"])
-    if previous is not None:
-        sources.update(dict.fromkeys(previous["provenance"]))
     for trigger in change.triggers:
         sources.update(dict.fromkeys(item.value for item in trigger.source_message_ids))
     return (

@@ -1083,16 +1083,13 @@ def test_auto_refresh_corrects_and_erases_entries_across_sessions(
                 await writer.save_facts(
                     (extended,),
                     changed_at=25.0,
-                    support_groups={
-                        surviving.id: (surviving.provenance, (second_origin.id,))
-                    },
                 )
                 assert await writer.save_facts((extended,), changed_at=25.0) == ()
             assert (await scope.view())["refresh_status"] == "succeeded"
 
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts(
-                    (old.close(valid_until=90.0, cutoff_recorded_at=95.0),),
+                    (replace(old, invalid_at=90.0, expired_at=95.0),),
                     changed_at=95.0,
                 )
             assert (await scope.view())["refresh_status"] == "queued"
@@ -1453,9 +1450,6 @@ def test_profile_publication_rechecks_the_snapshot(
                                     ),
                                 ),
                                 changed_at=25.0,
-                                support_groups={
-                                    original.id: (original.provenance, (second.id,))
-                                },
                             )
 
             stale = _Model("第一次生成", before_response=mutate)
@@ -1517,17 +1511,13 @@ def test_profile_retains_entries_after_evidence_metadata_update(
             assert before["profile"] is not None
             revisions = _group_revisions(database, scope.id)
             async with storage.session(scope.id, write=True) as writer:
-                support = None
                 if change == "labels":
                     updated = replace(source, labels=(Label("user_preferences"),))
                 else:
                     extra = message(await writer.get_space(), "extra")
                     await writer.append_messages((extra,))
                     updated = replace(source, provenance=(*source.provenance, extra.id))
-                    support = {source.id: (source.provenance, (extra.id,))}
-                await writer.save_facts(
-                    (updated,), changed_at=21.0, support_groups=support
-                )
+                await writer.save_facts((updated,), changed_at=21.0)
             assert await scope.view() == before
             assert _group_revisions(database, scope.id) == revisions
 
@@ -2323,7 +2313,7 @@ def test_fact_write_preserves_unprocessed_profile_expiry(
                     )
                 else:
                     await writer.save_facts(
-                        (timed.shorten_validity(110.0),), changed_at=clock.at
+                        (replace(timed, invalid_at=110.0),), changed_at=clock.at
                     )
 
             pending = await scope.view()
@@ -2390,8 +2380,8 @@ def test_group_query_buffers_stay_bounded_as_facts_grow(
                     conn.execute(
                         """
                         INSERT INTO mnemotrace.fact_provenance
-                            (space_id, fact_id, position, message_id, support_group)
-                        SELECT %s, 'growth-' || i, 0, %s, 0
+                            (space_id, fact_id, position, message_id)
+                        SELECT %s, 'growth-' || i, 0, %s
                         FROM generate_series(%s::integer, %s::integer) AS i
                         """,
                         (scope.id.value, basic.provenance[0].value, start, end),

@@ -438,13 +438,12 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
             prepared,
             comparisons,
             existing_facts=candidates.existing_facts,
-            existing_support_groups={old.id: (old.provenance,)},
             changed_at=_RECEIVED_AT,
         )
         assert {fact.id for fact in writes.facts} == {old.id, ended.id}
         updated = next(fact for fact in writes.facts if fact.id == old.id)
         assert updated.invalid_at == end
-        assert writes.support_groups[old.id] == (old.provenance, (historical.id,))
+        assert updated.provenance == (*old.provenance, historical.id)
         assert writes.cutoff_triggers[old.id] == (
             CutoffTrigger(ended.id, end, (termination.id,)),
         )

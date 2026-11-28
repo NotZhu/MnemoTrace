@@ -11,7 +11,7 @@
 | 需求 | 操作 | 影响 |
 | --- | --- | --- |
 | 移除一条抽取结果，保留对话 | `DELETE /v1/spaces/{space_id}/facts/{fact_id}` | 删除事实、关联向量、显著度、证据引用和相关审计；依赖该事实的画像条目退出可见结果。保留会话、原文和原写入任务。 |
-| 移除一段对话及其原文 | `DELETE /v1/spaces/{space_id}/sessions/{session_id}` | 删除会话、原文、写入任务和会话摘要；引用被擦除原文的证据组整组撤下，引用这些原文的审计记录清理。仍有独立完整证据组的事实保留。 |
+| 移除一段对话及其原文 | `DELETE /v1/spaces/{space_id}/sessions/{session_id}` | 删除会话、原文、写入任务和会话摘要；清理该会话的原文引用及引用这些原文的审计记录。仍有来源的抽取事实继续保留。 |
 | 清空空间，继续使用原空间 | `POST /v1/spaces/{space_id}/purge` | 清空会话、原文、事实、搜索数据、审计、任务和派生数据；保留空间 ID、名称、配置和嵌入空间登记。 |
 | 移除空间及其数据 | `DELETE /v1/spaces/{space_id}` | 删除空间内容、空间登记和嵌入空间登记；账号的 API 密钥仍可用于其他空间。 |
 
@@ -43,7 +43,7 @@ api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID/facts/$FACT_ID"
 api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSION_ID"
 ```
 
-**注意：** 证据组引用被擦除原文时整组撤下；事实失去全部完整证据组才删除，有其他完整证据组时保留。删除原文时推进擦除代际，阻止旧快照写回。擦除后的 `as_of` 查询遵循新数据范围，依赖已撤下事实的审计和画像条目退出可见结果。 [证据组和审计回归](../../tests/postgres/test_erasure.py)
+擦除只移除目标会话的原文引用。还有来源的抽取事实继续保留，即使剩余消息单独不足以推导该事实。最后一个来源被擦除时撤下抽取事实。删除原文时推进擦除代际，阻止旧快照写回。擦除后的 `as_of` 查询遵循新数据范围，依赖已撤下事实的审计和画像条目退出可见结果。 [来源与审计回归](../../tests/postgres/test_erasure.py)
 
 ## 清空空间
 
@@ -79,7 +79,7 @@ api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID"
 | 操作 | 完成后发起的新读取 |
 | --- | --- |
 | 删除事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}` 返回 `404 fact_not_found`。目标原先带敏感标记时，用 `include_sensitive=true` 查询列表或召回，按相同的可见性范围核对。原文仍可通过 `GET /v1/spaces/{space_id}/messages/{message_id}` 访问。 |
-| 擦除会话 | 查询原会话、已知原文和写入任务 ID，分别返回 `404`。若事实由其他会话独立支持，读取事实检查保留下来的 `source_message_ids`。 |
+| 擦除会话 | 查询原会话、已知原文和写入任务 ID，分别返回 `404`。若抽取事实仍有来源，读取事实并确认 `source_message_ids` 只包含剩余原文的 ID。若最后一个来源已擦除，读取该事实返回 `404 fact_not_found`。 |
 | 清空空间 | 空间详情仍可读。如果清空后还没有新写入，会话、事实和任务列表的 `items` 为空，空间画像的 `profile` 为 `null`。用 `state=all&include_sensitive=true` 查询事实列表可覆盖历史及敏感事实。 |
 | 删除空间 | `GET /v1/spaces/{space_id}` 返回 `404 space_not_found`。在同一账号下查询其他空间以核对操作范围。 |
 

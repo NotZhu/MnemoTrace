@@ -75,8 +75,11 @@ def corpus(database: PgDatabase) -> Corpus:
         predicate = Predicate("隶属")
         records = (
             replace(
-                fact(root, resource_id("old"), text="dispatchtag CSV"), valid_at=10.0
-            ).close(valid_until=20.0, cutoff_recorded_at=21.0),
+                fact(root, resource_id("old"), text="dispatchtag CSV"),
+                valid_at=10.0,
+                invalid_at=20.0,
+                expired_at=21.0,
+            ),
             replace(
                 fact(
                     root,
@@ -471,7 +474,7 @@ def test_delete_fact_keeps_original_message_and_clears_search_and_history(
     run(exercise())
 
 
-def test_erase_session_preserves_facts_with_an_independent_support_group(
+def test_erase_session_preserves_facts_with_remaining_sources(
     database: PgDatabase, corpus: Corpus
 ) -> None:
     """擦除目标会话时只撤下依赖该原文的证据。"""
@@ -498,7 +501,6 @@ def test_erase_session_preserves_facts_with_an_independent_support_group(
                 await writer.save_facts(
                     (shared,),
                     changed_at=22.0,
-                    support_groups={shared.id: (current.provenance, (kept.id,))},
                 )
         async with _http(Settings(RuntimeSettings(database.runtime))) as client:
             original = await client.get(
@@ -1487,7 +1489,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             elif after_queue in {"expire", "sensitive"}:
                 current = items[5]
                 updated = (
-                    current.close(valid_until=now + 1, cutoff_recorded_at=now + 1)
+                    replace(current, invalid_at=now + 1, expired_at=now + 1)
                     if after_queue == "expire"
                     else replace(current, sensitive=True)
                 )

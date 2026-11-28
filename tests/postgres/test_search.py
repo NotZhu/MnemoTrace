@@ -92,9 +92,7 @@ def test_vector_top_k_filters_scope_before_ranking(
             b = replace(a, id=FactId("b"))
             unrelated = tuple(fact(subject, f"outside-{i}") for i in range(30))
             secret = replace(a, id=FactId("secret"), sensitive=True)
-            closed = replace(b, id=FactId("closed")).close(
-                valid_until=11.0, cutoff_recorded_at=15.0
-            )
+            closed = replace(b, id=FactId("closed"), invalid_at=11.0, expired_at=15.0)
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 for session_id in {source_a.session_id, source_b.session_id}:

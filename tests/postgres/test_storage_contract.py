@@ -122,14 +122,14 @@ def test_search_rejects_nonfinite_min_score(
 def test_save_facts_rejects_cutoff_triggers_on_unchanged_facts(
     storage_database: PgDatabase | None,
 ) -> None:
-    """只有实际设置或提前截止才能附带触发器，普通重放保持幂等。"""
+    """只有实际设置或调整截止才能附带触发归因，普通重放保持幂等。"""
 
     async def exercise() -> None:
         scope = space()
         subject = Entity(scope.id, "星河项目")
         old = replace(fact(subject, "old"), valid_at=10.0)
         cause = replace(fact(subject, "cause"), valid_at=20.0)
-        closed = old.close(valid_until=20.0, cutoff_recorded_at=30.0)
+        closed = replace(old, invalid_at=20.0, expired_at=30.0)
         trigger = CutoffTrigger(cause.id, 20.0, ())
         triggers = {old.id: (trigger,)}
         async with _storage(scope, storage_database) as storage:
@@ -228,7 +228,7 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
                 with pytest.raises(ValueError):
                     await writer.save_facts(
                         (
-                            original.close(valid_until=25.0, cutoff_recorded_at=30.0),
+                            replace(original, invalid_at=25.0, expired_at=30.0),
                             incoming,
                         ),
                         changed_at=30.0,
@@ -260,34 +260,49 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
     run(exercise())
 
 
-def test_fact_cutoff_can_only_move_earlier(storage_database: PgDatabase | None) -> None:
-    """提前截止可以伴随元数据更新，首次获知时间保持固定。"""
+def test_fact_cutoff_can_move_in_either_direction(
+    storage_database: PgDatabase | None,
+) -> None:
+    """截止可以提前或延后，首次获知时间和变更记录保留。"""
 
     async def exercise() -> None:
         scope = space()
         subject = Entity(scope.id, "星河项目")
         original = replace(fact(subject, "original"), valid_at=20.0)
-        closed = original.close(valid_until=50.0, cutoff_recorded_at=60.0)
+        closed = replace(original, invalid_at=50.0, expired_at=60.0)
         shortened = replace(
-            closed.shorten_validity(40.0), labels=(Label("food"),), sensitive=True
+            closed, invalid_at=40.0, labels=(Label("food"),), sensitive=True
         )
+        extended = replace(shortened, invalid_at=45.0)
+        cause = replace(fact(subject, "cause"), valid_at=45.0)
+        trigger = CutoffTrigger(cause.id, 45.0)
         async with _storage(scope, storage_database) as storage:
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
-                (creation,) = await writer.save_facts((original,), changed_at=30.0)
+                creation, _ = await writer.save_facts(
+                    (original, cause), changed_at=30.0
+                )
                 (cutoff,) = await writer.save_facts((closed,), changed_at=60.0)
-                (latest,) = await writer.save_facts((shortened,), changed_at=70.0)
-                for changed in (original, closed, replace(shortened, expired_at=70.0)):
+                (earlier,) = await writer.save_facts((shortened,), changed_at=70.0)
+                (latest,) = await writer.save_facts(
+                    (extended,),
+                    changed_at=80.0,
+                    cutoff_triggers={extended.id: (trigger,)},
+                )
+                for changed in (original, replace(extended, expired_at=80.0)):
                     with pytest.raises(ValueError):
-                        await writer.save_facts((changed,), changed_at=80.0)
+                        await writer.save_facts((changed,), changed_at=90.0)
             async with storage.session(scope.id) as reader:
-                assert await reader.get_fact(original.id) == shortened
+                assert await reader.get_fact(original.id) == extended
                 assert await reader.list_fact_changes(original.id) == (
                     latest,
+                    earlier,
                     cutoff,
                     creation,
                 )
-                assert (latest.before, latest.after) == (closed, shortened)
+                assert (earlier.before, earlier.after) == (closed, shortened)
+                assert (latest.before, latest.after) == (shortened, extended)
+                assert latest.cutoff_triggers == (trigger,)
                 assert latest.after.expired_at == closed.expired_at == 60.0
 
     run(exercise())

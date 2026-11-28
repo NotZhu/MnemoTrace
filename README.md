@@ -80,8 +80,8 @@ transaction.
 
 **One more: what happens when a user asks for deletion?**
 
-Erasing a session removes the evidence groups that depend on its messages; facts
-with independent evidence remain. The four deletion scopes (fact, session, space
+Erasing a session removes its message references. Extracted facts with
+remaining sources stay available. The four deletion scopes (fact, session, space
 purge, space deletion) are described in the
 [data lifecycle guide](docs/guides/data-lifecycle.md).
 
@@ -118,9 +118,8 @@ lexical, vector, and optional graph rankings with Reciprocal Rank Fusion (RRF),
 optionally rerank, and trim to `top_k` and `max_evidence_chars`.
 
 Core objects: a **space** scopes memory and access; a **session** groups ordered
-messages; a **fact** has a subject, predicate, object, and validity interval; an
-**evidence group** links a fact to its source messages; an **operation** is a
-write job.
+messages. A **fact** has a subject, predicate, object, validity interval, and
+source message references. An **operation** is a write job.
 
 Models extract and judge; the backend owns authorization, time, evidence, and
 transactions. The data model, concurrency details, and consistency boundaries are

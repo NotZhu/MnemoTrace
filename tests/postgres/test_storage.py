@@ -86,7 +86,7 @@ def test_save_facts_recovers_from_foreign_key_error(database: PgDatabase) -> Non
                     await writer.save_facts(
                         (valid_in_batch, missing_source), changed_at=10.0
                     )
-                assert await writer.get_fact_support_groups(failed_ids) == {}
+                assert await writer.get_facts(failed_ids) == {}
                 assert await writer.get_fact_revision() == revision
                 (saved,) = await writer.save_facts(
                     (valid_after_failure,), changed_at=11.0
@@ -239,7 +239,7 @@ def test_session_read_only_closes_and_rolls_back_on_cancel(
             async with storage.session(scope.id, write=True) as writer:
                 assert await writer.get_messages((aborted.id,)) == {}
                 assert await writer.get_fact(unpublished.id) is None
-                assert await writer.get_fact_support_groups((unpublished.id,)) == {}
+                assert await writer.get_facts((unpublished.id,)) == {}
                 assert await writer.list_fact_changes(unpublished.id) == ()
                 assert await writer.get_erasure_token() == "0"
                 await writer.append_messages((aborted,))

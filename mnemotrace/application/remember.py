@@ -309,28 +309,12 @@ class Remember:
             await writer.append_messages(context.messages)
             return ()
 
-        # 读取重复或矛盾裁决涉及的旧事实证据组，用锁内的最新证据计算变更。
-        existing = candidates.existing_facts
-        evidence_ids = tuple(
-            dict.fromkeys(
-                fact_id
-                for comparison in comparisons
-                if comparison.verdict in ("duplicate", "conflict")
-                for fact_id in comparison.pair
-                if fact_id in existing
-            )
-        )
-        groups = (
-            await writer.get_fact_support_groups(evidence_ids) if evidence_ids else {}
-        )
-        if groups.keys() != set(evidence_ids):
-            raise RuntimeError("写会话中旧候选的证据组读取不完整")
+        # 空间写锁内已复核事实版本，候选快照包含当前事实来源。
         changed_at = max(self._clock.now(), context.received_at)
         writes = calculate_fact_writes(
             prepared,
             comparisons,
-            existing_facts=existing,
-            existing_support_groups=groups,
+            existing_facts=candidates.existing_facts,
             changed_at=changed_at,
         )
 
@@ -348,7 +332,6 @@ class Remember:
         changes = await writer.save_facts(
             writes.facts,
             changed_at=changed_at,
-            support_groups=writes.support_groups,
             cutoff_triggers=writes.cutoff_triggers,
         )
         if writes.vectors:

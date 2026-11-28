@@ -130,8 +130,8 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
     salience_before = FactSalience(2.5, now)
     strong = replace(_fact("strong", text), valid_at=old)
     hidden = replace(_fact("0-hidden", text), valid_at=now, sensitive=True)
-    expired = replace(_fact("0-expired", text), valid_at=old).close(
-        valid_until=now, cutoff_recorded_at=now
+    expired = replace(
+        _fact("0-expired", text), valid_at=old, invalid_at=now, expired_at=now
     )
     future = replace(_fact("0-future", text), valid_at=now + 1.0)
     reader = Memory.for_recall(

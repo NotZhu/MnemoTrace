@@ -1,13 +1,12 @@
 """验证事实断言、溯源和两条时间轴。"""
 
 from dataclasses import replace
-from typing import cast
 
 import pytest
 
 from mnemotrace.domain.enums import Source
 from mnemotrace.domain.errors import InvalidFact
-from mnemotrace.domain.fact import Fact
+from mnemotrace.domain.fact import Fact, validate_fact_update
 from mnemotrace.domain.ids import EntityId, FactId, MessageId, SpaceId
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
 
@@ -87,7 +86,15 @@ def test_fact_rejects_invalid_fields(fact: Fact, changes: dict[str, object]) -> 
 
 @pytest.mark.parametrize(
     ("invalid_at", "expired_at"),
-    ((12, None), (None, 11), (5, 11), (4, 11), (12, 9), (float("inf"), 11)),
+    (
+        (12, None),
+        (None, 11),
+        (5, 11),
+        (4, 11),
+        (12, 9),
+        (float("inf"), 11),
+        (12, float("nan")),
+    ),
 )
 def test_fact_rejects_invalid_time_pairs_and_intervals(
     fact: Fact, invalid_at: float | None, expired_at: float | None
@@ -96,46 +103,17 @@ def test_fact_rejects_invalid_time_pairs_and_intervals(
         replace(fact, invalid_at=invalid_at, expired_at=expired_at)
 
 
-def test_close_records_a_future_end_and_can_only_be_called_once(fact: Fact) -> None:
-    closed = fact.close(valid_until=30, cutoff_recorded_at=12)
-
-    assert closed == replace(fact, invalid_at=30, expired_at=12)
-    assert fact.invalid_at is None
-    assert closed.expired_at == 12.0
-    assert closed.recorded_at == 10.0
-    with pytest.raises(InvalidFact):
-        closed.close(valid_until=25, cutoff_recorded_at=13)
+def test_fact_update_accepts_first_cutoff(fact: Fact) -> None:
+    validate_fact_update(fact, replace(fact, invalid_at=30, expired_at=12))
 
 
-@pytest.mark.parametrize(
-    ("valid_until", "cutoff_recorded_at"),
-    ((5, 12), (4, 12), (30, 9), (30, float("nan")), (None, None)),
-)
-def test_close_rejects_invalid_times(
-    fact: Fact, valid_until: float | None, cutoff_recorded_at: float | None
-) -> None:
-    with pytest.raises(InvalidFact):
-        fact.close(
-            valid_until=cast(float, valid_until),
-            cutoff_recorded_at=cast(float, cutoff_recorded_at),
-        )
+@pytest.mark.parametrize("end", (25.0, 31.0))
+def test_fact_update_accepts_cutoff_changes(fact: Fact, end: float) -> None:
+    closed = replace(fact, invalid_at=30, expired_at=12)
 
+    validate_fact_update(closed, replace(closed, invalid_at=end))
 
-def test_shorten_validity_keeps_the_first_observation_and_identity(fact: Fact) -> None:
-    closed = fact.close(valid_until=30, cutoff_recorded_at=12)
-    shortened = closed.shorten_validity(25)
-
-    assert closed.invalid_at == 30.0
-    assert shortened == replace(closed, invalid_at=25)
-    assert shortened.expired_at == 12.0
-
-
-@pytest.mark.parametrize("end", (5, 30, 31, float("nan")))
-def test_shorten_validity_rejects_invalid_ends(fact: Fact, end: float) -> None:
-    with pytest.raises(InvalidFact):
-        fact.close(valid_until=30, cutoff_recorded_at=12).shorten_validity(end)
-
-
-def test_shorten_validity_requires_an_existing_end(fact: Fact) -> None:
-    with pytest.raises(InvalidFact):
-        fact.shorten_validity(25)
+    with pytest.raises(ValueError, match="首次获知时刻"):
+        validate_fact_update(closed, replace(closed, invalid_at=end, expired_at=13))
+    with pytest.raises(ValueError, match="不能重开"):
+        validate_fact_update(closed, fact)

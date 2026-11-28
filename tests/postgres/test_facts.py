@@ -36,12 +36,13 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
             old = replace(
                 fact(subject, "old", provenance=(original.id,)), valid_at=10.0
             )
-            closed = old.close(valid_until=30.0, cutoff_recorded_at=35.0)
+            closed = replace(old, invalid_at=30.0, expired_at=35.0)
             shortened = replace(
-                closed.shorten_validity(25.0),
+                closed,
+                invalid_at=25.0,
                 labels=(Label("food"),),
                 sensitive=True,
-                provenance=(correction.id, original.id),
+                provenance=(original.id, correction.id),
             )
             newer = replace(fact(subject, "new"), valid_at=25.0)
             intermediate = replace(fact(subject, "intermediate"), valid_at=28.0)
@@ -50,20 +51,22 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
                 CutoffTrigger(newer.id, 25.0),
             )
             batch = (shortened, newer, intermediate)
-            support = {old.id: ((correction.id, original.id),)}
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 await writer.register_session(original.session_id)
                 await writer.append_messages((original, correction))
                 await writer.save_facts((old,), changed_at=11.0)
                 await writer.save_facts((closed,), changed_at=35.0)
-                with pytest.raises(ValueError, match="完整证据组"):
-                    await writer.save_facts((shortened,), changed_at=45.0)
-                with pytest.raises(ValueError, match="依次设置或提前"):
+                for provenance in ((correction.id,), (correction.id, original.id)):
+                    with pytest.raises(ValueError, match="只能按原顺序追加"):
+                        await writer.save_facts(
+                            (replace(shortened, provenance=provenance),),
+                            changed_at=45.0,
+                        )
+                with pytest.raises(ValueError, match="每项触发须改变截止时点"):
                     await writer.save_facts(
                         batch,
                         changed_at=45.0,
-                        support_groups=support,
                         cutoff_triggers={old.id: (triggers[0], *triggers)},
                     )
                 assert await writer.get_fact(old.id) == closed
@@ -71,22 +74,15 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
                 saved = await writer.save_facts(
                     batch,
                     changed_at=45.0,
-                    support_groups=support,
                     cutoff_triggers={old.id: triggers},
                 )
                 assert tuple(change.after for change in saved) == batch
                 assert [change.cursor for change in saved] == sorted(
                     change.cursor for change in saved
                 )
-                assert (
-                    await writer.save_facts(
-                        batch, changed_at=46.0, support_groups=support
-                    )
-                    == ()
-                )
+                assert await writer.save_facts(batch, changed_at=46.0) == ()
                 for invalid in (
                     replace(shortened, text="改写正文"),
-                    replace(shortened, invalid_at=26.0),
                     replace(shortened, expired_at=39.0),
                     replace(shortened, invalid_at=None, expired_at=None),
                 ):
@@ -145,10 +141,10 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
     run(exercise())
 
 
-def test_appending_support_preserves_stored_rows_after_erasure(
+def test_appending_sources_preserves_stored_rows_after_erasure(
     database: PgDatabase,
 ) -> None:
-    """证据组擦除留下编号空洞后，追加只写新关系和审计。"""
+    """擦除来源留下位置空洞后，追加只写新关系和审计。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -169,9 +165,6 @@ def test_appending_support_preserves_stored_rows_after_erasure(
                 await writer.save_facts(
                     (original,),
                     changed_at=20.0,
-                    support_groups={
-                        original.id: ((first.id,), (erased.id,), (third.id,))
-                    },
                 )
                 assert (
                     await writer.delete_session_data(erased.session_id) == frozenset()
@@ -180,7 +173,7 @@ def test_appending_support_preserves_stored_rows_after_erasure(
                 conn = cast(PostgresSession, writer)._conn
                 params = (scope.id.value, original.id.value)
                 relations = """
-                    SELECT position, support_group, message_id, ctid::text
+                    SELECT position, message_id, ctid::text
                     FROM mnemotrace.fact_provenance
                     WHERE space_id = %s AND fact_id = %s ORDER BY position
                     """
@@ -195,23 +188,18 @@ def test_appending_support_preserves_stored_rows_after_erasure(
                     await conn.execute(fact_row, params)
                 ).fetchone()
                 supported = replace(original, provenance=(first.id, third.id, extra.id))
-                groups = (first.id,), (third.id,), (extra.id,)
-                (change,) = await writer.save_facts(
-                    (supported,), changed_at=30.0, support_groups={original.id: groups}
-                )
+                (change,) = await writer.save_facts((supported,), changed_at=30.0)
                 final_relations = await (
                     await conn.execute(relations, params)
                 ).fetchall()
                 assert final_relations[:-1] == initial_relations
-                assert final_relations[-1][:3] == (3, 3, extra.id.value)
+                assert final_relations[-1][:2] == (3, extra.id.value)
                 assert (
                     await (await conn.execute(fact_row, params)).fetchone()
                     == initial_fact_row
                 )
                 assert change.after == supported
-                assert await writer.get_fact_support_groups((original.id,)) == {
-                    original.id: groups
-                }
+                assert await writer.get_fact(original.id) == supported
 
     run(exercise())
 
@@ -274,7 +262,7 @@ def test_strong_references_and_failed_batches_do_not_publish(
                     await writer.save_facts(
                         (
                             pending,
-                            candidate.close(valid_until=18.0, cutoff_recorded_at=20.0),
+                            replace(candidate, invalid_at=18.0, expired_at=20.0),
                         ),
                         changed_at=20.0,
                         cutoff_triggers={
@@ -320,12 +308,14 @@ def test_fact_filters_and_keyset_paging(database: PgDatabase) -> None:
                 valid_at=50.0,
                 labels=(food,),
             )
-            ended = replace(fact(subject, "a"), valid_at=5.0, labels=(food,)).close(
-                valid_until=50.0, cutoff_recorded_at=60.0
+            ended = replace(
+                fact(subject, "a"),
+                valid_at=5.0,
+                labels=(food,),
+                invalid_at=50.0,
+                expired_at=60.0,
             )
-            unknown_end = fact(subject, "c").close(
-                valid_until=35.0, cutoff_recorded_at=60.0
-            )
+            unknown_end = replace(fact(subject, "c"), invalid_at=35.0, expired_at=60.0)
             future = replace(fact(subject, "中"), valid_at=100.0, recorded_at=12.0)
             unknown = fact(subject, "ä")
             async with storage.session(scope.id, write=True) as writer:
@@ -402,8 +392,11 @@ def test_edges_follow_direction_time_and_visibility(database: PgDatabase) -> Non
             inbound = replace(fact(b, "in"), object=EntityRef(a.id), valid_at=20.0)
             loop = replace(fact(a, "loop"), object=EntityRef(a.id), valid_at=25.0)
             secret = replace(fact(a, "secret"), object=EntityRef(b.id), sensitive=True)
-            ended = replace(fact(a, "ended"), object=EntityRef(b.id)).close(
-                valid_until=20.0, cutoff_recorded_at=30.0
+            ended = replace(
+                fact(a, "ended"),
+                object=EntityRef(b.id),
+                invalid_at=20.0,
+                expired_at=30.0,
             )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(a)

@@ -1,7 +1,6 @@
 """定义带来源及有效区间的事实。"""
 
 from dataclasses import dataclass, replace
-from typing import Self
 
 from ._validation import (
     optional_timestamp,
@@ -91,44 +90,6 @@ class Fact:
         """
         return isinstance(self.object, EntityRef)
 
-    def close(self, *, valid_until: float, cutoff_recorded_at: float) -> Self:
-        """首次记录事实的有效截止及获知时刻。
-
-        Args:
-            valid_until: 事实停止有效的时刻。
-            cutoff_recorded_at: 首次记录有效截止的时刻。
-
-        Returns:
-            写入截止的同 ID 事实。
-
-        Raises:
-            InvalidFact: 已经设置截止，或传入的时刻违反时间约束。
-        """
-        if self.invalid_at is not None:
-            raise InvalidFact("事实已记录有效截止")
-        return replace(
-            self,
-            invalid_at=timestamp(valid_until, "valid_until", InvalidFact),
-            expired_at=timestamp(cutoff_recorded_at, "cutoff_recorded_at", InvalidFact),
-        )
-
-    def shorten_validity(self, valid_until: float) -> Self:
-        """根据迟到证据提前有效截止，保留首次获知时刻。
-
-        Args:
-            valid_until: 更早的有效截止时刻。
-
-        Returns:
-            缩短有效区间的同 ID 事实。
-
-        Raises:
-            InvalidFact: 缺少原截止，或新截止违反时间约束。
-        """
-        invalid_at = timestamp(valid_until, "valid_until", InvalidFact)
-        if self.invalid_at is None or invalid_at >= self.invalid_at:
-            raise InvalidFact("新截止必须早于已记录的有效截止")
-        return replace(self, invalid_at=invalid_at)
-
 
 def validate_fact_update(before: Fact, after: Fact) -> None:
     """校验同一标识的事实更新。
@@ -138,21 +99,18 @@ def validate_fact_update(before: Fact, after: Fact) -> None:
         after: 待保存的事实快照。
 
     Raises:
-        ValueError: 更新违反有效截止约束或改变了固定字段。
+        ValueError: 更新违反来源追加、有效截止或固定字段约束。
     """
-    expected = before
-    if after.invalid_at != before.invalid_at:
-        if after.invalid_at is None:
-            raise ValueError("已截止的事实不能重开")
-        if before.invalid_at is None:
-            assert after.expired_at is not None
-            expected = before.close(
-                valid_until=after.invalid_at, cutoff_recorded_at=after.expired_at
-            )
-        else:
-            expected = before.shorten_validity(after.invalid_at)
+    if after.provenance[: len(before.provenance)] != before.provenance:
+        raise ValueError("已有事实的来源只能按原顺序追加")
+    if before.invalid_at is not None and after.invalid_at is None:
+        raise ValueError("已截止的事实不能重开")
     expected = replace(
-        expected,
+        before,
+        invalid_at=after.invalid_at,
+        expired_at=before.expired_at
+        if before.expired_at is not None
+        else after.expired_at,
         labels=after.labels,
         sensitive=after.sensitive,
         provenance=after.provenance,

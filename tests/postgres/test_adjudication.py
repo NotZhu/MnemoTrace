@@ -68,8 +68,12 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
                 replace(timeline[0], valid_at=70.0),
                 *timeline[1:-2],
                 replace(timeline[-2], text="星河项目归属用户"),
-                replace(timeline[-1], valid_at=1.0, text="星河项目归属用户").close(
-                    valid_until=2.0, cutoff_recorded_at=10.0
+                replace(
+                    timeline[-1],
+                    valid_at=1.0,
+                    text="星河项目归属用户",
+                    invalid_at=2.0,
+                    expired_at=10.0,
                 ),
             )
             lexical = tuple(
@@ -162,14 +166,25 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
             predicate = Predicate("reply_language")
             fixture = replace(fact(user, "fixture"), predicate=predicate)
             old = (
-                replace(fixture, id=FactId("past"), valid_at=5.0).close(
-                    valid_until=10.0, cutoff_recorded_at=40.0
+                replace(
+                    fixture,
+                    id=FactId("past"),
+                    valid_at=5.0,
+                    invalid_at=10.0,
+                    expired_at=40.0,
                 ),
-                replace(fixture, id=FactId("unknown-start")).close(
-                    valid_until=15.0, cutoff_recorded_at=40.0
+                replace(
+                    fixture,
+                    id=FactId("unknown-start"),
+                    invalid_at=15.0,
+                    expired_at=40.0,
                 ),
-                replace(fixture, id=FactId("gap"), valid_at=20.0).close(
-                    valid_until=30.0, cutoff_recorded_at=40.0
+                replace(
+                    fixture,
+                    id=FactId("gap"),
+                    valid_at=20.0,
+                    invalid_at=30.0,
+                    expired_at=40.0,
                 ),
                 replace(fixture, id=FactId("future"), valid_at=35.0),
             )
@@ -227,7 +242,9 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 predicate=Predicate("reply_language"),
                 object=LiteralValue("中文"),
                 valid_at=10.0,
-            ).close(valid_until=40.0, cutoff_recorded_at=80.0)
+                invalid_at=40.0,
+                expired_at=80.0,
+            )
             disjoint = tuple(
                 replace(overlapping, id=FactId(f"earlier-{index:02}"), invalid_at=30.0)
                 for index in range(10)
@@ -314,7 +331,6 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 new,
                 comparisons,
                 existing_facts=candidates.existing_facts,
-                existing_support_groups={},
                 changed_at=100.0,
             )
             async with storage.session(scope.id, write=True) as writer:
@@ -322,7 +338,6 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 changes = await writer.save_facts(
                     result.facts,
                     changed_at=100.0,
-                    support_groups=result.support_groups,
                     cutoff_triggers=result.cutoff_triggers,
                 )
             updated = next(
@@ -336,11 +351,13 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
     run(exercise())
 
 
-@pytest.mark.parametrize("reuse_group", [False, True], ids=["new-group", "same-group"])
+@pytest.mark.parametrize(
+    "reuse_source", [False, True], ids=["new-source", "same-source"]
+)
 def test_duplicate_evidence_raises_sensitivity_in_storage(
-    database: PgDatabase, reuse_group: bool
+    database: PgDatabase, reuse_source: bool
 ) -> None:
-    """归并发现敏感证据时提升事实敏感性，已有证据组无需重复写入。"""
+    """归并发现敏感证据时提升事实敏感性，已有来源无需重复写入。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -350,7 +367,7 @@ def test_duplicate_evidence_raises_sensitivity_in_storage(
             original = message(scope, "original", content="默认使用英文")
             evidence = (
                 original
-                if reuse_group
+                if reuse_source
                 else message(scope, "evidence", content=original.content)
             )
             (seed, sensitive, ordinary) = await prepare_facts(
@@ -367,17 +384,16 @@ def test_duplicate_evidence_raises_sensitivity_in_storage(
                 ids=FakeIdGenerator(),
                 received_at=20.0,
             )
-            expected_groups = (
-                ((original.id,),) if reuse_group else ((original.id,), (evidence.id,))
+            expected_sources = (
+                (original.id,) if reuse_source else (original.id, evidence.id)
             )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.register_session(original.session_id)
                 await writer.append_messages(
-                    (original,) if reuse_group else (original, evidence)
+                    (original,) if reuse_source else (original, evidence)
                 )
                 await writer.upsert_entity(seed.entities[0])
                 await writer.save_facts((seed.fact,), changed_at=20.0)
-                groups = await writer.get_fact_support_groups((seed.fact.id,))
                 writes = calculate_fact_writes(
                     (sensitive, ordinary),
                     tuple(
@@ -385,18 +401,13 @@ def test_duplicate_evidence_raises_sensitivity_in_storage(
                         for item in (sensitive, ordinary)
                     ),
                     existing_facts={seed.fact.id: seed.fact},
-                    existing_support_groups=groups,
                     changed_at=21.0,
                 )
-                changes = await writer.save_facts(
-                    writes.facts, changed_at=21.0, support_groups=writes.support_groups
-                )
+                changes = await writer.save_facts(writes.facts, changed_at=21.0)
                 (change,) = changes
                 assert change.before == seed.fact
                 assert change.after.sensitive
-                assert await writer.get_fact_support_groups((seed.fact.id,)) == {
-                    seed.fact.id: expected_groups,
-                }
+                assert change.after.provenance == expected_sources
             async with storage.session(scope.id) as reader:
                 assert await reader.get_fact(seed.fact.id) == change.after
                 assert (
@@ -456,7 +467,6 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
                 await writer.register_session(earlier.session_id)
                 await writer.upsert_entity(user)
                 await writer.save_facts((old,), changed_at=20.0)
-                groups = await writer.get_fact_support_groups((old.id,))
                 result = calculate_fact_writes(
                     prepared,
                     (
@@ -465,20 +475,16 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
                         FactComparison((successor.id, old.id), "conflict"),
                     ),
                     existing_facts={old.id: old},
-                    existing_support_groups=groups,
                     changed_at=100.0,
                 )
                 await writer.append_messages((earlier, support, later))
                 changes = await writer.save_facts(
                     result.facts,
                     changed_at=100.0,
-                    support_groups=result.support_groups,
                     cutoff_triggers=result.cutoff_triggers,
                 )
-                assert await writer.get_fact_support_groups((old.id,)) == {
-                    old.id: ((support.id,),),
-                }
                 history = {change.after.id: change for change in changes}
+                assert history[old.id].after.provenance == (support.id,)
                 assert history[old.id].after.invalid_at == 40.0
                 assert history[backfill.id].cutoff_triggers == (
                     CutoffTrigger(old.id, 20.0, ()),
@@ -581,19 +587,16 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
             async with configured_chat(respond) as llm:
                 comparisons = await compare_facts(llm, new, candidates)
             async with storage.session(scope.id, write=True) as writer:
-                groups = await writer.get_fact_support_groups((seed.fact.id,))
                 result = calculate_fact_writes(
                     new,
                     comparisons,
                     existing_facts=candidates.existing_facts,
-                    existing_support_groups=groups,
                     changed_at=61.0,
                 )
                 await writer.append_messages((later, sooner, corroboration))
                 changes = await writer.save_facts(
                     result.facts,
                     changed_at=61.0,
-                    support_groups=result.support_groups,
                     cutoff_triggers=result.cutoff_triggers,
                 )
                 await writer.upsert_vectors(
@@ -613,14 +616,14 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                     CutoffTrigger(new[0].fact.id, 40.0, (later.id,)),
                     CutoffTrigger(new[1].fact.id, 20.0, (sooner.id,)),
                 )
-                assert await writer.get_fact_support_groups((new[1].fact.id,)) == {
-                    new[1].fact.id: ((sooner.id,), (corroboration.id,)),
-                }
+                assert await writer.get_fact(new[1].fact.id) == replace(
+                    new[1].fact, provenance=(sooner.id, corroboration.id)
+                )
                 await writer.delete_session_data(early_session)
                 assert await writer.get_fact(seed.fact.id) == updated.after
-                assert await writer.get_fact_support_groups((new[1].fact.id,)) == {
-                    new[1].fact.id: ((corroboration.id,),),
-                }
+                assert await writer.get_fact(new[1].fact.id) == replace(
+                    new[1].fact, provenance=(corroboration.id,)
+                )
                 remaining = await writer.list_fact_changes(seed.fact.id)
                 assert len(remaining) == 1 and remaining[0].before is None
 

@@ -49,7 +49,7 @@ def _validity(fact: Fact) -> ValidityResponse:
 
 
 class CutoffTriggerResponse(BaseModel):
-    """一次设置或提前事实截止的可见依据，无来源时返回空数组。"""
+    """一次设置或调整事实截止的可见依据，无来源时返回空数组。"""
 
     fact_id: str
     valid_end: datetime

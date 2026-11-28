@@ -313,7 +313,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `text`               | 事实正文                     |
 | `valid_at`           | 业务有效起点，未知时为空     |
 | `invalid_at`         | 业务有效截止，尚无截止时为空 |
-| `source_message_ids` | 支撑该事实的原文 ID          |
+| `source_message_ids` | 事实引用的原文 ID，去重并按首次加入顺序排列，可来自同一空间内的不同会话 |
 | `relation`           | 实体关系端点；普通事实为空   |
 
 `rerank_applied` 表示本次是否实际重排。成功响应的 `degraded_reason` 有值时，当前结果来自降级的检索路径；取值为 `embedding_timeout` 或 `reranker_timeout`。空的 `evidence` 表示此次请求未返回证据。
@@ -414,7 +414,7 @@ HTTP 错误使用 `application/problem+json`。客户端按 `status` 和 `code` 
 
 - [快速开始](../../README.zh-CN.md#快速开始)：启动服务、签发 API 密钥并跑通写入和召回。
 - [TypeScript SDK](../../clients/typescript/README.md)：在 Node.js 中写入、召回并追溯原文。
-- [记忆引擎架构](../architecture/memory.md)：事实时间轴、证据组、召回和擦除的一致性边界。
+- [记忆引擎架构](../architecture/memory.md)：事实时间轴、原文来源、召回和擦除的一致性边界。
 - [数据生命周期指南](../guides/data-lifecycle.md)：删除事实、擦除会话、清空或删除空间。
 - [模型配置参考](model-configuration.md)：补全、嵌入和重排端点。
 - [自托管部署与运维](../../deploy/README.md)：部署、备份、密钥轮换和故障排查。

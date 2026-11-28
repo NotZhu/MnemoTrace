@@ -18,8 +18,6 @@ from .queries import FactFilter, FactQuery
 
 MAX_EMBEDDING_DIMENSIONS = 16_000
 
-type SupportGroups = tuple[tuple[MessageId, ...], ...]
-
 
 def validate_embedding_dimension(dimension: int, *, name: str = "向量维度") -> None:
     """校验嵌入维度是否在存储支持的范围内。
@@ -33,18 +31,6 @@ def validate_embedding_dimension(dimension: int, *, name: str = "向量维度") 
     """
     if not 1 <= dimension <= MAX_EMBEDDING_DIMENSIONS:
         raise ValueError(f"{name} 须为 1 到 {MAX_EMBEDDING_DIMENSIONS} 之间的整数")
-
-
-def flatten_support_groups(groups: SupportGroups) -> tuple[MessageId, ...]:
-    """按首次出现顺序生成证据组的来源视图。
-
-    Args:
-        groups: 有序证据组。
-
-    Returns:
-        去重后的原文标识。
-    """
-    return tuple(dict.fromkeys(message_id for group in groups for message_id in group))
 
 
 class SpaceUnavailable(LookupError):
@@ -69,12 +55,12 @@ class SessionRegistration:
 
 @dataclass(frozen=True)
 class CutoffTrigger:
-    """记录触发一次截止的事实及该次裁决采用的原文。
+    """记录触发一次截止的事实及其原文来源。
 
     Attributes:
         fact_id: 触发截止的事实标识。
         valid_end: 该触发事实设置的有效截止时刻，单位为 UTC epoch 秒。
-        source_message_ids: 本次裁决采用的原文标识，允许为空的条件见 save_facts。
+        source_message_ids: 裁决时的触发来源快照，允许为空的条件见 save_facts。
     """
 
     fact_id: FactId
@@ -100,16 +86,20 @@ def validate_cutoff_triggers(
         existing_causes: 已有触发事实在本批保存前的快照。
 
     Raises:
-        ValueError: 本次未设置或提前截止，或触发事实及来源无效。
+        ValueError: 本次未设置或调整截止，或触发时间、事实及来源无效。
     """
     if not triggers:
         return
     if after.invalid_at is None or triggers[-1].valid_end != after.invalid_at:
         raise ValueError("最后一个触发时点须等于事实的最终截止")
     previous_end = before.invalid_at if before is not None else None
+    if previous_end == after.invalid_at:
+        raise ValueError("事实截止未变更")
     for trigger in triggers:
-        if previous_end is not None and trigger.valid_end >= previous_end:
-            raise ValueError("触发时点须依次设置或提前截止")
+        if trigger.valid_end == previous_end:
+            raise ValueError("每项触发须改变截止时点")
+        if after.valid_at is not None and trigger.valid_end <= after.valid_at:
+            raise ValueError("触发时点须晚于事实的有效起点")
         cause = causes.get(trigger.fact_id)
         if cause is None or cause.id == after.id:
             raise ValueError("截止须引用绑定空间内另一条已存在或同批保存的事实")
@@ -123,7 +113,7 @@ def validate_cutoff_triggers(
             cause_before is not None and not cause_before.provenance
         )
         if not source_ids and cause.provenance and not previously_had_no_sources:
-            raise ValueError("截止触发须提供本次裁决采用的原文")
+            raise ValueError("截止触发须提供原文来源快照")
         previous_end = trigger.valid_end
 
 
@@ -136,7 +126,7 @@ class FactChange:
         changed_at: 写用例提供的修改时刻，单位为 UTC epoch 秒。
         before: 写入前的事实快照，创建时为 None。
         after: 写入后的事实快照。
-        cutoff_triggers: 按裁决顺序记录实际设置或提前截止的触发项。
+        cutoff_triggers: 按裁决顺序记录实际设置或调整截止的触发项。
     """
 
     cursor: int
@@ -590,38 +580,24 @@ class SpaceSession(SpaceReader, Protocol):
         """
         ...
 
-    async def get_fact_support_groups(
-        self, fact_ids: Sequence[FactId]
-    ) -> Mapping[FactId, SupportGroups]:
-        """批量读取写会话中事实的完整证据组。
-
-        Args:
-            fact_ids: 绑定空间内待查询的事实标识。
-
-        Returns:
-            事实到有序证据组的映射。无来源的事实对应空元组，缺失事实省略。
-        """
-        ...
-
     async def save_facts(
         self,
         facts: Sequence[Fact],
         *,
         changed_at: float,
-        support_groups: Mapping[FactId, SupportGroups] | None = None,
         cutoff_triggers: Mapping[FactId, tuple[CutoffTrigger, ...]] | None = None,
     ) -> tuple[FactChange, ...]:
         """按标识创建事实或更新截止与元数据。
 
         同 ID 可更新 labels、sensitive、provenance、profile_groups。首次截止同时设置
-        invalid_at 和 expired_at，提前截止保留首次获知的 expired_at。
+        invalid_at 和 expired_at，调整截止保留首次获知的 expired_at。
         其余字段固定，包括 subject、predicate、object、text、valid_at、
         recorded_at 和 source。主体、实体客体及已提供的来源原文须在
         绑定空间的当前写事务内存在。新建手工事实的 provenance 须为空，
-        后续可追加会话证据组。
+        后续可按首次出现顺序追加来源，来源可以属于同一空间内的不同会话。
 
         每次创建或实际更新在同一事务追加一条 FactChange。创建事实时由存储
-        从 Fact.text 派生词法索引，与事实一同提交。事实和分组相同的重放幂等。
+        从 Fact.text 派生词法索引，与事实一同提交。事实快照相同的重放幂等。
         替代时以同一时点截止旧事实和启用新 ID 的事实，有向量时在同一写会话
         写入新向量。旧事实保留正文和索引，供按有效时间查询。
         事实转为敏感时，在同一事务撤下依赖该事实的已存储画像条目。
@@ -631,10 +607,7 @@ class SpaceSession(SpaceReader, Protocol):
             facts: 待保存的事实快照，同批每个标识一份。
             changed_at: 调用方从 Clock 取得的本次变更时刻，单位为 UTC epoch 秒。
                 在线创建可与 recorded_at 共用一次时钟读取，历史导入可保留原 recorded_at。
-            support_groups: 事实写入后的完整证据组。每组需要全部成员，组之间独立。
-                展开去重后的顺序须与 provenance 一致。改变已有来源时须提供；
-                新事实省略时，所有来源组成一组。
-            cutoff_triggers: 按裁决顺序记录的触发项，截止点严格递减并以最终截止收尾。
+            cutoff_triggers: 按裁决顺序记录实际改变截止的触发项，最后一项匹配最终截止。
                 每项截止点等于触发事实的生效点，来源须取自触发事实写入后的原文。
                 触发事实无原文，或已有触发事实在本批写入前无原文时，来源可为空。
 
@@ -643,7 +616,7 @@ class SpaceSession(SpaceReader, Protocol):
 
         Raises:
             ValueError: 同批标识重复、事实超出绑定空间、新建手工事实引用原文、
-                修改固定字段、重开或延后截止，或证据组及触发引用违反契约。整批拒绝。
+                修改固定字段、重开截止，或来源及触发引用违反契约。整批拒绝。
         """
         ...
 
@@ -674,8 +647,8 @@ class SpaceSession(SpaceReader, Protocol):
     async def delete_session_data(self, session_id: SessionId) -> frozenset[FactId]:
         """幂等撤销对话登记并擦除其原文、摘要和证据贡献。
 
-        受影响的证据组整体撤下。抽取事实失去全部证据组时删除，
-        包括已截止和未来生效的事实。手工事实及仍有完整证据组的事实保留有效区间。
+        删除受影响的原文引用。抽取事实失去全部来源时删除，
+        包括已截止和未来生效的事实。手工事实及仍有来源的事实保留有效区间。
         删除引用已擦除来源的审计记录。实际删除原文时更新擦除标记。
 
         Args:

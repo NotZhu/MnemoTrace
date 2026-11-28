@@ -63,11 +63,16 @@ def test_adjacent_edges_match_fact_filters_and_bound_space(
             records = (
                 incoming,
                 active,
-                replace(_edge("03-ended", endpoint, outgoing_to), valid_at=5.0).close(
-                    valid_until=20.0, cutoff_recorded_at=20.0
+                replace(
+                    _edge("03-ended", endpoint, outgoing_to),
+                    valid_at=5.0,
+                    invalid_at=20.0,
+                    expired_at=20.0,
                 ),
-                _edge("04-ended-unknown", endpoint, outgoing_to).close(
-                    valid_until=20.0, cutoff_recorded_at=20.0
+                replace(
+                    _edge("04-ended-unknown", endpoint, outgoing_to),
+                    invalid_at=20.0,
+                    expired_at=20.0,
                 ),
                 _edge("05-unknown", endpoint, outgoing_to),
                 replace(_edge("06-future", endpoint, outgoing_to), valid_at=21.0),
@@ -195,9 +200,7 @@ def test_outgoing_edges_filter_before_ordered_batch_limit(database: PgDatabase) 
                 first,
                 replace(_edge("0-in", tip, right), predicate=member, valid_at=5.0),
                 replace(first, id=FactId("0-sensitive"), sensitive=True),
-                replace(first, id=FactId("0-ended")).close(
-                    valid_until=20.0, cutoff_recorded_at=20.0
-                ),
+                replace(first, id=FactId("0-ended"), invalid_at=20.0, expired_at=20.0),
                 replace(first, id=FactId("0-future"), valid_at=21.0),
                 replace(first, id=FactId("0-unknown"), valid_at=None),
                 other_relation,
