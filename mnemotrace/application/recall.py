@@ -1,6 +1,6 @@
 """从已授权空间的同一快照召回事实证据。"""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from math import exp2
 from typing import Literal
@@ -10,12 +10,13 @@ from ..domain.enums import Source
 from ..domain.errors import DomainError
 from ..domain.fact import Fact
 from ..domain.ids import EntityId, FactId, MessageId, SpaceId
+from ..domain.salience import FactSalience
 from ..domain.values import EntityRef, Label, Predicate
 from ..ports.inference import Embedder, InferenceError, validate_embedding_batch
 from ..ports.queries import FactFilter
 from ..ports.reranker import Reranker
 from ..ports.runtime import Clock
-from ..ports.storage import Storage
+from ..ports.storage import SpaceReader, Storage
 from .graph_recall import GraphRecallOptions, graph_ranking
 from .ranking import rrf_scores
 
@@ -234,8 +235,8 @@ class Recall:
             raise TypeError("query 须为 RecallQuery")
         if type(track_usage) is not bool:
             raise ValueError("track_usage 须为布尔值")
-        reranker = self._reranker if query.rerank else None
-        if query.rerank and reranker is None:
+        requested_reranker = self._reranker if query.rerank else None
+        if query.rerank and requested_reranker is None:
             raise ValueError("开启重排需要装配重排器")
         filters = query.filters
         fact_filter = FactFilter(
@@ -247,117 +248,69 @@ class Recall:
         reference_time = self._clock.now()
         use_recency = query.prefer_recent and fact_filter.valid_at is None
         top_k = query.top_k
-        per_channel_limit = _channel_candidate_limit(top_k)
 
         # 进入会话已经完成授权。先退出事务，再把查询发给嵌入端点。
         async with self._storage.session(self._space_id):
             pass
-        vector: Sequence[float] | None
-        degraded_reason: RecallDegradedReason | None = None
+        query_vector: Sequence[float] | None
+        embedding_degraded_reason: RecallDegradedReason | None = None
         try:
             vectors = await self._embedder.embed((query.query,))
         except TimeoutError:
-            vector = None
-            reranker = None
-            degraded_reason = "embedding_timeout"
+            query_vector = None
+            embedding_degraded_reason = "embedding_timeout"
         else:
-            (vector,) = validate_embedding_batch(
+            (query_vector,) = validate_embedding_batch(
                 vectors, expected_count=1, dimension=self._embedder.dim
             )
 
-        fact_load_limit = top_k if reranker is None else _rerank_candidate_limit(top_k)
+        active_reranker = requested_reranker if query_vector is not None else None
         erasure_token = None
         async with self._storage.session(self._space_id) as reader:
             use_salience = (
                 fact_filter.valid_at is None and (await reader.get_space()).memory_decay
             )
-            lexical = await reader.search_lexical(
-                query.query,
-                per_channel_limit,
-                filters=fact_filter,
+            rrf_ranking = await self._retrieve_candidates(
+                reader,
+                query,
+                query_vector,
+                fact_filter=fact_filter,
                 reference_time=reference_time,
+                rerank_enabled=active_reranker is not None,
+                boost_enabled=use_recency or use_salience,
             )
-            semantic: Sequence[tuple[FactId, float]] = ()
-            if vector is not None:
-                semantic = await reader.search_vectors(
-                    vector,
-                    per_channel_limit,
-                    filters=fact_filter,
-                    reference_time=reference_time,
-                    embedding_space=self._embedder.embedding_space,
-                    min_score=self._vector_min_cosine,
-                )
-            lexical_ids = tuple(fact_id for fact_id, _ in lexical)
-            semantic_ids = tuple(fact_id for fact_id, _ in semantic)
-            graph_ids = (
-                await graph_ranking(
-                    reader,
-                    query.graph,
-                    lexical_ids,
-                    semantic_ids,
-                    filters=fact_filter,
-                    reference_time=reference_time,
-                    edge_budget=_graph_edge_budget(top_k),
-                )
-                if query.graph is not None
-                else ()
-            )
-            ranking = rrf_scores(
-                lexical_ids, semantic_ids, graph_ids, rank_constant=_RRF_K
-            )
-            candidates = (
-                _candidates_within_boost(ranking, fact_load_limit)
-                if reranker is None and (use_recency or use_salience)
-                else ranking[:fact_load_limit]
-            )
-            ids = [fact_id for fact_id, _ in candidates]
-            if not ids:
-                return RecallResult((), degraded_reason), None
+            if not rrf_ranking:
+                return RecallResult((), embedding_degraded_reason), None
+            rrf_scores_by_id = dict(rrf_ranking)
+            candidate_fact_ids = tuple(rrf_scores_by_id)
             facts = await reader.get_facts(
-                ids, exclude_sensitive=self._exclude_sensitive
+                candidate_fact_ids, exclude_sensitive=self._exclude_sensitive
             )
             salience = (
                 await reader.get_salience(
-                    ids, exclude_sensitive=self._exclude_sensitive
+                    candidate_fact_ids, exclude_sensitive=self._exclude_sensitive
                 )
                 if use_salience
-                else {}
+                else None
             )
-            if use_salience and track_usage and degraded_reason is None:
+            if use_salience and track_usage and embedding_degraded_reason is None:
                 erasure_token = await reader.get_erasure_token()
 
-        scores = dict(candidates)
-        rerank_applied = False
-        if reranker is not None and len(ids) > 1:
-            documents = tuple((fact_id, facts[fact_id].text) for fact_id in ids)
-            try:
-                ranked = await reranker.rerank(query.query, documents)
-            except TimeoutError:
-                degraded_reason = "reranker_timeout"
-            else:
-                scores = _relevance_scores(ids, ranked)
-                rerank_applied = True
-
-        if reranker is not None or use_recency or use_salience:
-
-            def ranking_key(fact_id: FactId) -> tuple[float, float]:
-                score = scores[fact_id]
-                return (
-                    _score_with_boosts(
-                        score,
-                        _recency_bonus(facts[fact_id].valid_at, reference_time)
-                        if use_recency
-                        else 0.0,
-                        salience[fact_id].normalized_at(reference_time)
-                        if use_salience
-                        else 0.0,
-                    ),
-                    score,
-                )
-
-            ids.sort(key=ranking_key, reverse=True)
-
-        final_ids = tuple(ids[:top_k])
+        (
+            ranked_fact_ids,
+            rerank_applied,
+            rerank_degraded_reason,
+        ) = await _rank_candidates(
+            query.query,
+            rrf_scores_by_id,
+            facts,
+            reranker=active_reranker,
+            use_recency=use_recency,
+            salience=salience,
+            reference_time=reference_time,
+        )
+        degraded_reason = rerank_degraded_reason or embedding_degraded_reason
+        final_ids = ranked_fact_ids[:top_k]
         truncated = False
         if query.max_evidence_chars is not None:
             remaining = query.max_evidence_chars
@@ -382,6 +335,109 @@ class Recall:
             else None
         )
         return RecallResult(evidence, degraded_reason, rerank_applied, truncated), usage
+
+    async def _retrieve_candidates(
+        self,
+        reader: SpaceReader,
+        query: RecallQuery,
+        query_vector: Sequence[float] | None,
+        *,
+        fact_filter: FactFilter,
+        reference_time: float,
+        rerank_enabled: bool,
+        boost_enabled: bool,
+    ) -> list[tuple[FactId, float]]:
+        per_channel_limit = _channel_candidate_limit(query.top_k)
+        lexical_hits = await reader.search_lexical(
+            query.query,
+            per_channel_limit,
+            filters=fact_filter,
+            reference_time=reference_time,
+        )
+        semantic_hits: Sequence[tuple[FactId, float]] = ()
+        if query_vector is not None:
+            semantic_hits = await reader.search_vectors(
+                query_vector,
+                per_channel_limit,
+                filters=fact_filter,
+                reference_time=reference_time,
+                embedding_space=self._embedder.embedding_space,
+                min_score=self._vector_min_cosine,
+            )
+        lexical_ids = tuple(fact_id for fact_id, _ in lexical_hits)
+        semantic_ids = tuple(fact_id for fact_id, _ in semantic_hits)
+        graph_ids = (
+            await graph_ranking(
+                reader,
+                query.graph,
+                lexical_ids,
+                semantic_ids,
+                filters=fact_filter,
+                reference_time=reference_time,
+                edge_budget=_graph_edge_budget(query.top_k),
+            )
+            if query.graph is not None
+            else ()
+        )
+        rrf_ranking = rrf_scores(
+            lexical_ids, semantic_ids, graph_ids, rank_constant=_RRF_K
+        )
+        if rerank_enabled:
+            return rrf_ranking[: _rerank_candidate_limit(query.top_k)]
+        if boost_enabled:
+            return _candidates_within_boost(rrf_ranking, query.top_k)
+        return rrf_ranking[: query.top_k]
+
+
+async def _rank_candidates(
+    query_text: str,
+    rrf_scores_by_id: Mapping[FactId, float],
+    facts: Mapping[FactId, Fact],
+    *,
+    reranker: Reranker | None,
+    use_recency: bool,
+    salience: Mapping[FactId, FactSalience] | None,
+    reference_time: float,
+) -> tuple[tuple[FactId, ...], bool, RecallDegradedReason | None]:
+    candidate_fact_ids = tuple(rrf_scores_by_id)
+    if reranker is None and not use_recency and salience is None:
+        return candidate_fact_ids, False, None
+
+    rerank_scores_by_id = None
+    degraded_reason: RecallDegradedReason | None = None
+    if reranker is not None and len(candidate_fact_ids) > 1:
+        documents = tuple(
+            (fact_id, facts[fact_id].text) for fact_id in candidate_fact_ids
+        )
+        try:
+            ranked = await reranker.rerank(query_text, documents)
+        except TimeoutError:
+            degraded_reason = "reranker_timeout"
+        else:
+            rerank_scores_by_id = _relevance_scores(candidate_fact_ids, ranked)
+    relevance_scores_by_id = (
+        rrf_scores_by_id if rerank_scores_by_id is None else rerank_scores_by_id
+    )
+
+    def ranking_key(fact_id: FactId) -> tuple[float, float]:
+        relevance = relevance_scores_by_id[fact_id]
+        recency_bonus = (
+            _recency_bonus(facts[fact_id].valid_at, reference_time)
+            if use_recency
+            else 0.0
+        )
+        normalized_salience = (
+            salience[fact_id].normalized_at(reference_time)
+            if salience is not None
+            else 0.0
+        )
+        boosted_score = _score_with_boosts(
+            relevance, recency_bonus, normalized_salience
+        )
+        return boosted_score, relevance
+
+    ranked_fact_ids = tuple(sorted(candidate_fact_ids, key=ranking_key, reverse=True))
+    return ranked_fact_ids, rerank_scores_by_id is not None, degraded_reason
 
 
 def _validate_query(query: str) -> str:

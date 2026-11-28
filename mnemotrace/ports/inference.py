@@ -132,6 +132,9 @@ class LLM(Protocol):
             CompletionTruncated: 输出在完成之前被截断。
             CompletionRefused: 模型拒绝执行请求。
             InvalidStructuredOutput: 输出无法解析或违反 schema 或应用契约。
+                纠错请求因上下文预算无法继续时，传播原校验错误。
+            InferenceInputTooLarge: 启用 enforce_context_budget 时，首次请求超出
+                模型的上下文预算，或上游以输入超限拒绝首次请求。
             InferenceError: 请求失败或上游响应协议异常。
             TimeoutError: 请求或整次补全超过时限。
         """

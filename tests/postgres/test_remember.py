@@ -614,7 +614,8 @@ def test_remember_revalidates_time_and_reads_latest_support_groups(
                     else:
                         cutoff = 20.0 if update == "shorten" else 100.0
                         await writer.save_facts(
-                            (old.close(cutoff, 105.0),), changed_at=105.0
+                            (old.close(valid_until=cutoff, cutoff_recorded_at=105.0),),
+                            changed_at=105.0,
                         )
                 gate.resume[0].set()
 
@@ -1213,7 +1214,7 @@ def test_remember_records_write_lock_duration_for_long_timeline(
             history = tuple(
                 replace(
                     old, id=FactId(f"history-{index:03}"), text=f"历史安排 {index}"
-                ).close(120.0, 20.0)
+                ).close(valid_until=120.0, cutoff_recorded_at=20.0)
                 for index in range(250)
             )
             cross_slot = tuple(

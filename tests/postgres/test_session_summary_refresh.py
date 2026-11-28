@@ -353,10 +353,10 @@ def test_expired_lease_can_be_reclaimed_without_overwriting_summary(
             async with scope.storage.session(scope.space.id, write=True) as writer:
                 with pytest.raises(LeaseLost):
                     await scope.queue.complete(
-                        first, writer, first.target_seq, "失效摘要"
+                        first, writer, "失效摘要", covered_through_seq=first.target_seq
                     )
                 await scope.queue.complete(
-                    second, writer, second.target_seq, "接管摘要"
+                    second, writer, "接管摘要", covered_through_seq=second.target_seq
                 )
             assert not await scope.queue.has_active_lease(first)
             state = scope.state()

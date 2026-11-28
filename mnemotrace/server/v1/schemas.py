@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Self
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Header
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -166,19 +166,3 @@ class PageQuery(BaseModel):
 
     limit: Annotated[int, Field(ge=1, le=100)] = 50
     cursor: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")] | None = None
-
-
-async def require_json(request: Request) -> None:
-    """为接受 JSON 正文的写入入口校验媒体类型。"""
-    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
-    if media_type.lower() != "application/json":
-        raise HTTPException(415, detail="unsupported_media_type")
-
-
-async def require_empty_body(request: Request) -> None:
-    """为删除与清空校验空正文，同时保留流式字节上限。"""
-    has_body = False
-    async for chunk in request.stream():
-        has_body |= bool(chunk)
-    if has_body:
-        raise HTTPException(400, detail="unexpected_body")

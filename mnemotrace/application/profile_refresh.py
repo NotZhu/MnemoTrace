@@ -55,13 +55,17 @@ class ClaimedProfileRefresh:
 
 @dataclass(frozen=True)
 class ProfileSnapshot:
-    """同一读快照里的分组版本、时间边界及有界证据。"""
+    """同一读快照里的分组版本、时间边界和已读取的证据。
+
+    证据超限时记录首个超限分组，版本和时间边界仍覆盖所有待刷新组。
+    """
 
     revisions: Mapping[ProfileGroup, int]
     evidence: Mapping[ProfileGroup, tuple[ProfileEvidence, ...]]
     erasure_token: str
     reference_time: float
     transitions: Mapping[ProfileGroup, float | None]
+    evidence_limit_exceeded_for: ProfileGroup | None = None
 
 
 class ProfileRefreshQueue(Protocol):
@@ -139,6 +143,8 @@ class ProfileRefreshRunner:
                     if not await self._queue.has_active_lease(job, reader):
                         raise LeaseLost
                     snapshot = await self._queue.snapshot(reader, self._clock.now())
+                if snapshot.evidence_limit_exceeded_for is not None:
+                    raise ProfileInputTooLarge("画像分组证据超过条数上限")
                 data = await generate_profile(self._llm, snapshot.evidence)
                 async with storage.session(job.space_id, write=True) as writer:
                     await self._queue.complete(

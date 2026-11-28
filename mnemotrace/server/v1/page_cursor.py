@@ -6,6 +6,8 @@ from typing import Annotated, Literal, Self
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from ...domain.ids import SessionId
+from ...ports.storage import SessionRegistration
 from .schemas import NonblankText
 
 
@@ -44,6 +46,18 @@ class SessionPageCursor(PageCursor):
     space_id: NonblankText
     session_id: NonblankText
     created_at: AwareDatetime
+
+    @classmethod
+    def position_for(
+        cls, token: str | None, space_id: str
+    ) -> SessionRegistration | None:
+        """校验游标所属空间并返回会话列表的续页位置。"""
+        if token is None:
+            return None
+        cursor = cls.decode(token)
+        if cursor.space_id != space_id:
+            raise HTTPException(422, detail="invalid_cursor")
+        return SessionRegistration(SessionId(cursor.session_id), cursor.created_at)
 
 
 class SequencePageCursor[Scope: BaseModel](PageCursor):

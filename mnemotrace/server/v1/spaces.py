@@ -8,7 +8,7 @@ from ...adapters.runtime import UuidGenerator
 from ...domain.ids import SpaceId
 from ...domain.space import Space
 from ..auth import AuthorizedStorage, OwnerDependency
-from ..dependencies import ClockDependency
+from ..dependencies import ClockDependency, require_empty_body, require_json
 from ..errors import problem_responses
 from .page_cursor import SpacePageCursor
 from .schemas import (
@@ -20,8 +20,6 @@ from .schemas import (
     SpacePage,
     SpacePatchBody,
     SpaceResponse,
-    require_empty_body,
-    require_json,
 )
 
 router = APIRouter(

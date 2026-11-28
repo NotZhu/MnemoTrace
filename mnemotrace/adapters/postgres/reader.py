@@ -18,7 +18,6 @@ from ...ports.queries import FactFilter, FactQuery, validate_min_score
 from ...ports.storage import FactChange, GraphEdge, GraphEdgeBatch, SessionRegistration
 from . import search
 from .fact_filters import FactConditions, fact_conditions
-from .facts import SELECT_FACTS
 from .rows import (
     change_from_row,
     entity_from_row,
@@ -50,6 +49,18 @@ _SESSIONS_AFTER_TIMESTAMP = sql.SQL("""
     ({rows} AND created_at < %(created_at)s {order})
     {order}
     """).format(rows=_SESSIONS, order=_SESSION_ORDER)
+
+_SELECT_FACTS = sql.SQL("""
+    SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
+           f.object_value, f.object_kind, f.text, f.valid_at, f.invalid_at,
+           f.recorded_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
+           ARRAY(
+               SELECT p.message_id FROM mnemotrace.fact_provenance AS p
+               WHERE p.space_id = f.space_id AND p.fact_id = f.fact_id
+               ORDER BY p.position
+           ) AS provenance
+    FROM mnemotrace.facts AS f
+    """)
 
 
 _EDGE_DIRECTIONS = {
@@ -318,7 +329,7 @@ class PostgresReader:
     async def _read_facts(
         self, conditions: FactConditions, tail: sql.SQL
     ) -> list[Fact]:
-        statement = SELECT_FACTS + sql.SQL(" WHERE ") + conditions.where() + tail
+        statement = _SELECT_FACTS + sql.SQL(" WHERE ") + conditions.where() + tail
         async with self._conn.cursor(row_factory=kwargs_row(fact_from_row)) as cursor:
             await cursor.execute(statement, conditions.params)
             return await cursor.fetchall()
@@ -340,12 +351,12 @@ class PostgresReader:
         ).get(fact_id)
 
     async def get_facts(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
     ) -> Mapping[FactId, Fact]:
         """按标识批量读取可见事实。
 
         Args:
-            ids: 要读取的事实标识。
+            fact_ids: 要读取的事实标识。
             exclude_sensitive: 是否排除敏感事实。
 
         Returns:
@@ -353,7 +364,8 @@ class PostgresReader:
         """
         conditions = FactConditions(self.space_id)
         conditions.add(
-            "f.fact_id = ANY(%(ids)s::text[])", ids=[item.value for item in ids]
+            "f.fact_id = ANY(%(fact_ids)s::text[])",
+            fact_ids=[fact_id.value for fact_id in fact_ids],
         )
         if exclude_sensitive:
             conditions.add("NOT f.sensitive")
@@ -361,39 +373,35 @@ class PostgresReader:
             fact.id: fact for fact in await self._read_facts(conditions, sql.SQL(""))
         }
 
-    async def get_relation_edges(
+    async def get_salience(
         self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
-    ) -> Mapping[FactId, GraphEdge]:
-        """按候选事实标识读取可见的关系端点。
+    ) -> Mapping[FactId, FactSalience]:
+        """批量读取可见事实的显著度。
 
         Args:
-            fact_ids: 本快照中的候选事实标识。
+            fact_ids: 要查询显著度的事实标识。
             exclude_sensitive: 是否排除敏感事实。
 
         Returns:
-            以事实标识为键的可见关系边。
+            以事实标识为键的显著度状态。可见事实尚未强化时使用领域基线。
         """
-        if not fact_ids:
-            return {}
-        conditions = FactConditions(self.space_id)
-        conditions.add(
-            "f.fact_id = ANY(%(ids)s::text[]) AND f.object_entity_id IS NOT NULL",
-            ids=[fact_id.value for fact_id in fact_ids],
-        )
-        if exclude_sensitive:
-            conditions.add("NOT f.sensitive")
-        async with self._conn.cursor(
-            row_factory=args_row(graph_edge_from_row)
-        ) as cursor:
+        async with self._conn.cursor(row_factory=args_row(salience_from_row)) as cursor:
             await cursor.execute(
-                sql.SQL("""
-                    SELECT f.fact_id, f.subject_id, f.object_entity_id
-                    FROM mnemotrace.facts AS f
-                    WHERE {}
-                    """).format(conditions.where()),
-                conditions.params,
+                """
+                SELECT f.fact_id, s.salience, s.last_access
+                FROM mnemotrace.facts AS f
+                LEFT JOIN mnemotrace.fact_salience AS s
+                  ON s.space_id = f.space_id AND s.fact_id = f.fact_id
+                WHERE f.space_id = %s AND f.fact_id = ANY(%s::text[])
+                  AND (NOT %s OR NOT f.sensitive)
+                """,
+                (
+                    self.space_id.value,
+                    [fact_id.value for fact_id in fact_ids],
+                    exclude_sensitive,
+                ),
             )
-            return {edge.fact_id: edge for edge in await cursor.fetchall()}
+            return dict(await cursor.fetchall())
 
     async def query_facts(
         self, spec: FactQuery, *, reference_time: float
@@ -506,11 +514,13 @@ class PostgresReader:
             )
             return tuple(await cursor.fetchall())
 
-    async def get_entities(self, ids: Sequence[EntityId]) -> Mapping[EntityId, Entity]:
+    async def get_entities(
+        self, entity_ids: Sequence[EntityId]
+    ) -> Mapping[EntityId, Entity]:
         """按标识批量读取实体。
 
         Args:
-            ids: 要读取的实体标识。
+            entity_ids: 要读取的实体标识。
 
         Returns:
             以实体标识为键的已找到快照。
@@ -521,11 +531,45 @@ class PostgresReader:
                 SELECT space_id, name, type, kind FROM mnemotrace.entities
                 WHERE space_id = %s AND entity_id = ANY(%s::text[])
                 """,
-                (self.space_id.value, [item.value for item in ids]),
+                (self.space_id.value, [entity_id.value for entity_id in entity_ids]),
             )
             return {entity.id: entity for entity in await cursor.fetchall()}
 
-    async def edges(
+    async def get_relation_edges(
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
+    ) -> Mapping[FactId, GraphEdge]:
+        """按候选事实标识读取可见的关系端点。
+
+        Args:
+            fact_ids: 本快照中的候选事实标识。
+            exclude_sensitive: 是否排除敏感事实。
+
+        Returns:
+            以事实标识为键的可见关系边。
+        """
+        if not fact_ids:
+            return {}
+        conditions = FactConditions(self.space_id)
+        conditions.add(
+            "f.fact_id = ANY(%(fact_ids)s::text[]) AND f.object_entity_id IS NOT NULL",
+            fact_ids=[fact_id.value for fact_id in fact_ids],
+        )
+        if exclude_sensitive:
+            conditions.add("NOT f.sensitive")
+        async with self._conn.cursor(
+            row_factory=args_row(graph_edge_from_row)
+        ) as cursor:
+            await cursor.execute(
+                sql.SQL("""
+                    SELECT f.fact_id, f.subject_id, f.object_entity_id
+                    FROM mnemotrace.facts AS f
+                    WHERE {}
+                    """).format(conditions.where()),
+                conditions.params,
+            )
+            return {edge.fact_id: edge for edge in await cursor.fetchall()}
+
+    async def relation_facts_for_entity(
         self,
         entity_id: EntityId,
         *,
@@ -655,36 +699,6 @@ class PostgresReader:
                 (self.space_id.value,),
             )
             return await cursor.fetchone()
-
-    async def get_salience(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
-    ) -> Mapping[FactId, FactSalience]:
-        """批量读取可见事实的显著度。
-
-        Args:
-            ids: 要查询显著度的事实标识。
-            exclude_sensitive: 是否排除敏感事实。
-
-        Returns:
-            以事实标识为键的显著度状态。可见事实尚未强化时使用领域基线。
-        """
-        async with self._conn.cursor(row_factory=args_row(salience_from_row)) as cursor:
-            await cursor.execute(
-                """
-                SELECT f.fact_id, s.salience, s.last_access
-                FROM mnemotrace.facts AS f
-                LEFT JOIN mnemotrace.fact_salience AS s
-                  ON s.space_id = f.space_id AND s.fact_id = f.fact_id
-                WHERE f.space_id = %s AND f.fact_id = ANY(%s::text[])
-                  AND (NOT %s OR NOT f.sensitive)
-                """,
-                (
-                    self.space_id.value,
-                    [fact_id.value for fact_id in ids],
-                    exclude_sensitive,
-                ),
-            )
-            return dict(await cursor.fetchall())
 
     async def search_vectors(
         self,

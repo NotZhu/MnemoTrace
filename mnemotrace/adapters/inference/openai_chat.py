@@ -58,7 +58,7 @@ class OpenAIChatLLM:
         """按真实结构化请求格式估算输入，并预留一次校验反馈。"""
         normalized = cast(Mapping[str, object], prepare_validator(schema).schema)
         payload = self._structured_payload(system, prompt, normalized)
-        return self._fits(payload, reserve=CORRECTION_TOKENS)
+        return self._fits_context_window(payload, reserved_tokens=CORRECTION_TOKENS)
 
     async def complete(self, *, system: str, prompt: str) -> Completion:
         """请求一次文本补全。
@@ -134,7 +134,8 @@ class OpenAIChatLLM:
             ValueError: schema 不符合端口约定。
             CompletionRefused: 上游拒答或过滤输出。
             CompletionTruncated: 上游截断输出。
-            InferenceInputTooLarge: 启用预算校验时，原始输入超出上下文。
+            InferenceInputTooLarge: 启用预算校验时，首次请求超出上下文预算，
+                或上游以输入超限拒绝首次请求。
             InvalidStructuredOutput: 正文违反 JSON、schema 或应用契约。
             InferenceRequestError: 请求或上游响应故障。
             TimeoutError: 请求已超时。
@@ -142,35 +143,48 @@ class OpenAIChatLLM:
         validator = prepare_validator(schema)
         normalized = cast(Mapping[str, object], validator.schema)
         mode = self._options.json_mode
-        correct_invalid_output = parse is not None or mode != "json_schema"
+        allow_correction = parse is not None or mode != "json_schema"
         payload = self._structured_payload(system, prompt, normalized)
-        if enforce_context_budget and not self._fits(payload):
+        if enforce_context_budget and not self._fits_context_window(payload):
             raise InferenceInputTooLarge("结构化补全输入超出模型上下文预算")
+
+        def parse_completion(completion: Completion) -> Mapping[str, object] | T:
+            decoded = decode_output(completion.text, validator)
+            return decoded if parse is None else parse(decoded)
+
         budget = self._budget()
-        correction_error: InvalidStructuredOutput | None = None
         async with asyncio.timeout_at(budget.deadline):
-            while True:
-                try:
-                    completion = await self._send(payload, budget, mode)
-                except InferenceRequestError as exc:
-                    if not enforce_context_budget or exc.kind != "input_limit":
-                        raise
-                    if correction_error is not None:
-                        raise correction_error from None
+            try:
+                completion = await self._send(payload, budget, mode)
+            except InferenceRequestError as exc:
+                if enforce_context_budget and exc.kind == "input_limit":
                     raise InferenceInputTooLarge("上游拒绝超出输入预算的请求") from exc
-                try:
-                    decoded = decode_output(completion.text, validator)
-                    return decoded if parse is None else parse(decoded)
-                except InvalidStructuredOutput as exc:
-                    if not correct_invalid_output or not budget.allows_retry():
-                        raise
-                    feedback = f"\n重新生成 JSON。校验反馈：{exc}"
-                    payload = self._structured_payload(
-                        system, prompt, normalized, feedback=feedback
-                    )
-                    if enforce_context_budget and not self._fits(payload):
-                        raise
-                    correction_error = exc
+                raise
+
+            try:
+                return parse_completion(completion)
+            except InvalidStructuredOutput as exc:
+                if not allow_correction or not budget.allows_retry():
+                    raise
+                correction_payload = self._structured_payload(
+                    system,
+                    prompt,
+                    normalized,
+                    feedback=f"\n重新生成 JSON。校验反馈：{exc}",
+                )
+                if enforce_context_budget and not self._fits_context_window(
+                    correction_payload
+                ):
+                    raise
+                original_error = exc
+
+            try:
+                corrected = await self._send(correction_payload, budget, mode)
+            except InferenceRequestError as exc:
+                if enforce_context_budget and exc.kind == "input_limit":
+                    raise original_error from None
+                raise
+            return parse_completion(corrected)
 
     def _structured_payload(
         self,
@@ -198,12 +212,18 @@ class OpenAIChatLLM:
             payload["response_format"] = {"type": "json_object"}
         return payload
 
-    def _fits(self, payload: dict[str, object], *, reserve: int = 0) -> bool:
-        size = len(
+    def _fits_context_window(
+        self, payload: dict[str, object], *, reserved_tokens: int = 0
+    ) -> bool:
+        # 用序列化请求的 UTF-8 字节数估算输入 token 数。
+        payload_bytes = len(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         )
         return (
-            size + CONTEXT_OVERHEAD_TOKENS + reserve + self._options.max_output_tokens
+            payload_bytes
+            + CONTEXT_OVERHEAD_TOKENS
+            + reserved_tokens
+            + self._options.max_output_tokens
             <= self._options.context_window_tokens
         )
 

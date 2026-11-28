@@ -230,24 +230,28 @@ class PostgresProfileRefresh:
         conn = cast(PostgresReader, reader)._conn
         evidence: dict[ProfileGroup, tuple[ProfileEvidence, ...]] = {}
         transitions: dict[ProfileGroup, float | None] = {}
-        oversized = False
+        evidence_limit_exceeded_for = None
         for group in ProfileGroup:
             if group not in pending:
                 continue
-            if not oversized:
-                evidence[group] = await _read_group_evidence(
+            if evidence_limit_exceeded_for is None:
+                group_evidence = await _read_group_evidence(
                     conn, reader.space_id, group, reference_time
                 )
-                oversized = len(evidence[group]) > MAX_PROFILE_FACTS
+                if len(group_evidence) > MAX_PROFILE_FACTS:
+                    evidence_limit_exceeded_for = group
+                else:
+                    evidence[group] = group_evidence
             transitions[group] = await next_profile_transition(
                 conn, reader.space_id, group, reference_time
             )
         return ProfileSnapshot(
-            pending,
-            evidence,
-            await reader.get_erasure_token(),
-            reference_time,
-            transitions,
+            revisions=pending,
+            evidence=evidence,
+            erasure_token=await reader.get_erasure_token(),
+            reference_time=reference_time,
+            transitions=transitions,
+            evidence_limit_exceeded_for=evidence_limit_exceeded_for,
         )
 
     async def has_active_lease(
@@ -343,11 +347,11 @@ class PostgresProfileRefresh:
                 row = await cursor.fetchone()
                 assert row is not None
                 (followup_at,) = row
-                if snapshot_changed and (
-                    retry_delay is None or followup_at is not None
-                ):
-                    await _requeue(conn, job.space_id)
-                elif retry_delay is not None:
+                has_followup = followup_at is not None
+                retry_current_version = retry_delay is not None and not (
+                    snapshot_changed and has_followup
+                )
+                if retry_current_version:
                     await conn.execute(
                         f"""
                         UPDATE {TABLE} SET status = 'queued', available_at = clock_timestamp() + %s,
@@ -356,13 +360,16 @@ class PostgresProfileRefresh:
                         """,
                         (retry_delay, job.space_id.value),
                     )
-                elif followup_at is not None or (
-                    snapshot is not None
-                    and not await self._snapshot_matches(writer, snapshot, at)
-                ):
-                    await _requeue(conn, job.space_id)
-                else:
-                    await _settle(conn, job.space_id, code)
+                    return
+                needs_next_version = snapshot_changed or has_followup
+                if not needs_next_version and snapshot is not None:
+                    needs_next_version = not await self._snapshot_matches(
+                        writer, snapshot, at
+                    )
+                if needs_next_version:
+                    await _queue_next_refresh_version(conn, job.space_id)
+                    return
+                await _settle(conn, job.space_id, code)
         except SpaceUnavailable:
             return
 
@@ -438,7 +445,7 @@ async def _settle_expired(
             raise Rollback(attempt)
         _, followup_at = locked
         if followup_at is not None:
-            await _requeue(conn, space)
+            await _queue_next_refresh_version(conn, space)
         else:
             await _settle(conn, space, "worker_lease_expired")
         return True
@@ -501,7 +508,9 @@ def _group_evidence_query(group: ProfileGroup) -> sql.Composed:
         """).format(profile_fact_scope(group))
 
 
-async def _requeue(conn: AsyncConnection[TupleRow], space: SpaceId) -> None:
+async def _queue_next_refresh_version(
+    conn: AsyncConnection[TupleRow], space: SpaceId
+) -> None:
     await conn.execute(
         f"""
         UPDATE {TABLE} SET status = 'queued', available_at = COALESCE(followup_at, clock_timestamp()),

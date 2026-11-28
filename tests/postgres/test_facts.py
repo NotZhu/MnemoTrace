@@ -36,7 +36,7 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
             old = replace(
                 fact(subject, "old", provenance=(original.id,)), valid_at=10.0
             )
-            closed = old.close(30.0, 35.0)
+            closed = old.close(valid_until=30.0, cutoff_recorded_at=35.0)
             shortened = replace(
                 closed.shorten_validity(25.0),
                 labels=(Label("food"),),
@@ -272,7 +272,10 @@ def test_strong_references_and_failed_batches_do_not_publish(
                     assert await writer.get_fact(pending.id) is None
                 with pytest.raises(ValueError, match="截止须引用"):
                     await writer.save_facts(
-                        (pending, candidate.close(18.0, 20.0)),
+                        (
+                            pending,
+                            candidate.close(valid_until=18.0, cutoff_recorded_at=20.0),
+                        ),
                         changed_at=20.0,
                         cutoff_triggers={
                             candidate.id: (CutoffTrigger(foreign_fact.id, 18.0),)
@@ -318,9 +321,11 @@ def test_fact_filters_and_keyset_paging(database: PgDatabase) -> None:
                 labels=(food,),
             )
             ended = replace(fact(subject, "a"), valid_at=5.0, labels=(food,)).close(
-                50.0, 60.0
+                valid_until=50.0, cutoff_recorded_at=60.0
             )
-            unknown_end = fact(subject, "c").close(35.0, 60.0)
+            unknown_end = fact(subject, "c").close(
+                valid_until=35.0, cutoff_recorded_at=60.0
+            )
             future = replace(fact(subject, "中"), valid_at=100.0, recorded_at=12.0)
             unknown = fact(subject, "ä")
             async with storage.session(scope.id, write=True) as writer:
@@ -397,7 +402,9 @@ def test_edges_follow_direction_time_and_visibility(database: PgDatabase) -> Non
             inbound = replace(fact(b, "in"), object=EntityRef(a.id), valid_at=20.0)
             loop = replace(fact(a, "loop"), object=EntityRef(a.id), valid_at=25.0)
             secret = replace(fact(a, "secret"), object=EntityRef(b.id), sensitive=True)
-            ended = replace(fact(a, "ended"), object=EntityRef(b.id)).close(20.0, 30.0)
+            ended = replace(fact(a, "ended"), object=EntityRef(b.id)).close(
+                valid_until=20.0, cutoff_recorded_at=30.0
+            )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(a)
                 await writer.upsert_entity(b)
@@ -406,26 +413,28 @@ def test_edges_follow_direction_time_and_visibility(database: PgDatabase) -> Non
                     changed_at=30.0,
                 )
             async with storage.session(scope.id) as reader:
-                assert await reader.edges(a.id, reference_time=30.0, limit=10) == (
+                assert await reader.relation_facts_for_entity(
+                    a.id, reference_time=30.0, limit=10
+                ) == (
                     loop,
                     inbound,
                     outbound,
                     secret,
                 )
-                assert await reader.edges(
+                assert await reader.relation_facts_for_entity(
                     a.id, reference_time=30.0, direction="in", limit=10
                 ) == (
                     loop,
                     inbound,
                 )
-                assert await reader.edges(
+                assert await reader.relation_facts_for_entity(
                     a.id,
                     reference_time=30.0,
                     direction="out",
                     exclude_sensitive=True,
                     limit=10,
                 ) == (loop, outbound)
-                assert await reader.edges(
+                assert await reader.relation_facts_for_entity(
                     a.id,
                     reference_time=30.0,
                     valid_at=20.0,

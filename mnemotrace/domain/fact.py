@@ -20,7 +20,9 @@ from .values import EntityRef, Label, LiteralValue, Predicate
 class Fact:
     """保存断言、来源和左闭右开的有效区间。
 
-    有效起点可以未知。expired_at 记录首次获知有效截止的时刻。
+    业务有效时间由 valid_at 和 invalid_at 表示，分别为有效起点和有效截止。
+    有效起点可以未知。系统记录时间由 recorded_at 和 expired_at 表示，
+    分别为事实收录和首次记录有效截止的时刻。
     """
 
     id: FactId
@@ -89,12 +91,12 @@ class Fact:
         """
         return isinstance(self.object, EntityRef)
 
-    def close(self, valid_end: float, closed_at: float) -> Self:
+    def close(self, *, valid_until: float, cutoff_recorded_at: float) -> Self:
         """首次记录事实的有效截止及获知时刻。
 
         Args:
-            valid_end: 事实停止有效的时刻。
-            closed_at: 首次得知有效截止的时刻。
+            valid_until: 事实停止有效的时刻。
+            cutoff_recorded_at: 首次记录有效截止的时刻。
 
         Returns:
             写入截止的同 ID 事实。
@@ -106,15 +108,15 @@ class Fact:
             raise InvalidFact("事实已记录有效截止")
         return replace(
             self,
-            invalid_at=timestamp(valid_end, "valid_end", InvalidFact),
-            expired_at=timestamp(closed_at, "closed_at", InvalidFact),
+            invalid_at=timestamp(valid_until, "valid_until", InvalidFact),
+            expired_at=timestamp(cutoff_recorded_at, "cutoff_recorded_at", InvalidFact),
         )
 
-    def shorten_validity(self, valid_end: float) -> Self:
+    def shorten_validity(self, valid_until: float) -> Self:
         """根据迟到证据提前有效截止，保留首次获知时刻。
 
         Args:
-            valid_end: 更早的有效截止时刻。
+            valid_until: 更早的有效截止时刻。
 
         Returns:
             缩短有效区间的同 ID 事实。
@@ -122,7 +124,7 @@ class Fact:
         Raises:
             InvalidFact: 缺少原截止，或新截止违反时间约束。
         """
-        invalid_at = timestamp(valid_end, "valid_end", InvalidFact)
+        invalid_at = timestamp(valid_until, "valid_until", InvalidFact)
         if self.invalid_at is None or invalid_at >= self.invalid_at:
             raise InvalidFact("新截止必须早于已记录的有效截止")
         return replace(self, invalid_at=invalid_at)
@@ -144,7 +146,9 @@ def validate_fact_update(before: Fact, after: Fact) -> None:
             raise ValueError("已截止的事实不能重开")
         if before.invalid_at is None:
             assert after.expired_at is not None
-            expected = before.close(after.invalid_at, after.expired_at)
+            expected = before.close(
+                valid_until=after.invalid_at, cutoff_recorded_at=after.expired_at
+            )
         else:
             expected = before.shorten_validity(after.invalid_at)
     expected = replace(

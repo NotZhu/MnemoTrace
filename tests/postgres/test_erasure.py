@@ -90,7 +90,7 @@ def test_only_sensitivity_and_erasure_prune_the_stored_profile(
             async with storage.session(scope.id, write=True) as writer:
                 revised = {
                     "sensitive": replace(first, sensitive=True),
-                    "cutoff": first.close(35.0, 40.0),
+                    "cutoff": first.close(valid_until=35.0, cutoff_recorded_at=40.0),
                     "labels": replace(first, labels=(Label("technology"),)),
                 }[change]
                 await writer.save_facts((revised,), changed_at=40.0)
@@ -131,7 +131,7 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                 "old",
                 text="删除标记",
                 provenance=(removed.id, kept.id),
-            ).close(18.0, 20.0)
+            ).close(valid_until=18.0, cutoff_recorded_at=20.0)
             future = replace(
                 fact(subject, "future", text="删除标记", provenance=(removed.id,)),
                 valid_at=120.0,
@@ -260,7 +260,7 @@ def test_erasure_removes_joint_group_and_audit_while_trigger_fact_survives(
             old = replace(
                 fact(subject, "old", provenance=(original.id,)), valid_at=10.0
             )
-            closed = old.close(20.0, 25.0)
+            closed = old.close(valid_until=20.0, cutoff_recorded_at=25.0)
             cause = replace(
                 fact(
                     subject, "cause", provenance=(erased.id, joint.id, independent.id)

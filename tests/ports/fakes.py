@@ -383,7 +383,7 @@ class FakeSpaceSession:
             self._changes.append((change, sources))
             saved.append(change)
         if self._profile is not None:
-            self._profile = self._profile.without_facts(
+            self._profile = self._profile.without_entries_using_facts(
                 {
                     change.after.id
                     for change in saved
@@ -446,12 +446,12 @@ class FakeSpaceSession:
         return fact
 
     async def get_facts(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
     ) -> Mapping[FactId, Fact]:
         """批量查找可见事实。
 
         Args:
-            ids: 要读取的事实标识。
+            fact_ids: 要读取的事实标识。
             exclude_sensitive: 是否排除敏感事实。
 
         Returns:
@@ -459,7 +459,7 @@ class FakeSpaceSession:
         """
         return {
             fact_id: fact
-            for fact_id in ids
+            for fact_id in fact_ids
             if (fact := self._facts.get(fact_id)) is not None
             and (not exclude_sensitive or not fact.sensitive)
         }
@@ -484,18 +484,18 @@ class FakeSpaceSession:
         }
 
     async def get_salience(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
     ) -> Mapping[FactId, FactSalience]:
         """批量查找可见事实的强化状态。
 
         Args:
-            ids: 要查询显著度的事实标识。
+            fact_ids: 要查询显著度的事实标识。
             exclude_sensitive: 是否排除敏感事实。
 
         Returns:
             以事实标识为键的显著度映射，尚未强化时使用领域基线。
         """
-        facts = await self.get_facts(ids, exclude_sensitive=exclude_sensitive)
+        facts = await self.get_facts(fact_ids, exclude_sensitive=exclude_sensitive)
         default = FactSalience()
         return {fact_id: self._fact_salience.get(fact_id, default) for fact_id in facts}
 
@@ -589,7 +589,7 @@ class FakeSpaceSession:
             )
         ]
         if self._profile is not None:
-            self._profile = self._profile.without_facts(deleted)
+            self._profile = self._profile.without_entries_using_facts(deleted)
 
     async def delete_session_data(self, session_id: SessionId) -> frozenset[FactId]:
         """删除会话原文及其派生数据，并在删去原文时推进擦除代际。
@@ -660,22 +660,24 @@ class FakeSpaceSession:
         self._entities[entity.id] = entity
         return entity
 
-    async def get_entities(self, ids: Sequence[EntityId]) -> Mapping[EntityId, Entity]:
+    async def get_entities(
+        self, entity_ids: Sequence[EntityId]
+    ) -> Mapping[EntityId, Entity]:
         """批量查找实体。
 
         Args:
-            ids: 要读取的实体标识。
+            entity_ids: 要读取的实体标识。
 
         Returns:
             以实体标识为键的已有实体。
         """
         return {
             entity_id: self._entities[entity_id]
-            for entity_id in ids
+            for entity_id in entity_ids
             if entity_id in self._entities
         }
 
-    async def edges(
+    async def relation_facts_for_entity(
         self,
         entity_id: EntityId,
         *,

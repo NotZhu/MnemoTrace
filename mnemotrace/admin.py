@@ -70,11 +70,13 @@ def main(argv: list[str] | None = None) -> int:
                 result = {**_key_json(issued.info), "token": issued.token}
             elif args.command == "list":
                 result = [_key_json(info) for info in list_keys(conn, owner_id)]
-            elif revoke_key(conn, owner_id, args.key_id):
+            elif args.command == "revoke":
+                if not revoke_key(conn, owner_id, args.key_id):
+                    print("未找到指定账号的 key", file=sys.stderr)
+                    return 1
                 result = {"key_id": args.key_id, "revoked": True}
             else:
-                print("未找到指定账号的 key", file=sys.stderr)
-                return 1
+                parser.error("未知子命令")
     except DefaultOwnerAlreadyConfigured:
         print(
             "默认账号已配置，可用 admin list 查看密钥，或用 admin issue 签发新密钥",

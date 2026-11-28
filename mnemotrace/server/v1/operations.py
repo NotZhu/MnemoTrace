@@ -24,7 +24,7 @@ from ...domain.enums import Role
 from ...domain.ids import SessionId, SpaceId
 from ...ports.storage import SessionUnavailable
 from ..auth import OwnerDependency
-from ..dependencies import OperationsDependency
+from ..dependencies import OperationsDependency, require_json
 from ..errors import problem_responses
 from .audit_schemas import (
     ChangeListScope,
@@ -41,7 +41,6 @@ from .schemas import (
     NonblankText,
     PageQuery,
     ResourceId,
-    require_json,
 )
 
 router = APIRouter(

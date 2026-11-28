@@ -295,37 +295,46 @@ class PostgresSession(PostgresReader):
         changes: list[FactWrite] = []
         for fact in facts:
             before = existing.get(fact.id)
-            groups = groups_by_id.get(fact.id)
-            if groups is not None and (
-                any(not group for group in groups)
-                or flatten_support_groups(groups) != fact.provenance
+            full_support_groups = groups_by_id.get(fact.id)
+            if full_support_groups is not None and (
+                any(not group for group in full_support_groups)
+                or flatten_support_groups(full_support_groups) != fact.provenance
             ):
                 raise ValueError("证据组须非空且展开后与事实来源一致")
             if before is None:
                 if fact.source is Source.MANUAL and fact.provenance:
                     raise ValueError("新建手工事实的 provenance 必须为空")
-                if groups is None:
-                    groups = (fact.provenance,) if fact.provenance else ()
-            elif groups is None and before.provenance != fact.provenance:
+                if full_support_groups is None:
+                    full_support_groups = (fact.provenance,) if fact.provenance else ()
+            elif full_support_groups is None and before.provenance != fact.provenance:
                 raise ValueError("改变已有事实的来源须提供完整证据组")
+            support_groups_to_insert = full_support_groups
             append_at = None
             stored = old_groups.get(fact.id)
-            if stored is not None and groups is not None:
+            if stored is not None and full_support_groups is not None:
                 previous = stored.groups
-                if groups == previous:
-                    groups = None
-                elif groups[: len(previous)] == previous:
-                    groups = groups[len(previous) :]
+                if full_support_groups == previous:
+                    support_groups_to_insert = None
+                elif full_support_groups[: len(previous)] == previous:
+                    support_groups_to_insert = full_support_groups[len(previous) :]
                     append_at = (stored.next_group, stored.next_position)
             triggers = triggers_by_id.get(fact.id, ())
             validate_cutoff_triggers(
                 before, fact, triggers, causes, existing_causes=existing
             )
-            if before == fact and groups is None:
+            if before == fact and support_groups_to_insert is None:
                 continue
             if before is not None:
                 validate_fact_update(before, fact)
-            changes.append(FactWrite(before, fact, groups, triggers, append_at))
+            changes.append(
+                FactWrite(
+                    before=before,
+                    after=fact,
+                    support_groups_to_insert=support_groups_to_insert,
+                    triggers=triggers,
+                    append_at=append_at,
+                )
+            )
         async with conn.transaction():
             saved = await write_fact_batch(conn, changes, changed_at)
             if saved:
@@ -350,32 +359,62 @@ class PostgresSession(PostgresReader):
             )
         return saved
 
-    async def _profile_reference_time(self) -> float:
-        cursor = await self._conn.execute(
-            "SELECT EXTRACT(EPOCH FROM statement_timestamp())::double precision"
-        )
-        row = await cursor.fetchone()
-        assert row is not None
-        return float(row[0])
-
-    async def _track_profile_changes(
-        self, changes: Iterable[ProfileFactChange]
+    async def upsert_vectors(
+        self, items: Sequence[tuple[FactId, Sequence[float]]], *, embedding_space: str
     ) -> None:
-        evidence = changed_profile_evidence(
-            changes, Entity.space_user(self.space_id).id
-        )
-        if not evidence:
+        """登记嵌入空间并批量写入或替换向量。
+
+        Args:
+            items: 事实标识和非零有限向量组成的批次。
+            embedding_space: 与查询一致的嵌入空间标识。
+
+        Raises:
+            ValueError: 标识为空、事实缺失，或向量无效、维度不一致或超限。
+        """
+        conn = self._conn
+        if not items:
             return
-        impact = profile_evidence_impact(evidence, await self._profile_reference_time())
-        dirty = impact.dirty | await unprocessed_profile_expiry_groups(
-            self._conn, self.space_id, impact.expiries
-        )
-        await register_profile_transitions(
-            self._conn, self.space_id, impact.transitions
-        )
-        if dirty:
-            await mark_profile_groups(self._conn, self.space_id, dirty)
-            await schedule_auto_refresh(self._conn, self.space_id)
+        vectors = [(fact_id, search.cosine_vector(vector)) for fact_id, vector in items]
+        dim = len(vectors[0][1])
+        registered = await search.embedding_dim(conn, self.space_id, embedding_space)
+        if registered not in (None, dim) or any(
+            len(vector) != dim for _, vector in vectors
+        ):
+            raise ValueError("写入向量与嵌入空间登记的维度不一致")
+        by_id = dict(vectors)
+        await self._require_facts(by_id.keys())
+        try:
+            async with conn.transaction(), conn.cursor() as cursor:
+                if registered is None:
+                    await cursor.execute(
+                        """
+                        INSERT INTO mnemotrace.embedding_spaces (space_id, embedding_space, dim)
+                        VALUES (%s, %s, %s)
+                        """,
+                        (self.space_id.value, embedding_space, dim),
+                    )
+                await cursor.executemany(
+                    """
+                    INSERT INTO mnemotrace.fact_vectors
+                        (space_id, embedding_space, fact_id, dim, embedding)
+                    VALUES (%s, %s, %s, %s, %s::float8[]::public.vector)
+                    ON CONFLICT (space_id, embedding_space, fact_id) DO UPDATE
+                    SET embedding = EXCLUDED.embedding
+                    """,
+                    [
+                        (
+                            self.space_id.value,
+                            embedding_space,
+                            fact_id.value,
+                            dim,
+                            vector,
+                        )
+                        for fact_id, vector in by_id.items()
+                    ],
+                )
+                await self._advance_fact_revision()
+        except DataError:
+            raise ValueError("向量超出 PostgreSQL 支持的范围") from None
 
     async def save_salience(self, states: Mapping[FactId, FactSalience]) -> None:
         """批量替换事实的访问强化状态。
@@ -458,68 +497,38 @@ class PostgresSession(PostgresReader):
             return
         profile = await self.get_profile()
         if profile is not None:
-            retained = profile.without_facts(unavailable)
+            retained = profile.without_entries_using_facts(unavailable)
             if retained is None:
                 await self.delete_profile()
             elif retained is not profile:
                 await self.save_profile(retained)
 
-    async def upsert_vectors(
-        self, items: Sequence[tuple[FactId, Sequence[float]]], *, embedding_space: str
+    async def _profile_reference_time(self) -> float:
+        cursor = await self._conn.execute(
+            "SELECT EXTRACT(EPOCH FROM statement_timestamp())::double precision"
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+        return float(row[0])
+
+    async def _track_profile_changes(
+        self, changes: Iterable[ProfileFactChange]
     ) -> None:
-        """登记嵌入空间并批量写入或替换向量。
-
-        Args:
-            items: 事实标识和非零有限向量组成的批次。
-            embedding_space: 与查询一致的嵌入空间标识。
-
-        Raises:
-            ValueError: 标识为空、事实缺失，或向量无效、维度不一致或超限。
-        """
-        conn = self._conn
-        if not items:
+        evidence = changed_profile_evidence(
+            changes, Entity.space_user(self.space_id).id
+        )
+        if not evidence:
             return
-        vectors = [(fact_id, search.cosine_vector(vector)) for fact_id, vector in items]
-        dim = len(vectors[0][1])
-        registered = await search.embedding_dim(conn, self.space_id, embedding_space)
-        if registered not in (None, dim) or any(
-            len(vector) != dim for _, vector in vectors
-        ):
-            raise ValueError("写入向量与嵌入空间登记的维度不一致")
-        by_id = dict(vectors)
-        await self._require_facts(by_id.keys())
-        try:
-            async with conn.transaction(), conn.cursor() as cursor:
-                if registered is None:
-                    await cursor.execute(
-                        """
-                        INSERT INTO mnemotrace.embedding_spaces (space_id, embedding_space, dim)
-                        VALUES (%s, %s, %s)
-                        """,
-                        (self.space_id.value, embedding_space, dim),
-                    )
-                await cursor.executemany(
-                    """
-                    INSERT INTO mnemotrace.fact_vectors
-                        (space_id, embedding_space, fact_id, dim, embedding)
-                    VALUES (%s, %s, %s, %s, %s::float8[]::public.vector)
-                    ON CONFLICT (space_id, embedding_space, fact_id) DO UPDATE
-                    SET embedding = EXCLUDED.embedding
-                    """,
-                    [
-                        (
-                            self.space_id.value,
-                            embedding_space,
-                            fact_id.value,
-                            dim,
-                            vector,
-                        )
-                        for fact_id, vector in by_id.items()
-                    ],
-                )
-                await self._advance_fact_revision()
-        except DataError:
-            raise ValueError("向量超出 PostgreSQL 支持的范围") from None
+        impact = profile_evidence_impact(evidence, await self._profile_reference_time())
+        dirty = impact.dirty | await unprocessed_profile_expiry_groups(
+            self._conn, self.space_id, impact.expiries
+        )
+        await register_profile_transitions(
+            self._conn, self.space_id, impact.transitions
+        )
+        if dirty:
+            await mark_profile_groups(self._conn, self.space_id, dirty)
+            await schedule_auto_refresh(self._conn, self.space_id)
 
     async def delete_facts(self, fact_ids: Sequence[FactId]) -> None:
         """幂等清理事实、索引、变更记录和依赖画像。
@@ -575,10 +584,12 @@ class PostgresSession(PostgresReader):
         )
         return deleted
 
-    async def _erase_session_support(self, sources: Sequence[str]) -> frozenset[FactId]:
-        if not sources:
-            return frozenset()
-        params = (self.space_id.value, list(sources))
+    async def _erase_support_groups(
+        self, erased_message_ids: Sequence[str]
+    ) -> list[FactId]:
+        """删除命中的证据组，返回失去全部证据的抽取事实。"""
+        if not erased_message_ids:
+            return []
         async with self._conn.cursor(row_factory=args_row(FactId)) as cursor:
             await cursor.execute(
                 """
@@ -589,7 +600,7 @@ class PostgresSession(PostgresReader):
                     = (erased.space_id, erased.fact_id, erased.support_group)
                 RETURNING member.fact_id
                 """,
-                params,
+                (self.space_id.value, list(erased_message_ids)),
             )
             affected = tuple(dict.fromkeys(await cursor.fetchall()))
         async with self._conn.cursor(row_factory=args_row(FactId)) as cursor:
@@ -608,15 +619,20 @@ class PostgresSession(PostgresReader):
                     Source.EXTRACTED.value,
                 ),
             )
-            unsupported = await cursor.fetchall()
+            return await cursor.fetchall()
+
+    async def _delete_fact_changes_for_messages(
+        self, erased_message_ids: Sequence[str]
+    ) -> None:
+        if not erased_message_ids:
+            return
         await self._conn.execute(
             """
             DELETE FROM mnemotrace.fact_changes
             WHERE space_id = %s AND source_message_ids && %s::text[]
             """,
-            params,
+            (self.space_id.value, list(erased_message_ids)),
         )
-        return await self._delete_facts(unsupported)
 
     async def delete_session_data(self, session_id: SessionId) -> frozenset[FactId]:
         """在同一事务内撤销对话并撤下失去完整证据的抽取事实。
@@ -638,8 +654,10 @@ class PostgresSession(PostgresReader):
                     """,
                     scope,
                 )
-                sources = [row[0] for row in await cursor.fetchall()]
-            deleted = await self._erase_session_support(sources)
+                erased_message_ids = [row[0] for row in await cursor.fetchall()]
+            unsupported_facts = await self._erase_support_groups(erased_message_ids)
+            await self._delete_fact_changes_for_messages(erased_message_ids)
+            deleted = await self._delete_facts(unsupported_facts)
             removed_messages = await conn.execute(
                 """
                 DELETE FROM mnemotrace.messages WHERE space_id = %s AND session_id = %s

@@ -98,7 +98,7 @@ async def graph_ranking(
     Returns:
         按跳数、主体发现顺序和事实标识排序的候选事实标识。
     """
-    origins = await _graph_origins(
+    origin_entity_ids = await _graph_origin_entity_ids(
         reader, options, lexical, semantic, exclude_sensitive=filters.exclude_sensitive
     )
     ranking = [
@@ -106,7 +106,7 @@ async def graph_ranking(
         async for edges in _graph_layers(
             reader,
             options,
-            tuple(origins),
+            origin_entity_ids,
             filters=filters,
             reference_time=reference_time,
             budget=edge_budget,
@@ -125,7 +125,6 @@ async def _graph_layers(
     reference_time: float,
     budget: int,
 ) -> AsyncIterator[Sequence[GraphEdge]]:
-
     visited = set(frontier)
     for _ in range(options.max_hops):
         if not frontier or budget == 0:
@@ -147,37 +146,43 @@ async def _graph_layers(
         frontier = tuple(next_frontier)
 
 
-async def _graph_origins(
+async def _graph_origin_entity_ids(
     reader: SpaceReader,
     options: GraphRecallOptions,
     lexical: Sequence[FactId],
     semantic: Sequence[FactId],
     *,
     exclude_sensitive: bool,
-) -> dict[EntityId, FactId | None]:
+) -> tuple[EntityId, ...]:
     if options.origin_entity_ids is not None:
         if not options.origin_entity_ids:
-            return {}
+            return ()
         entities = await reader.get_entities(options.origin_entity_ids)
-        return {
-            entity_id: None
+        return tuple(
+            entity_id
             for entity_id in options.origin_entity_ids
             if entity_id in entities
-        }
-    ids = tuple(dict.fromkeys((*lexical, *semantic)))
-    if not ids:
-        return {}
-    edges = await reader.get_relation_edges(ids, exclude_sensitive=exclude_sensitive)
-    routes = deque(
+        )
+    candidate_fact_ids = tuple(dict.fromkeys((*lexical, *semantic)))
+    if not candidate_fact_ids:
+        return ()
+    edges = await reader.get_relation_edges(
+        candidate_fact_ids, exclude_sensitive=exclude_sensitive
+    )
+    channel_iterators = deque(
         (edges[fact_id] for fact_id in ranked_ids if fact_id in edges)
         for ranked_ids in (lexical, semantic)
     )
-    ordered: dict[EntityId, FactId | None] = {}
-    while routes:
-        route = routes.popleft()
-        for edge in route:
-            if edge.subject_id not in ordered:
-                ordered[edge.subject_id] = edge.fact_id
-                routes.append(route)
-                break
-    return ordered
+    seen_subject_ids: set[EntityId] = set()
+    origin_entity_ids: list[EntityId] = []
+    # 每路找到一个新主体后才轮到下一路，重复主体在本路跳过。
+    while channel_iterators:
+        channel = channel_iterators.popleft()
+        for edge in channel:
+            if edge.subject_id in seen_subject_ids:
+                continue
+            seen_subject_ids.add(edge.subject_id)
+            origin_entity_ids.append(edge.subject_id)
+            channel_iterators.append(channel)
+            break
+    return tuple(origin_entity_ids)

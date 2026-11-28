@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict
 from ...adapters.runtime import UuidGenerator
 from ...application.sessions import create_session_registration
 from ...domain.ids import SessionId, SpaceId
-from ...ports.storage import SessionRegistration
 from ..auth import AuthorizedStorage
+from ..dependencies import require_empty_body
 from ..errors import problem_responses
 from .memory_schemas import MessagePage, MessageResponse
 from .page_cursor import SequencePageCursor, SessionPageCursor
@@ -20,7 +20,6 @@ from .schemas import (
     ResourceId,
     SessionPage,
     SessionResponse,
-    require_empty_body,
 )
 
 router = APIRouter(
@@ -77,12 +76,7 @@ async def list_sessions(
 ) -> SessionPage:
     """分页列出所属空间的会话，包括尚未写入消息的会话。"""
     async with storage.session(SpaceId(space_id)) as reader:
-        after = None
-        if query.cursor is not None:
-            cursor = SessionPageCursor.decode(query.cursor)
-            if cursor.space_id != space_id:
-                raise HTTPException(422, detail="invalid_cursor")
-            after = SessionRegistration(SessionId(cursor.session_id), cursor.created_at)
+        after = SessionPageCursor.position_for(query.cursor, space_id)
         limit = query.limit
         sessions = await reader.list_sessions(after=after, limit=limit + 1)
     next_cursor = None

@@ -74,7 +74,7 @@ class CutoffTrigger:
     Attributes:
         fact_id: 触发截止的事实标识。
         valid_end: 该触发事实设置的有效截止时刻，单位为 UTC epoch 秒。
-        source_message_ids: 本次裁决采用的原文标识，无来源时为空元组。
+        source_message_ids: 本次裁决采用的原文标识，允许为空的条件见 save_facts。
     """
 
     fact_id: FactId
@@ -115,12 +115,15 @@ def validate_cutoff_triggers(
             raise ValueError("截止须引用绑定空间内另一条已存在或同批保存的事实")
         if trigger.valid_end != cause.valid_at:
             raise ValueError("触发时点须等于触发事实的生效点")
-        sources = trigger.source_message_ids
-        cause_before = existing_causes.get(cause.id, cause)
-        if not set(sources).issubset(cause.provenance) or (
-            not sources and cause.provenance and cause_before.provenance
-        ):
-            raise ValueError("截止触发来源须是本次裁决采用的触发事实原文")
+        source_ids = trigger.source_message_ids
+        if not set(source_ids).issubset(cause.provenance):
+            raise ValueError("截止触发来源须来自触发事实的原文")
+        cause_before = existing_causes.get(cause.id)
+        previously_had_no_sources = (
+            cause_before is not None and not cause_before.provenance
+        )
+        if not source_ids and cause.provenance and not previously_had_no_sources:
+            raise ValueError("截止触发须提供本次裁决采用的原文")
         previous_end = trigger.valid_end
 
 
@@ -313,12 +316,12 @@ class SpaceReader(Protocol):
         ...
 
     async def get_facts(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
     ) -> Mapping[FactId, Fact]:
         """按标识批量读取绑定空间内的事实。
 
         Args:
-            ids: 要读取的事实标识。
+            fact_ids: 要读取的事实标识。
             exclude_sensitive: 是否排除敏感事实。受限读取由服务端设为真。
 
         Returns:
@@ -326,29 +329,13 @@ class SpaceReader(Protocol):
         """
         ...
 
-    async def get_relation_edges(
-        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
-    ) -> Mapping[FactId, GraphEdge]:
-        """投影绑定空间内候选事实的关系端点。
-
-        与按 ID 读取事实一致，有效时点由选出候选的查询处理。
-
-        Args:
-            fact_ids: 本快照中的候选事实标识。
-            exclude_sensitive: 是否排除敏感事实。
-
-        Returns:
-            以事实标识为键的可见关系边。字面值事实和缺失事实省略。
-        """
-        ...
-
     async def get_salience(
-        self, ids: Sequence[FactId], *, exclude_sensitive: bool = False
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
     ) -> Mapping[FactId, FactSalience]:
         """批量读取本会话快照中可见事实的显著度状态。
 
         Args:
-            ids: 要读取的事实标识。
+            fact_ids: 要读取的事实标识。
             exclude_sensitive: 是否排除敏感事实。受限读取由服务端设为真。
 
         Returns:
@@ -396,20 +383,38 @@ class SpaceReader(Protocol):
         """
         ...
 
-    async def get_entities(self, ids: Sequence[EntityId]) -> Mapping[EntityId, Entity]:
+    async def get_entities(
+        self, entity_ids: Sequence[EntityId]
+    ) -> Mapping[EntityId, Entity]:
         """按标识批量读取绑定空间内的实体。
 
         受限读取路径使用已可见事实中的实体引用。
 
         Args:
-            ids: 要读取的实体标识。
+            entity_ids: 要读取的实体标识。
 
         Returns:
             以实体标识为键的已找到的快照。
         """
         ...
 
-    async def edges(
+    async def get_relation_edges(
+        self, fact_ids: Sequence[FactId], *, exclude_sensitive: bool = False
+    ) -> Mapping[FactId, GraphEdge]:
+        """投影绑定空间内候选事实的关系端点。
+
+        与按 ID 读取事实一致，有效时点由选出候选的查询处理。
+
+        Args:
+            fact_ids: 本快照中的候选事实标识。
+            exclude_sensitive: 是否排除敏感事实。
+
+        Returns:
+            以事实标识为键的可见关系边。字面值事实和缺失事实省略。
+        """
+        ...
+
+    async def relation_facts_for_entity(
         self,
         entity_id: EntityId,
         *,
@@ -630,7 +635,8 @@ class SpaceSession(SpaceReader, Protocol):
                 展开去重后的顺序须与 provenance 一致。改变已有来源时须提供；
                 新事实省略时，所有来源组成一组。
             cutoff_triggers: 按裁决顺序记录的触发项，截止点严格递减并以最终截止收尾。
-                每项截止点等于触发事实的生效点，来源须取自触发事实。
+                每项截止点等于触发事实的生效点，来源须取自触发事实写入后的原文。
+                触发事实无原文，或已有触发事实在本批写入前无原文时，来源可为空。
 
         Returns:
             本次实际写入的变更，按游标升序排列。空批次和幂等重放返回空元组。

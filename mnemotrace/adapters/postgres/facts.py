@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from psycopg import AsyncConnection, errors, sql
+from psycopg import AsyncConnection, errors
 from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 
@@ -11,18 +11,6 @@ from ...domain.fact import Fact
 from ...ports.storage import CutoffTrigger, FactChange, SupportGroups
 from .rows import fact_to_row
 from .search import lexical_terms
-
-SELECT_FACTS = sql.SQL("""
-    SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
-           f.object_value, f.object_kind, f.text, f.valid_at, f.invalid_at,
-           f.recorded_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
-           ARRAY(
-               SELECT p.message_id FROM mnemotrace.fact_provenance AS p
-               WHERE p.space_id = f.space_id AND p.fact_id = f.fact_id
-               ORDER BY p.position
-           ) AS provenance
-    FROM mnemotrace.facts AS f
-    """)
 
 _INSERT_FACT = """
     INSERT INTO mnemotrace.facts
@@ -48,13 +36,14 @@ _UPDATE_FACT = """
 class FactWrite:
     """保存适配器已验证的事实快照、待插入证据组和截止依据。
 
+    support_groups_to_insert 为 None 时保留证据关系，为空元组时插入零个证据组。
     append_at 是追加证据组的起始组号和位置。为 None 时从零分配，
-    并在修改旧事实的分组前替换旧证据关系。
+    替换已有事实的证据组时先删除旧关系，替换为空元组时也会删除。
     """
 
     before: Fact | None
     after: Fact
-    groups: SupportGroups | None
+    support_groups_to_insert: SupportGroups | None
     triggers: tuple[CutoffTrigger, ...]
     append_at: tuple[int, int] | None = None
 
@@ -99,7 +88,7 @@ async def write_fact_batch(
         change.after
         for change in changes
         if change.before is not None
-        and change.groups is not None
+        and change.support_groups_to_insert is not None
         and change.append_at is None
     ]
     try:
@@ -130,9 +119,11 @@ async def write_fact_batch(
             support_rows = [
                 row
                 for change in changes
-                if change.groups is not None
+                if change.support_groups_to_insert is not None
                 for row in _support_rows(
-                    change.after, change.groups, start=change.append_at or (0, 0)
+                    change.after,
+                    change.support_groups_to_insert,
+                    start=change.append_at or (0, 0),
                 )
             ]
             if support_rows:

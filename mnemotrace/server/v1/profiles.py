@@ -15,9 +15,10 @@ from ..dependencies import (
     ClockDependency,
     ProfileReaderDependency,
     ProfileRefreshDependency,
+    require_empty_body,
 )
 from ..errors import problem_responses
-from .schemas import ResourceId, require_empty_body
+from .schemas import ResourceId
 
 router = APIRouter(
     prefix="/spaces/{space_id}/profile",

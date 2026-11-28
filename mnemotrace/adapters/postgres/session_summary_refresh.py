@@ -23,7 +23,7 @@ from .session_summary_schedule import TABLE as _TABLE
 _ACTIVE_LEASE = """
     space_id = %(space)s AND session_id = %(session)s AND status = 'running'
     AND lease_token = %(token)s AND lease_until > clock_timestamp()
-    AND covered_through_seq IS NOT DISTINCT FROM %(covered)s::bigint
+    AND covered_through_seq IS NOT DISTINCT FROM %(expected_covered_through_seq)s::bigint
     AND EXISTS (
         SELECT 1 FROM mnemotrace.spaces AS space
         WHERE space.space_id = %(space)s AND space.session_summary_enabled
@@ -35,7 +35,7 @@ def _lease(job: ClaimedSessionSummary) -> dict[str, str | int | None]:
     return {
         "space": job.space_id.value,
         "session": job.session_id.value,
-        "covered": job.covered_through_seq,
+        "expected_covered_through_seq": job.covered_through_seq,
         "token": job.lease_token,
     }
 
@@ -120,26 +120,33 @@ class PostgresSessionSummaryRefresh:
         self,
         job: ClaimedSessionSummary,
         writer: SpaceSession,
-        through: int,
         summary: str,
+        *,
+        covered_through_seq: int,
     ) -> None:
         """在空间写事务内原子提交正文、进度及下一批状态。"""
         conn = cast(PostgresReader, writer)._conn
+        # 当前目标未完成就立即续跑；完成后按后续批次的时间排队，否则转为空闲。
         cursor = await conn.execute(
             f"""
             UPDATE {_TABLE} SET summary_text = %(summary)s, updated_at = clock_timestamp(),
-                covered_through_seq = %(through)s,
-                status = CASE WHEN %(through)s < target_seq OR followup_at IS NOT NULL
+                covered_through_seq = %(new_covered_through_seq)s,
+                status = CASE WHEN %(new_covered_through_seq)s < target_seq OR followup_at IS NOT NULL
                     THEN 'queued' ELSE 'idle' END,
-                available_at = CASE WHEN %(through)s < target_seq
+                available_at = CASE WHEN %(new_covered_through_seq)s < target_seq
                     THEN clock_timestamp() ELSE followup_at END,
-                target_seq = CASE WHEN %(through)s < target_seq THEN target_seq END,
-                followup_at = CASE WHEN %(through)s < target_seq THEN followup_at END,
+                target_seq = CASE WHEN %(new_covered_through_seq)s < target_seq THEN target_seq END,
+                followup_at = CASE WHEN %(new_covered_through_seq)s < target_seq THEN followup_at END,
                 attempts = 0, lease_token = NULL, lease_until = NULL
             WHERE {_ACTIVE_LEASE}
-                AND %(through)s > COALESCE(covered_through_seq, 0) AND %(through)s <= target_seq
+                AND %(new_covered_through_seq)s > COALESCE(covered_through_seq, 0)
+                AND %(new_covered_through_seq)s <= target_seq
             """,
-            {**_lease(job), "through": through, "summary": summary},
+            {
+                **_lease(job),
+                "new_covered_through_seq": covered_through_seq,
+                "summary": summary,
+            },
         )
         if cursor.rowcount != 1:
             raise LeaseLost

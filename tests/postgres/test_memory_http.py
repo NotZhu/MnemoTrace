@@ -76,7 +76,7 @@ def corpus(database: PgDatabase) -> Corpus:
         records = (
             replace(
                 fact(root, resource_id("old"), text="dispatchtag CSV"), valid_at=10.0
-            ).close(20.0, 21.0),
+            ).close(valid_until=20.0, cutoff_recorded_at=21.0),
             replace(
                 fact(
                     root,
@@ -1487,7 +1487,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             elif after_queue in {"expire", "sensitive"}:
                 current = items[5]
                 updated = (
-                    current.close(now + 1, now + 1)
+                    current.close(valid_until=now + 1, cutoff_recorded_at=now + 1)
                     if after_queue == "expire"
                     else replace(current, sensitive=True)
                 )

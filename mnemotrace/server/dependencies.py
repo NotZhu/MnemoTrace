@@ -1,18 +1,22 @@
-"""定义可在 HTTP 测试中替换的应用依赖。"""
+"""定义 HTTP 路由的应用依赖和正文校验。"""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import tzinfo
 from typing import Annotated, Protocol, cast
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 
 from ..application.operations import Operation, OperationStatus
 from ..application.profile_refresh import PendingRefreshStatus, ProfileRefreshState
 from ..application.remember import MessageInput
 from ..domain.ids import SessionId, SpaceId
 from ..domain.profile import Profile
+from ..ports.inference import Embedder
+from ..ports.reranker import Reranker
 from ..ports.runtime import Clock
 from ..ports.storage import FactChange
+from .recall_usage import RecallUsageQueue
 
 
 class OperationAccess(Protocol):
@@ -74,6 +78,25 @@ class SubmitProfileRefresh(Protocol):
     ) -> PendingRefreshStatus: ...
 
 
+@dataclass(frozen=True)
+class RecallDependencies:
+    """提供召回所用的模型和可选的强化队列。"""
+
+    embedder: Embedder | None
+    reranker: Reranker | None
+    usage_queue: RecallUsageQueue | None
+
+
+async def recall_dependencies(request: Request) -> RecallDependencies:
+    """取得应用装配的召回模型和强化队列。"""
+    state = request.app.state
+    return RecallDependencies(
+        embedder=cast(Embedder | None, state.embedder),
+        reranker=cast(Reranker | None, state.reranker),
+        usage_queue=cast(RecallUsageQueue | None, state.recall_usage),
+    )
+
+
 async def business_clock(request: Request) -> Clock:
     """取得应用装配的业务时钟。"""
     return cast(Clock, request.app.state.clock)
@@ -100,3 +123,20 @@ ProfileReaderDependency = Annotated[ReadProfile, Depends(profile_reader)]
 ProfileRefreshDependency = Annotated[
     SubmitProfileRefresh, Depends(profile_refresh_submitter)
 ]
+RecallDependency = Annotated[RecallDependencies, Depends(recall_dependencies)]
+
+
+async def require_json(request: Request) -> None:
+    """为接受 JSON 正文的入口校验媒体类型。"""
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
+    if media_type.lower() != "application/json":
+        raise HTTPException(415, detail="unsupported_media_type")
+
+
+async def require_empty_body(request: Request) -> None:
+    """校验空正文，同时保留流式字节上限。"""
+    has_body = False
+    async for chunk in request.stream():
+        has_body |= bool(chunk)
+    if has_body:
+        raise HTTPException(400, detail="unexpected_body")

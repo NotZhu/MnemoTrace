@@ -127,21 +127,28 @@ async def open_inference(
             )
             return clients[endpoint]
 
-        yield InferenceClients(
-            llm=OpenAIChatLLM(await get_http(chat[0]), chat[1]) if chat else None,
-            embedder=OpenAIEmbedder(
-                await get_http(embeddings[0]),
-                base_url=str(embeddings[0].base_url),
-                options=embeddings[1],
+        chat_client = None
+        if chat is not None:
+            endpoint, chat_options = chat
+            chat_client = OpenAIChatLLM(await get_http(endpoint), chat_options)
+
+        embedder = None
+        if embeddings is not None:
+            endpoint, embedding_options = embeddings
+            embedder = OpenAIEmbedder(
+                await get_http(endpoint),
+                base_url=str(endpoint.base_url),
+                options=embedding_options,
             )
-            if embeddings
-            else None,
-            reranker=CohereReranker(
-                await get_http(ranking[0]), model=ranking[1], timeout=ranking[2]
+
+        reranker = None
+        if ranking is not None:
+            endpoint, model, timeout = ranking
+            reranker = CohereReranker(
+                await get_http(endpoint), model=model, timeout=timeout
             )
-            if ranking
-            else None,
-        )
+
+        yield InferenceClients(llm=chat_client, embedder=embedder, reranker=reranker)
 
 
 def _chat_config(env: Mapping[str, str]) -> tuple[_Endpoint, _ChatOptions]:

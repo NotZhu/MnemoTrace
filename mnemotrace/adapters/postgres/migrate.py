@@ -56,8 +56,17 @@ def _applied(conn: psycopg.Connection[TupleRow]) -> dict[str, str]:
 
 
 def migration_checksums() -> dict[str, str]:
-    """返回当前包所需的迁移及校验和，供服务就绪检查使用。"""
+    """返回当前包所需的迁移及校验和。"""
     return {migration.version: migration.checksum for migration in _migrations()}
+
+
+async def migration_ledger_matches(
+    conn: psycopg.AsyncConnection[TupleRow], expected: Mapping[str, str]
+) -> bool:
+    """检查已应用的迁移版本和校验和是否与期望完全一致。"""
+    cursor = await conn.execute(_READ_LEDGER)
+    applied: dict[str, str] = dict(await cursor.fetchall())
+    return applied == expected
 
 
 async def check_migration_readiness(
@@ -69,13 +78,12 @@ async def check_migration_readiness(
     """在同一预算内取得运行连接并核对迁移账本。"""
     try:
         async with timeout(timeout_seconds), pool.connection() as conn:
-            cursor = await conn.execute(_READ_LEDGER)
-            applied: dict[str, str] = dict(await cursor.fetchall())
+            matches = await migration_ledger_matches(conn, expected)
     except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return "not_ready"
     except (psycopg.Error, TimeoutError):
         return "unavailable"
-    return "ready" if applied == expected else "not_ready"
+    return "ready" if matches else "not_ready"
 
 
 def _check_history(migrations: tuple[_Migration, ...], applied: dict[str, str]) -> None:

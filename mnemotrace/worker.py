@@ -14,7 +14,7 @@ from typing import Protocol
 import psycopg
 
 from .adapters.inference import InferenceRequestError, open_inference
-from .adapters.postgres.migrate import migration_checksums
+from .adapters.postgres.migrate import migration_checksums, migration_ledger_matches
 from .adapters.postgres.operations import PostgresOperations
 from .adapters.postgres.pool import runtime_pool
 from .adapters.postgres.profile_refresh import PostgresProfileRefresh
@@ -80,10 +80,7 @@ async def _serve(
         llm, embedder = clients.llm, clients.embedder
         assert llm is not None and embedder is not None
         async with pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT version, checksum FROM mnemotrace.schema_migrations"
-            )
-            if dict(await cursor.fetchall()) != migration_checksums():
+            if not await migration_ledger_matches(conn, migration_checksums()):
                 raise ValueError("请先应用当前版本的 PostgreSQL 迁移")
 
         def storage_for(owner: str) -> PostgresStorage:

@@ -1091,7 +1091,10 @@ def test_auto_refresh_corrects_and_erases_entries_across_sessions(
             assert (await scope.view())["refresh_status"] == "succeeded"
 
             async with storage.session(scope.id, write=True) as writer:
-                await writer.save_facts((old.close(90.0, 95.0),), changed_at=95.0)
+                await writer.save_facts(
+                    (old.close(valid_until=90.0, cutoff_recorded_at=95.0),),
+                    changed_at=95.0,
+                )
             assert (await scope.view())["refresh_status"] == "queued"
             assert ids(await scope.view()) == {"keep-name"}
             await _write_fact(

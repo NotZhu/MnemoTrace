@@ -36,6 +36,7 @@ from mnemotrace.ports.storage import (
     GraphEdgeBatch,
     SpaceReader,
     Storage,
+    validate_cutoff_triggers,
 )
 
 from .fakes import (
@@ -145,9 +146,9 @@ def test_ports_smoke() -> None:
             assert await reader.get_space() == space
             assert await reader.last_messages(session_id, limit=2) == (message,)
             assert await reader.get_fact(fact.id) == fact
-            assert await reader.get_entities((subject.id, EntityId("absent"))) == {
-                subject.id: subject
-            }
+            assert await reader.get_entities(
+                entity_ids=(subject.id, EntityId("absent"))
+            ) == {subject.id: subject}
             assert await reader.get_messages((message.id, MessageId("absent"))) == {
                 message.id: message
             }
@@ -165,8 +166,10 @@ def test_ports_smoke() -> None:
             )
             assert vector_hits == lexical_hits == ((fact.id, 1.0),)
             candidate_ids = (vector_hits[0][0], lexical_hits[0][0], FactId("absent"))
-            assert await reader.get_facts(candidate_ids) == {fact.id: fact}
-            assert await reader.get_salience(candidate_ids) == {fact.id: FactSalience()}
+            assert await reader.get_facts(fact_ids=candidate_ids) == {fact.id: fact}
+            assert await reader.get_salience(fact_ids=candidate_ids) == {
+                fact.id: FactSalience()
+            }
 
         async with storage.session(space.id, write=write) as reader_session:
             assert_type(reader_session, SpaceReader)
@@ -217,7 +220,7 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
         now = clock.now()
         reference_time = now - 10.0
         closed = replace(_FACT, id=FactId("closed")).close(
-            reference_time, reference_time
+            valid_until=reference_time, cutoff_recorded_at=reference_time
         )
         future = replace(_FACT, id=FactId("future"), valid_at=reference_time + 5.0)
         sensitive = replace(_FACT, id=FactId("sensitive"), sensitive=True)
@@ -281,7 +284,9 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
         clock = FakeClock()
         write_time = clock.now()
         reference_time = write_time - 10.0
-        fact = _FACT.close(valid_end=reference_time + 5.0, closed_at=reference_time)
+        fact = _FACT.close(
+            valid_until=reference_time + 5.0, cutoff_recorded_at=reference_time
+        )
         await storage.create_space(_SPACE)
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
@@ -396,7 +401,7 @@ def test_fact_query_time_filters_and_cursor() -> None:
             labels=(food,),
             provenance=(message.id,),
             source=Source.EXTRACTED,
-        ).close(100.0, 100.0)
+        ).close(valid_until=100.0, cutoff_recorded_at=100.0)
         current = replace(
             _FACT,
             id=FactId("b"),
@@ -405,7 +410,9 @@ def test_fact_query_time_filters_and_cursor() -> None:
             provenance=(message.id,),
             source=Source.EXTRACTED,
         )
-        unknown_end = replace(_FACT, id=FactId("c")).close(90.0, 100.0)
+        unknown_end = replace(_FACT, id=FactId("c")).close(
+            valid_until=90.0, cutoff_recorded_at=100.0
+        )
         future = replace(
             _FACT,
             id=FactId("d"),
@@ -507,7 +514,7 @@ def test_profile_retains_valid_entries_after_fact_updates() -> None:
             await session.save_facts((labeled,), changed_at=30.0)
             assert await session.get_profile() == saved
 
-            closed = labeled.close(50.0, 40.0)
+            closed = labeled.close(valid_until=50.0, cutoff_recorded_at=40.0)
             await session.save_facts((closed,), changed_at=40.0)
             before = await read_visible_profile(session, reference_time=49.0)
             assert before is not None and before.data[group] == (expires, remains)
@@ -553,7 +560,7 @@ def test_restricted_reads_hide_sensitive_facts() -> None:
             assert await session.get_facts(
                 (edge.id, sensitive.id, FactId("absent")), exclude_sensitive=True
             ) == {edge.id: edge}
-            assert await session.edges(
+            assert await session.relation_facts_for_entity(
                 _SUBJECT.id,
                 reference_time=50.0,
                 direction="out",
@@ -561,7 +568,7 @@ def test_restricted_reads_hide_sensitive_facts() -> None:
                 limit=1,
             ) == (edge,)
             assert (
-                await session.edges(
+                await session.relation_facts_for_entity(
                     target.id, reference_time=50.0, direction="out", limit=1
                 )
                 == ()
@@ -620,6 +627,56 @@ def test_restricted_reads_hide_sensitive_facts() -> None:
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(
+    ("previous_sources", "submitted_sources", "expected_error"),
+    [
+        (None, (), "须提供"),
+        ((), (), None),
+        (("support",), (), "须提供"),
+        (None, ("support",), None),
+        ((), ("unrelated",), "须来自"),
+    ],
+)
+def test_validate_cutoff_trigger_sources(
+    previous_sources: tuple[str, ...] | None,
+    submitted_sources: tuple[str, ...],
+    expected_error: str | None,
+) -> None:
+    """来源必须属于写入后的触发事实，原先无来源的已有事实允许省略。"""
+    cutoff_at = 20.0
+    closed = _FACT.close(valid_until=cutoff_at, cutoff_recorded_at=30.0)
+    cause = replace(
+        _FACT,
+        id=FactId("cause"),
+        valid_at=cutoff_at,
+        provenance=(MessageId("support"),),
+        source=Source.EXTRACTED if previous_sources is None else Source.MANUAL,
+    )
+    existing_causes = (
+        {}
+        if previous_sources is None
+        else {
+            cause.id: replace(cause, provenance=tuple(map(MessageId, previous_sources)))
+        }
+    )
+    triggers = (
+        CutoffTrigger(cause.id, cutoff_at, tuple(map(MessageId, submitted_sources))),
+    )
+    if expected_error is None:
+        validate_cutoff_triggers(
+            _FACT, closed, triggers, {cause.id: cause}, existing_causes=existing_causes
+        )
+    else:
+        with pytest.raises(ValueError, match=expected_error):
+            validate_cutoff_triggers(
+                _FACT,
+                closed,
+                triggers,
+                {cause.id: cause},
+                existing_causes=existing_causes,
+            )
+
+
 def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
     """旧事实截止后保留原索引，新事实从同一时点生效。"""
 
@@ -629,7 +686,7 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
         await storage.create_space(_SPACE)
         cutoff, published_at = 40.0, 50.0
         original = replace(_FACT, valid_at=20.0)
-        closed = original.close(valid_end=cutoff, closed_at=published_at)
+        closed = original.close(valid_until=cutoff, cutoff_recorded_at=published_at)
         successor = replace(
             original,
             id=FactId("successor"),
@@ -729,7 +786,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
         )
         withdrawn = replace(
             _FACT, source=Source.EXTRACTED, provenance=(removed.id, kept.id)
-        ).close(valid_end=18.0, closed_at=18.0)
+        ).close(valid_until=18.0, cutoff_recorded_at=18.0)
         scheduled = replace(
             _FACT,
             id=FactId("scheduled"),

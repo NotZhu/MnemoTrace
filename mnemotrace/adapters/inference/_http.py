@@ -202,19 +202,13 @@ class InferenceHTTP:
                 if response.is_success and body is not None:
                     return body
 
-                http_kind = _failure_kind(status, body)
-                outcome = http_kind
-                error = InferenceRequestError(
-                    http_kind, status_code=status, attempt_id=attempt_id
+                outcome, http_failure = _classify_http_failure(
+                    status,
+                    body,
+                    retry_after_header=response.headers.get("retry-after"),
+                    attempt_id=attempt_id,
                 )
-                if (
-                    http_kind in ("rate_limit", "upstream")
-                    and status in _RETRY_STATUSES
-                ):
-                    raise _RetryableFailure(
-                        error, _retry_after(response.headers.get("retry-after"))
-                    )
-                raise error
+                raise http_failure
             except InferenceRequestError as exc:
                 outcome = exc.kind
                 if exc.attempt_id is not None:
@@ -226,24 +220,10 @@ class InferenceHTTP:
                 outcome = "cancelled"
                 raise
             except httpx.RequestError as exc:
-                if isinstance(exc, httpx.TimeoutException):
-                    outcome = "timeout"
-                    timeout = TimeoutError(f"推理请求超时 attempt_id={attempt_id}")
-                    if isinstance(exc, httpx.ConnectTimeout):
-                        raise _RetryableFailure(timeout) from None
-                    raise timeout from None
-                kind: _FailureKind = (
-                    "protocol"
-                    if isinstance(exc, (httpx.ProtocolError, httpx.DecodingError))
-                    else "connection"
+                outcome, transport_failure = _classify_transport_failure(
+                    exc, status, attempt_id
                 )
-                outcome = kind
-                failure = InferenceRequestError(
-                    kind, status_code=status, attempt_id=attempt_id
-                )
-                if isinstance(exc, httpx.ConnectError) and _temporary_connection(exc):
-                    raise _RetryableFailure(failure) from None
-                raise failure from None
+                raise transport_failure from None
 
             finally:
                 usage = body.get("usage") if body is not None else None
@@ -338,6 +318,20 @@ def _usage_count(usage: object, key: str) -> int | None:
     return count if type(count) is int and count >= 0 else None
 
 
+def _classify_http_failure(
+    status: int,
+    body: dict[str, object] | None,
+    *,
+    retry_after_header: str | None,
+    attempt_id: str,
+) -> tuple[_FailureKind, InferenceRequestError | _RetryableFailure]:
+    kind = _failure_kind(status, body)
+    error = InferenceRequestError(kind, status_code=status, attempt_id=attempt_id)
+    if kind in ("rate_limit", "upstream") and status in _RETRY_STATUSES:
+        return kind, _RetryableFailure(error, _retry_after(retry_after_header))
+    return kind, error
+
+
 def _failure_kind(status_code: int, body: dict[str, object] | None) -> _FailureKind:
     detail: object = (body or {}).get("error", body)
     codes = (
@@ -373,6 +367,28 @@ def _retry_after(value: str | None) -> float | None:
     if retry_at.tzinfo is None:
         return None
     return max(0.0, (retry_at - datetime.now(UTC)).total_seconds())
+
+
+def _classify_transport_failure(
+    exc: httpx.RequestError, status: int | None, attempt_id: str
+) -> tuple[
+    _FailureKind | Literal["timeout"],
+    InferenceRequestError | TimeoutError | _RetryableFailure,
+]:
+    if isinstance(exc, httpx.TimeoutException):
+        timeout = TimeoutError(f"推理请求超时 attempt_id={attempt_id}")
+        if isinstance(exc, httpx.ConnectTimeout):
+            return "timeout", _RetryableFailure(timeout)
+        return "timeout", timeout
+    kind: _FailureKind = (
+        "protocol"
+        if isinstance(exc, (httpx.ProtocolError, httpx.DecodingError))
+        else "connection"
+    )
+    error = InferenceRequestError(kind, status_code=status, attempt_id=attempt_id)
+    if isinstance(exc, httpx.ConnectError) and _temporary_connection(exc):
+        return kind, _RetryableFailure(error)
+    return kind, error
 
 
 def _temporary_connection(error: httpx.ConnectError) -> bool:

@@ -202,47 +202,49 @@ def _resolve_cutoffs(
     changed_at: float,
 ) -> tuple[dict[FactId, Fact], dict[FactId, tuple[CutoffTrigger, ...]], set[FactId]]:
     new_ids = {source for source, target in targets.items() if source == target}
-    projectable: dict[FactId, FactId] = {}
-    deferred: dict[FactId, FactId] = {}
+    direct_conflict_targets: dict[FactId, FactId] = {}
+    pending_support_targets: dict[FactId, FactId] = {}
     for source, target in targets.items():
         if source == target or _covers_interval(incoming[source], facts[target]):
-            projectable[source] = target
+            direct_conflict_targets[source] = target
         elif source not in suspended and incoming[source].fact.invalid_at is not None:
-            deferred[source] = target
+            pending_support_targets[source] = target
 
-    # 有截止的重复证据先等代表通过独立裁决缩短，避免证据用自己的冲突证明覆盖。
-    eligible: dict[FactId, FactId] = {}
-    uncertain: set[FactId] = set()
+    # 有限期证据须等独立裁决截短代表的有效期，避免用自身的冲突裁决证明覆盖。
+    # 争议淘汰可能撤回独立依据，因此须清空已确认的证据。证据资格稳定后结束。
+    confirmed_support_targets: dict[FactId, FactId] = {}
+    uncertain_representatives: set[FactId] = set()
     while True:
-        cutoffs, disputed = _project_conflicts(
+        cutoffs, disputed_representatives = _project_conflicts(
             comparisons,
             facts,
             existing,
-            new_ids - uncertain,
+            new_ids - uncertain_representatives,
             {
                 source: target
-                for source, target in (projectable | eligible).items()
-                if target not in uncertain
+                for source, target in (
+                    direct_conflict_targets | confirmed_support_targets
+                ).items()
+                if target not in uncertain_representatives
             },
             suspended,
         )
-        if disputed:
-            uncertain.update(disputed)
-            # 暂缓的事实可能是上一轮允许有限期证据参与裁决的独立依据。
-            eligible.clear()
+        if disputed_representatives:
+            uncertain_representatives.update(disputed_representatives)
+            confirmed_support_targets.clear()
             continue
         closed: dict[FactId, Fact] = {}
         triggers = _apply_cutoffs(cutoffs, facts, incoming, groups, closed, changed_at)
-        covered = {
+        rechecked_support_targets = {
             source: target
-            for source, target in deferred.items()
-            if target not in uncertain
+            for source, target in pending_support_targets.items()
+            if target not in uncertain_representatives
             and target in closed
             and _covers_interval(incoming[source], closed[target])
         }
-        if covered == eligible:
-            return closed, triggers, uncertain
-        eligible = covered
+        if rechecked_support_targets == confirmed_support_targets:
+            return closed, triggers, uncertain_representatives
+        confirmed_support_targets = rechecked_support_targets
 
 
 def _project_conflicts(
@@ -393,7 +395,10 @@ def _apply_cutoffs(
             group = groups[0] if groups else ()
         valid_end = cutoff.valid_end
         updated[earlier_id] = (
-            earlier.close(valid_end, max(changed_at, earlier.recorded_at))
+            earlier.close(
+                valid_until=valid_end,
+                cutoff_recorded_at=max(changed_at, earlier.recorded_at),
+            )
             if earlier.invalid_at is None
             else earlier.shorten_validity(valid_end)
         )

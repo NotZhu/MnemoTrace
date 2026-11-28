@@ -178,7 +178,11 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
                 visible = fact(subject, resource_id("visible"))
                 await writer.save_facts((old,), changed_at=11.0)
                 changes = await writer.save_facts(
-                    (old.close(20.0, 25.0), visible, cause),
+                    (
+                        old.close(valid_until=20.0, cutoff_recorded_at=25.0),
+                        visible,
+                        cause,
+                    ),
                     changed_at=25.0,
                     cutoff_triggers={
                         old.id: (CutoffTrigger(cause.id, 20.0, (source.id,)),)
@@ -335,7 +339,7 @@ def test_change_response_preserves_unknown_validity_and_empty_sources() -> None:
     subject = Entity(space().id, "合成事实")
     original = fact(subject, "target")
     cutoff = 30.0
-    updated = original.close(cutoff, cutoff)
+    updated = original.close(valid_until=cutoff, cutoff_recorded_at=cutoff)
     change = FactChange(
         1,
         cutoff,

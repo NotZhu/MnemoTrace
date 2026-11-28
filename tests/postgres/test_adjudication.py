@@ -69,7 +69,7 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
                 *timeline[1:-2],
                 replace(timeline[-2], text="星河项目归属用户"),
                 replace(timeline[-1], valid_at=1.0, text="星河项目归属用户").close(
-                    2.0, 10.0
+                    valid_until=2.0, cutoff_recorded_at=10.0
                 ),
             )
             lexical = tuple(
@@ -162,9 +162,15 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
             predicate = Predicate("reply_language")
             fixture = replace(fact(user, "fixture"), predicate=predicate)
             old = (
-                replace(fixture, id=FactId("past"), valid_at=5.0).close(10.0, 40.0),
-                replace(fixture, id=FactId("unknown-start")).close(15.0, 40.0),
-                replace(fixture, id=FactId("gap"), valid_at=20.0).close(30.0, 40.0),
+                replace(fixture, id=FactId("past"), valid_at=5.0).close(
+                    valid_until=10.0, cutoff_recorded_at=40.0
+                ),
+                replace(fixture, id=FactId("unknown-start")).close(
+                    valid_until=15.0, cutoff_recorded_at=40.0
+                ),
+                replace(fixture, id=FactId("gap"), valid_at=20.0).close(
+                    valid_until=30.0, cutoff_recorded_at=40.0
+                ),
                 replace(fixture, id=FactId("future"), valid_at=35.0),
             )
             embedder = FakeEmbedder()
@@ -221,7 +227,7 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 predicate=Predicate("reply_language"),
                 object=LiteralValue("中文"),
                 valid_at=10.0,
-            ).close(40.0, 80.0)
+            ).close(valid_until=40.0, cutoff_recorded_at=80.0)
             disjoint = tuple(
                 replace(overlapping, id=FactId(f"earlier-{index:02}"), invalid_at=30.0)
                 for index in range(10)

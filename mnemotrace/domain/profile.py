@@ -75,20 +75,24 @@ class Profile:
             raise InvalidProfile("更新时间不能早于当前画像的 updated_at")
         return updated
 
-    def without_facts(self, unavailable: AbstractSet[FactId]) -> Self | None:
+    def without_entries_using_facts(
+        self, unavailable_fact_ids: AbstractSet[FactId]
+    ) -> Self | None:
         """撤下依赖失效事实的条目，保留其余条目的原生成时间。
 
         Args:
-            unavailable: 已失效的支撑事实标识。
+            unavailable_fact_ids: 已不可用的支撑事实标识。命中任一标识即撤下整条条目。
 
         Returns:
             清理后的画像。有内容的快照被全部清空时返回 None。
         """
-        if unavailable.isdisjoint(self.source_fact_ids):
+        if unavailable_fact_ids.isdisjoint(self.source_fact_ids):
             return self
         data = {
             group: tuple(
-                entry for entry in entries if unavailable.isdisjoint(entry.fact_ids)
+                entry
+                for entry in entries
+                if unavailable_fact_ids.isdisjoint(entry.fact_ids)
             )
             for group, entries in self.data.items()
         }

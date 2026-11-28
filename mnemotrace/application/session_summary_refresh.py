@@ -58,8 +58,9 @@ class SessionSummaryQueue(Protocol):
         self,
         job: ClaimedSessionSummary,
         writer: SpaceSession,
-        through: int,
         summary: str,
+        *,
+        covered_through_seq: int,
     ) -> None: ...
 
     async def record_attempt_failure(
@@ -120,7 +121,9 @@ class SessionSummaryRunner:
         async with storage.session(job.space_id, write=True) as writer:
             if await writer.get_erasure_token() != erasure:
                 raise _SnapshotChanged
-            await self._queue.complete(job, writer, batch.covered_through_seq, summary)
+            await self._queue.complete(
+                job, writer, summary, covered_through_seq=batch.covered_through_seq
+            )
 
     def _classify_failure(self, error: Exception) -> tuple[str, bool]:
         if isinstance(error, _SnapshotChanged):

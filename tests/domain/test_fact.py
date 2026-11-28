@@ -97,29 +97,32 @@ def test_fact_rejects_invalid_time_pairs_and_intervals(
 
 
 def test_close_records_a_future_end_and_can_only_be_called_once(fact: Fact) -> None:
-    closed = fact.close(valid_end=30, closed_at=12)
+    closed = fact.close(valid_until=30, cutoff_recorded_at=12)
 
     assert closed == replace(fact, invalid_at=30, expired_at=12)
     assert fact.invalid_at is None
     assert closed.expired_at == 12.0
     assert closed.recorded_at == 10.0
     with pytest.raises(InvalidFact):
-        closed.close(valid_end=25, closed_at=13)
+        closed.close(valid_until=25, cutoff_recorded_at=13)
 
 
 @pytest.mark.parametrize(
-    ("valid_end", "closed_at"),
+    ("valid_until", "cutoff_recorded_at"),
     ((5, 12), (4, 12), (30, 9), (30, float("nan")), (None, None)),
 )
 def test_close_rejects_invalid_times(
-    fact: Fact, valid_end: float | None, closed_at: float | None
+    fact: Fact, valid_until: float | None, cutoff_recorded_at: float | None
 ) -> None:
     with pytest.raises(InvalidFact):
-        fact.close(cast(float, valid_end), cast(float, closed_at))
+        fact.close(
+            valid_until=cast(float, valid_until),
+            cutoff_recorded_at=cast(float, cutoff_recorded_at),
+        )
 
 
 def test_shorten_validity_keeps_the_first_observation_and_identity(fact: Fact) -> None:
-    closed = fact.close(30, 12)
+    closed = fact.close(valid_until=30, cutoff_recorded_at=12)
     shortened = closed.shorten_validity(25)
 
     assert closed.invalid_at == 30.0
@@ -130,7 +133,7 @@ def test_shorten_validity_keeps_the_first_observation_and_identity(fact: Fact) -
 @pytest.mark.parametrize("end", (5, 30, 31, float("nan")))
 def test_shorten_validity_rejects_invalid_ends(fact: Fact, end: float) -> None:
     with pytest.raises(InvalidFact):
-        fact.close(30, 12).shorten_validity(end)
+        fact.close(valid_until=30, cutoff_recorded_at=12).shorten_validity(end)
 
 
 def test_shorten_validity_requires_an_existing_end(fact: Fact) -> None:

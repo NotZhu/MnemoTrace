@@ -129,7 +129,7 @@ def test_save_facts_rejects_cutoff_triggers_on_unchanged_facts(
         subject = Entity(scope.id, "星河项目")
         old = replace(fact(subject, "old"), valid_at=10.0)
         cause = replace(fact(subject, "cause"), valid_at=20.0)
-        closed = old.close(20.0, 30.0)
+        closed = old.close(valid_until=20.0, cutoff_recorded_at=30.0)
         trigger = CutoffTrigger(cause.id, 20.0, ())
         triggers = {old.id: (trigger,)}
         async with _storage(scope, storage_database) as storage:
@@ -227,7 +227,10 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
                 await writer.upsert_entity(other)
                 with pytest.raises(ValueError):
                     await writer.save_facts(
-                        (original.close(25.0, 30.0), incoming),
+                        (
+                            original.close(valid_until=25.0, cutoff_recorded_at=30.0),
+                            incoming,
+                        ),
                         changed_at=30.0,
                         cutoff_triggers={
                             original.id: (CutoffTrigger(FactId("missing"), 25.0),)
@@ -264,7 +267,7 @@ def test_fact_cutoff_can_only_move_earlier(storage_database: PgDatabase | None) 
         scope = space()
         subject = Entity(scope.id, "星河项目")
         original = replace(fact(subject, "original"), valid_at=20.0)
-        closed = original.close(valid_end=50.0, closed_at=60.0)
+        closed = original.close(valid_until=50.0, cutoff_recorded_at=60.0)
         shortened = replace(
             closed.shorten_validity(40.0), labels=(Label("food"),), sensitive=True
         )

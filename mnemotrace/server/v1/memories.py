@@ -1,21 +1,23 @@
 """在已授权空间召回事实并读取证据和原文。"""
 
-from typing import Annotated, cast
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 
 from ...application.recall import Recall, RecallQuery
 from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import utc_datetime
 from ...domain.values import Label
-from ...ports.inference import Embedder
 from ...ports.queries import FactFilter, FactQuery
-from ...ports.reranker import Reranker
 from ..auth import AuthorizedStorage
-from ..dependencies import ClockDependency
+from ..dependencies import (
+    ClockDependency,
+    RecallDependency,
+    require_empty_body,
+    require_json,
+)
 from ..errors import problem_responses
-from ..recall_usage import RecallUsageQueue
 from .audit_schemas import (
     ChangeListScope,
     ChangePageCursor,
@@ -31,7 +33,7 @@ from .memory_schemas import (
     RecallRequest,
     RecallResponse,
 )
-from .schemas import ResourceId, require_empty_body, require_json
+from .schemas import ResourceId
 
 router = APIRouter(
     prefix="/spaces/{space_id}",
@@ -49,9 +51,9 @@ router = APIRouter(
 async def recall(
     space_id: ResourceId,
     body: RecallRequest,
-    request: Request,
     storage: AuthorizedStorage,
     clock: ClockDependency,
+    dependencies: RecallDependency,
 ) -> RecallResponse:
     """返回查询时点有效的可见事实证据。"""
     try:
@@ -61,8 +63,8 @@ async def recall(
             [{"type": "value_error", "loc": ("body", "graph")}]
         ) from exc
     space = SpaceId(space_id)
-    embedder = cast(Embedder | None, request.app.state.embedder)
-    reranker = cast(Reranker | None, request.app.state.reranker)
+    embedder = dependencies.embedder
+    reranker = dependencies.reranker
     use_rerank = reranker is not None if body.rerank is None else body.rerank
     if embedder is None or (use_rerank and reranker is None):
         async with storage.session(space):
@@ -72,7 +74,7 @@ async def recall(
                 else "reranker_not_configured"
             )
             raise HTTPException(503, detail=code)
-    queue = cast(RecallUsageQueue | None, request.app.state.recall_usage)
+    queue = dependencies.usage_queue
     reader = Recall(
         space_id=space,
         storage=storage,

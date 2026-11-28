@@ -206,37 +206,31 @@ class Remember:
             operation.enter_stage("adjudication")
         batch_pairs = build_batch_pairs(prepared)
         candidates = ComparisonCandidates({}, ())
-        revision: int | None = None
+        candidate_revision: int | None = None
         if prepared:
-            revision, candidates = await self._candidate_snapshot(
+            candidate_revision, candidates = await self._candidate_snapshot(
                 session_id, context, prepared, batch_pairs
             )
         comparisons = await compare_facts(self._llm, prepared, candidates)
 
-        # 事实版本和候选来自同一快照。持锁只复核版本，再使用当前证据组发布。
         for attempt in range(_COMPARISON_RETRIES + 1):
-            if operation:
-                operation.enter_stage("publish")
-            async with self._storage.session(self._space_id, write=True) as writer:
-                await _check_remember_snapshot(
-                    writer, session_id, context.erasure_token
-                )
-                if revision is None or revision == await writer.get_fact_revision():
-                    changes = await self._publish(
-                        writer, context, prepared, candidates, comparisons
-                    )
-                    result = RememberResult(
-                        tuple(message.id for message in context.messages), changes
-                    )
-                    if operation:
-                        await operation.complete(writer, result)
-                    return result
+            result = await self._try_publish(
+                session_id,
+                context,
+                prepared,
+                candidates,
+                comparisons,
+                candidate_revision=candidate_revision,
+                operation=operation,
+            )
+            if result is not None:
+                return result
 
             if attempt == _COMPARISON_RETRIES:
                 break
             if operation:
                 operation.enter_stage("adjudication")
-            revision, current = await self._candidate_snapshot(
+            candidate_revision, current = await self._candidate_snapshot(
                 session_id, context, prepared, batch_pairs
             )
             resolved = resolve_known_comparisons(
@@ -270,6 +264,38 @@ class Remember:
                 batch_pairs=batch_pairs,
             )
             return revision, candidates
+
+    async def _try_publish(
+        self,
+        session_id: SessionId,
+        context: _RememberContext,
+        prepared: Sequence[PreparedFact],
+        candidates: ComparisonCandidates,
+        comparisons: Sequence[FactComparison],
+        *,
+        candidate_revision: int | None,
+        operation: RememberOperation | None,
+    ) -> RememberResult | None:
+        """持锁复核并发布，候选版本已变时返回 None，留待锁外重判。"""
+        if operation:
+            operation.enter_stage("publish")
+        async with self._storage.session(self._space_id, write=True) as writer:
+            await _check_remember_snapshot(writer, session_id, context.erasure_token)
+            # 仅保存原文的批次没有事实候选，跳过版本检查。
+            if (
+                candidate_revision is not None
+                and candidate_revision != await writer.get_fact_revision()
+            ):
+                return None
+            changes = await self._publish(
+                writer, context, prepared, candidates, comparisons
+            )
+            result = RememberResult(
+                tuple(message.id for message in context.messages), changes
+            )
+            if operation:
+                await operation.complete(writer, result)
+        return result
 
     async def _publish(
         self,
