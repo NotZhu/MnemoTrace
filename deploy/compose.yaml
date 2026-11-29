@@ -29,10 +29,14 @@ x-runtime: &runtime
 
 services:
   db:
-    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:5895949dfcdf308eb0cd31c950c93c14895c77f33fbedfecf1fa511ab1d4bcd2
+    image: ${MNEMOTRACE_POSTGRES_IMAGE:-${COMPOSE_PROJECT_NAME}-db}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
     restart: unless-stopped
     entrypoint: [bash, /usr/local/bin/mnemotrace-postgres-entrypoint.sh]
-    command: [postgres]
+    command: [postgres, -c, shared_preload_libraries=pgroonga_crash_safer, -c, pgroonga.enable_crash_safe=on]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: mnemotrace

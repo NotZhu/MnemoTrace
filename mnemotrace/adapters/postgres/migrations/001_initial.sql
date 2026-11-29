@@ -94,7 +94,6 @@ CREATE TABLE mnemotrace.facts (
     sensitive boolean NOT NULL,
     source text NOT NULL,
     profile_groups text[] NOT NULL DEFAULT '{}',
-    lexemes tsvector NOT NULL,
     PRIMARY KEY (space_id, fact_id),
     FOREIGN KEY (space_id, subject_id) REFERENCES mnemotrace.entities,
     FOREIGN KEY (space_id, object_entity_id) REFERENCES mnemotrace.entities,
@@ -120,7 +119,16 @@ CREATE INDEX facts_edges_in
     ON mnemotrace.facts (space_id, object_entity_id, valid_at DESC NULLS LAST, fact_id)
     WHERE object_entity_id IS NOT NULL;
 CREATE INDEX facts_labels ON mnemotrace.facts USING gin (labels);
-CREATE INDEX facts_lexemes ON mnemotrace.facts USING gin (lexemes);
+CREATE INDEX facts_text_pgroonga ON mnemotrace.facts USING pgroonga (
+    space_id public.pgroonga_text_term_search_ops_v2,
+    text public.pgroonga_text_full_text_search_ops_v2
+) WITH (
+    plugins = 'token_filters/stem',
+    tokenizer = 'TokenBigram',
+    full_text_search_normalizer = 'NormalizerNFKC150',
+    prefix_search_normalizer = '',
+    token_filters = 'TokenFilterStem'
+);
 CREATE INDEX facts_profile_validity_1
     ON mnemotrace.facts USING gist (space_id public.gist_text_ops, subject_id public.gist_text_ops,
         mnemotrace.epoch_range(valid_at, invalid_at, '[)'))

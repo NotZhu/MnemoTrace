@@ -72,6 +72,7 @@ def database_factory(admin_dsn: str) -> DatabaseFactory:
                 with psycopg.connect(dsn) as db:
                     db.execute("CREATE EXTENSION vector WITH SCHEMA public")
                     db.execute("CREATE EXTENSION btree_gist WITH SCHEMA public")
+                    db.execute("CREATE EXTENSION pgroonga WITH SCHEMA public")
                     db.execute("CREATE SCHEMA mnemotrace")
                 yield dsn
             finally:

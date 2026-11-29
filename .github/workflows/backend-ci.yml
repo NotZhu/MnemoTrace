@@ -43,16 +43,6 @@ jobs:
 
   postgres:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:5895949dfcdf308eb0cd31c950c93c14895c77f33fbedfecf1fa511ab1d4bcd2
-        env:
-          POSTGRES_PASSWORD: postgres-ci-only
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       MNEMOTRACE_REQUIRE_POSTGRES: "1"
     steps:
@@ -67,6 +57,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client
+      - name: Start PostgreSQL with pgvector and PGroonga
+        id: postgres
+        run: |
+          docker build -f deploy/Dockerfile.postgres -t mnemotrace-postgres:ci deploy
+          docker run -d --name mnemotrace-backend-ci-postgres \
+            -e POSTGRES_PASSWORD=postgres-ci-only -p 127.0.0.1::5432 mnemotrace-postgres:ci
+          address=$(docker port mnemotrace-backend-ci-postgres 5432/tcp)
+          echo "port=${address##*:}" >> "$GITHUB_OUTPUT"
+          for attempt in {1..30}; do
+            if pg_isready -h 127.0.0.1 -p "${address##*:}" -U postgres; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mnemotrace-backend-ci-postgres
+          exit 1
       - run: uv run --locked pytest -m postgres
         env:
-          MNEMOTRACE_TEST_POSTGRES_DSN: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} dbname=postgres user=postgres password=postgres-ci-only connect_timeout=5
+          MNEMOTRACE_TEST_POSTGRES_DSN: host=127.0.0.1 port=${{ steps.postgres.outputs.port }} dbname=postgres user=postgres password=postgres-ci-only connect_timeout=5

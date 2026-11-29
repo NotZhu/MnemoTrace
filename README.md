@@ -264,14 +264,15 @@ uv run --locked python scripts/check.py
 ```
 
 `check.py` runs Ruff lint and format checks, strict mypy, and pytest. Database
-integration tests use a dedicated PostgreSQL/pgvector instance:
+integration tests use a dedicated PostgreSQL 18 instance with pgvector,
+PGroonga, and the Groonga English stem filter:
 
 ```sh
 MNEMOTRACE_TEST_POSTGRES_DSN='postgresql://…' uv run --locked pytest -m postgres
 ```
 
-CI runs the same checks against a PostgreSQL 18/pgvector service and verifies
-the TypeScript SDK, console, and website builds.
+Backend CI uses the same [database image definition](deploy/Dockerfile.postgres)
+as Compose. A separate workflow verifies the TypeScript SDK, console, and website builds.
 
 ## Project status
 

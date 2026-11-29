@@ -20,7 +20,7 @@
 - **破坏性变更（API 密钥与默认账号）** 密钥采用 `mnemo_` 前缀加 32 位随机字母数字，初始化使用默认账号 `owner`。使用新数据库基线并重新签发客户端密钥。 [API 密钥管理](deploy/README.md#api-密钥管理)
 - 画像刷新按组有界读取证据，整份发布并统一结算。`GET /profile` 返回空间级刷新状态。 [画像 API](docs/reference/http-api.md#用户画像)
 - **破坏性变更（包名与配置）** Python 分发包和导入名统一为 `mnemotrace`；部署采用 `deploy/compose.yaml` 和 `MNEMOTRACE_*` 配置。 [快速开始](README.zh-CN.md#快速开始)
-- **破坏性变更（数据库基线）** PostgreSQL 从空数据库初始化，空间表包含发布复核所需的 `fact_revision`。 [部署说明](deploy/README.md#停机备份与升级)
+- **破坏性变更（数据库基线）** PostgreSQL 从空数据库初始化，空间表包含发布复核所需的 `fact_revision`。事实正文使用 PGroonga 支持中英文词法检索和英文词形归并，数据库须安装 PGroonga 及词干插件。 [部署说明](deploy/README.md#停机备份与升级)
 - **破坏性变更（数据库配置）** 内置 Compose 只需填写 `MNEMOTRACE_DB_PASSWORD`，各进程统一读取 `MNEMOTRACE_POSTGRES_DSN`。当前基线使用空卷初始化应用账号和 schema。已有四凭据部署使用独立的 Compose 项目试用。 [部署说明](deploy/README.md)
 - **破坏性变更（自定义模型适配器）** `complete_json` 需要接受 `parse` 关键字参数，并在提供该参数时返回解析后的结果。
 - **破坏性变更（模型配置）** 启用补全须声明 `MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS`；自定义模型适配器须实现 `structured_prompt_fits` 并支持 `complete_json` 的 `enforce_context_budget` 参数。 [模型配置](docs/reference/model-configuration.md)

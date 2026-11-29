@@ -83,7 +83,7 @@ HTTP 边界从 Bearer 凭据识别账号。会话、原文、事实、向量和�
 ## 召回运行视图
 
 1. **构造可见范围。** 在授权空间内按有效时点、来源、标签与敏感标记过滤事实。多个标签按交集非空匹配，HTTP 召回默认排除敏感事实。
-2. **生成候选。** 词法检索使用 PostgreSQL 全文检索，向量检索使用 pgvector。启用图召回时，可从指定实体或已有候选关联的实体沿出边扩展。跳数和边数受限，图候选遵循同样的时点与可见性条件。
+2. **生成候选。** 词法检索只匹配事实正文。PGroonga 使用 `TokenBigram`、`NormalizerNFKC150` 和英文 `TokenFilterStem` 处理中英混合文本，查询词项按任一项命中，候选按 PGroonga 分数排序。向量检索使用 pgvector。启用图召回时，可从指定实体或已有候选关联的实体沿出边扩展。跳数和边数受限，图候选遵循同样的时点与可见性条件。 [词法查询实现](../../mnemotrace/adapters/postgres/search.py) · [Hindsight PGroonga 路径](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/sql/postgresql.py#L365)
 3. **融合与排序。** 倒数排名融合（RRF）组合各路候选排名。可选重排器对受限的候选集重新评估相关性。对未指定 `as_of` 的当前查询，可通过 `prefer_recent` 给近期生效的事实有限加分，也可通过空间 `memory_decay` 让随时间衰减的显著度参与排序。
 4. **裁剪与访问强化。** `top_k` 限制返回条数，`max_evidence_chars` 按证据正文字符数保留能装入预算的完整排序前缀。启用显著度衰减并允许 `track_usage` 时，未降级的当前查询可由后台记录此次实际返回的证据，后续查询使用更新后的显著度。
 

@@ -193,13 +193,13 @@ uv sync --locked
 uv run --locked python scripts/check.py
 ```
 
-`check.py` 依次运行 Ruff 检查与格式校验、严格 mypy 和 pytest。真库回归使用独立的 PostgreSQL/pgvector 实例：
+`check.py` 依次运行 Ruff 检查与格式校验、严格 mypy 和 pytest。真库回归使用具备 pgvector、PGroonga 和 Groonga 英文词干插件的独立 PostgreSQL 18 实例：
 
 ```sh
 MNEMOTRACE_TEST_POSTGRES_DSN='postgresql://…' uv run --locked pytest -m postgres
 ```
 
-CI 运行同一套检查，并用 PostgreSQL 18/pgvector 服务执行集成测试；TypeScript SDK、控制台和官网由另一条 CI 校验。
+CI 使用与 Compose 相同的[数据库镜像定义](deploy/Dockerfile.postgres)执行真库测试。TypeScript SDK、控制台和官网由另一条 CI 校验。
 
 ## 项目状态
 

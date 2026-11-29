@@ -2360,12 +2360,12 @@ def test_group_query_buffers_stay_bounded_as_facts_grow(
                         INSERT INTO mnemotrace.facts
                             (space_id, fact_id, subject_id, predicate, object_value, text, valid_at,
                              invalid_at, expired_at, recorded_at, labels, sensitive, source,
-                             profile_groups, lexemes)
+                             profile_groups)
                         SELECT %(space)s, 'growth-' || i, %(subject)s, 'tool', 'fixture', 'fixture',
                             CASE WHEN %(same_group)s THEN CASE WHEN i %% 2 = 0 THEN 20 ELSE 110 END END,
                             CASE WHEN %(same_group)s THEN CASE WHEN i %% 2 = 0 THEN 90 ELSE 120 END END,
                             CASE WHEN %(same_group)s THEN 10 END,
-                            10, '{}', false, 'extracted', %(groups)s::text[], ''::tsvector
+                            10, '{}', false, 'extracted', %(groups)s::text[]
                         FROM generate_series(%(start)s::integer, %(end)s::integer) AS i
                         """,
                         {

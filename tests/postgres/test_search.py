@@ -4,11 +4,12 @@ from dataclasses import replace
 from math import inf, nan, nextafter
 
 import pytest
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 
 from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres import search as postgres_search
+from mnemotrace.adapters.postgres.fact_filters import fact_conditions
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SpaceId
 from mnemotrace.domain.values import Label
@@ -236,8 +237,8 @@ def test_lexical_search_uses_fact_text_and_same_filter_semantics(
             storage = PostgresStorage(connections, owner_id="owner")
             scope = space()
             await storage.create_space(scope)
-            subject = Entity(scope.id, "甲")
-            a = fact(subject, "a", text="喝乌龙 AZ938")
+            subject = Entity(scope.id, "entityonly")
+            a = fact(subject, "a", text="喝乌龙 AZ938 developed PostgreSQL")
             b = replace(a, id=FactId("b"))
             hidden = replace(a, id=FactId("0"), sensitive=True)
             different_text = fact(subject, "other", text="软件质量")
@@ -246,12 +247,20 @@ def test_lexical_search_uses_fact_text_and_same_filter_semantics(
                 await writer.save_facts((b, a, hidden, different_text), changed_at=20.0)
             async with storage.session(scope.id) as reader:
                 filters = FactFilter(exclude_sensitive=True)
-                for query in ("乌龙", "乌龙、ＡＺ９３８", "龙", "az938"):
+                for query in (
+                    "乌龙",
+                    "乌龙、ＡＺ９３８",
+                    "龙",
+                    "az938",
+                    "develops",
+                    "乌龙\x00develops",
+                ):
                     hits = await reader.search_lexical(
                         query, 2, filters=filters, reference_time=20.0
                     )
                     assert [item for item, _ in hits] == [a.id, b.id]
                     threshold = hits[0][1]
+                    assert threshold > 0.0
                     assert (
                         await reader.search_lexical(
                             query,
@@ -272,15 +281,61 @@ def test_lexical_search_uses_fact_text_and_same_filter_semantics(
                         )
                         == ()
                     )
-                assert (
-                    await reader.search_lexical(
-                        "|&！",
-                        3,
-                        filters=filters,
-                        reference_time=20.0,
+                for query in ("|&！", "entityonly"):
+                    hits = await reader.search_lexical(
+                        query, 3, filters=filters, reference_time=20.0
                     )
-                    == ()
+                    assert hits == (), query
+                literal = await reader.search_lexical(
+                    '"develops" -PostgreSQL', 3, filters=filters, reference_time=20.0
                 )
+                assert [item for item, _ in literal] == [a.id, b.id]
+
+    run(exercise())
+
+
+def test_lexical_plan_materializes_only_eligible_facts(database: PgDatabase) -> None:
+    """正文广泛命中时，只物化通过可见性筛选的事实得分。"""
+
+    async def exercise() -> None:
+        scope = space()
+        subject = Entity(scope.id, "合成实体")
+        visible = fact(subject, "visible", text="common term")
+        hidden = tuple(
+            replace(visible, id=FactId(f"hidden-{index}"), sensitive=True)
+            for index in range(300)
+        )
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((visible, *hidden), changed_at=20.0)
+
+        conditions = fact_conditions(
+            scope.id, FactFilter(exclude_sensitive=True), reference_time=20.0
+        )
+        statement = (
+            sql.SQL("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) ")
+            + postgres_search._LEXICAL_SEARCH.format(conditions.where())
+            + postgres_search._RANK_HITS
+        )
+        async with await AsyncConnection.connect(database.runtime) as conn:
+            await conn.execute("SET LOCAL enable_seqscan = off")
+            cursor = await conn.execute(
+                statement,
+                {**conditions.params, "query": "common", "min_score": None, "limit": 3},
+                prepare=False,
+            )
+            row = await cursor.fetchone()
+            assert row is not None
+        (scoring_plan,) = (
+            node
+            for node in row[0][0]["Plan"]["Plans"]
+            if node.get("Subplan Name", "").startswith("CTE ")
+            and any("pgroonga_score" in output for output in node.get("Output", ()))
+        )
+        assert scoring_plan["Actual Rows"] == 1
 
     run(exercise())
 

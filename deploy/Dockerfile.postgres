@@ -1,0 +1,15 @@
+FROM pgvector/pgvector:0.8.7-pg18-trixie@sha256:5895949dfcdf308eb0cd31c950c93c14895c77f33fbedfecf1fa511ab1d4bcd2
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates wget; \
+    wget -nv -O /tmp/apache-arrow-apt-source.deb https://packages.apache.org/artifactory/arrow/debian/apache-arrow-apt-source-latest-trixie.deb; \
+    wget -nv -O /tmp/groonga-apt-source.deb https://packages.groonga.org/debian/groonga-apt-source-latest-trixie.deb; \
+    apt-get install -y --no-install-recommends /tmp/apache-arrow-apt-source.deb /tmp/groonga-apt-source.deb; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      postgresql-18-pgdg-pgroonga=4.1.0-1 libgroonga0=16.1.5-1 groonga-token-filter-stem=16.1.5-1; \
+    rm -f /tmp/apache-arrow-apt-source.deb /tmp/groonga-apt-source.deb; \
+    rm -rf /var/lib/apt/lists/*
+
+CMD ["postgres", "-c", "shared_preload_libraries=pgroonga_crash_safer", "-c", "pgroonga.enable_crash_safe=on"]

@@ -1,8 +1,6 @@
 """在当前连接和快照内计算向量与词法候选。"""
 
 from collections.abc import Sequence
-from itertools import groupby, pairwise
-from unicodedata import name, normalize
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow, args_row
@@ -58,34 +56,6 @@ async def embedding_dim(
         return await cursor.fetchone()
 
 
-def _word_kind(character: str) -> str:
-    if character == "〇" or name(character, "").startswith("CJK UNIFIED IDEOGRAPH-"):
-        return "han"
-    return "word" if character.isalnum() else "separator"
-
-
-def lexical_terms(text: str, *, query: bool = False) -> list[str]:
-    """将归一化后的文本切分为词法索引用词项。
-
-    Args:
-        text: 待切分的正文或查询。
-        query: 为 True 时，连续汉字以相邻双字切分，单独出现的汉字保留。
-
-    Returns:
-        汉字词项及其他连续字母数字词项，保留重复项。
-    """
-    terms: list[str] = []
-    for kind, characters in groupby(normalize("NFKC", text).casefold(), key=_word_kind):
-        if kind == "han":
-            run = list(characters)
-            if not query or len(run) == 1:
-                terms.extend(run)
-            terms.extend(left + right for left, right in pairwise(run))
-        elif kind == "word":
-            terms.append("".join(characters))
-    return terms
-
-
 def _hit(fact_id: str, score: float) -> tuple[FactId, float]:
     return FactId(fact_id), score
 
@@ -108,6 +78,32 @@ _VECTOR_SEARCH = sql.SQL("""
                1 - (embedding OPERATOR(public.<=>) %(vector)s::float8[]::public.vector)
                    AS score
         FROM eligible
+    )
+    """)
+
+# 标量子查询让全文条件进入索引扫描，物化结果避免重复扫描覆盖分数。
+# IS TRUE 让事实筛选在评分前执行，同时避免其成为影响 PGroonga 得分的索引条件。
+_LEXICAL_SEARCH = sql.SQL("""
+    WITH query AS (
+        SELECT public.pgroonga_condition(
+            string_agg(public.pgroonga_query_escape(term), ' OR '),
+            index_name => 'mnemotrace.facts_text_pgroonga'
+        ) AS condition
+        FROM (
+            SELECT DISTINCT token->>'value' AS term
+            FROM unnest(public.pgroonga_tokenize(
+                %(query)s, 'tokenizer', 'TokenBigram', 'normalizer', 'NormalizerNFKC150'
+            )) AS tokens(token)
+            WHERE (token->>'value') COLLATE pg_catalog.pg_unicode_fast ~ '[[:alnum:]]'
+        ) AS words
+        HAVING count(*) > 0
+    ), scored AS MATERIALIZED (
+        SELECT f.fact_id, public.pgroonga_score(f.tableoid, f.ctid) AS score
+        FROM mnemotrace.facts AS f
+        WHERE EXISTS (SELECT FROM query)
+          AND f.space_id OPERATOR(public.&=) %(space_id)s
+          AND f.text OPERATOR(public.&@~) (SELECT condition FROM query)
+          AND ({}) IS TRUE
     )
     """)
 
@@ -167,27 +163,21 @@ async def search_lexical(
     Returns:
         按分数倒序排列的事实标识和分数，同分按事实标识升序排列。
     """
-    terms = lexical_terms(query, query=True)
-    if not terms:
-        return []
-    statement = sql.SQL("""
-        WITH query AS (
-            SELECT to_tsquery('pg_catalog.simple', %(query)s) AS terms
-        ), scored AS (
-            SELECT f.fact_id, ts_rank(f.lexemes, query.terms)::double precision AS score
-            FROM mnemotrace.facts AS f CROSS JOIN query
-            WHERE {} AND f.lexemes @@ query.terms
-        ) {}
-        """).format(conditions.where(), _RANK_HITS)
-    async with conn.cursor(row_factory=args_row(_hit)) as cursor:
-        # 分词结果仅包含字母数字或汉字，竖线由适配器加入。
+    statement = _LEXICAL_SEARCH.format(conditions.where()) + _RANK_HITS
+    async with (
+        conn.transaction(force_rollback=True),
+        conn.cursor(row_factory=args_row(_hit)) as cursor,
+    ):
+        # 顺序扫描只返回零分，查询结束后用保存点恢复规划设置。
+        await conn.execute("SET LOCAL enable_seqscan = off")
         await cursor.execute(
             statement,
             {
                 **conditions.params,
-                "query": "|".join(dict.fromkeys(terms)),
+                "query": query.replace("\x00", " "),
                 "min_score": min_score,
                 "limit": limit,
             },
+            prepare=False,
         )
         return await cursor.fetchall()

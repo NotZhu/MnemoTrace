@@ -15,6 +15,15 @@ from .sample import fact, space
 pytestmark = pytest.mark.postgres
 
 
+def test_migration_requires_pgroonga(database_factory: DatabaseFactory) -> None:
+    """在没有 PGroonga 的空库应用基线前报告初始化缺项。"""
+    with database_factory() as dsn:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("DROP EXTENSION pgroonga")
+        with pytest.raises(migrate.MigrationError, match="安装 pgroonga 扩展"):
+            migrate.apply_migrations(dsn)
+
+
 def test_migration_concurrency_repeat_and_checksum(
     database_factory: DatabaseFactory,
 ) -> None:
@@ -122,8 +131,8 @@ def test_salience_above_baseline_requires_last_access(
                 """
                 INSERT INTO mnemotrace.facts
                     (space_id, fact_id, subject_id, predicate, object_value, text,
-                     recorded_at, labels, sensitive, source, lexemes)
-                VALUES (%s, %s, %s, '喜欢', '茶', '喜欢茶', 10, '{}', false, 'manual', ''::tsvector)
+                     recorded_at, labels, sensitive, source)
+                VALUES (%s, %s, %s, '喜欢', '茶', '喜欢茶', 10, '{}', false, 'manual')
                 """,
                 (*fact_key, subject.id.value),
             )
