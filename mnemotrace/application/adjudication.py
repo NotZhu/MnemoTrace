@@ -22,7 +22,7 @@ from ..ports.inference import (
     InvalidStructuredOutput,
     validate_embedding_batch,
 )
-from ..ports.queries import FactFilter, FactQuery, FactSlot
+from ..ports.queries import FactFilter
 from ..ports.runtime import IdGenerator
 from ..ports.storage import SpaceReader
 from .extraction import EntityMention, ExtractedFact, SpaceUserMention, TimeEvidence
@@ -30,9 +30,9 @@ from .ranking import rrf_scores
 
 _OLD_CANDIDATE_LIMIT = 10
 _RRF_OFFSET = 60
-_BATCH_PEER_LIMIT = 10
-_VECTOR_MIN_COSINE = 0.60
-_BATCH_MIN_COSINE = 0.60
+_BATCH_PEER_LIMIT = 5
+_OLD_CANDIDATE_MIN_COSINE = 0.80
+_BATCH_MIN_COSINE = 0.70
 _COMPARISON_PAIR_LIMIT = 30
 _COMPARISON_CONCURRENCY = 4
 
@@ -99,7 +99,10 @@ class PreparedFact:
 
 @dataclass(frozen=True)
 class ComparisonCandidates:
-    """保存同一授权快照内命中的旧事实及其稳定配对顺序。"""
+    """保存命中的旧事实和按稳定顺序排列的候选对。
+
+    候选生成时已排除有效区间确定错开的事实对。
+    """
 
     existing_facts: Mapping[FactId, Fact]
     pairs: tuple[FactPair, ...]
@@ -107,11 +110,10 @@ class ComparisonCandidates:
 
 @dataclass(frozen=True)
 class FactComparison:
-    """保存单对事实的裁决及其是否仅由区间错开推得。"""
+    """保存模型对单对事实的裁决。"""
 
     pair: FactPair
     verdict: Verdict
-    disjoint: bool = False
 
 
 class _Decision(TypedDict):
@@ -209,10 +211,6 @@ def _bind_entity(mention: EntityMention | SpaceUserMention, space: SpaceId) -> E
     return Entity(space, mention.name)
 
 
-def _slot(fact: Fact) -> FactSlot:
-    return fact.subject, fact.predicate
-
-
 async def find_comparison_candidates(
     reader: SpaceReader,
     prepared: Sequence[PreparedFact],
@@ -233,8 +231,7 @@ async def find_comparison_candidates(
     Returns:
         命中的旧事实和按裁决顺序排列的去重配对。
     """
-    existing: dict[FactId, Fact] = {}
-    old_candidate_ids: list[list[FactId]] = []
+    old_candidate_ids: list[tuple[FactId, ...]] = []
     for item in prepared:
         fact = item.fact
         filters = FactFilter(
@@ -242,51 +239,29 @@ async def find_comparison_candidates(
             overlap_start=fact.valid_at,
             overlap_end=fact.invalid_at,
         )
-        same_slot = replace(filters, subject=fact.subject, predicate=fact.predicate)
-        same_slot_probe = await reader.query_facts(
-            FactQuery(filters=same_slot, limit=_OLD_CANDIDATE_LIMIT + 1),
-            reference_time=reference_time,
-        )
-        same_ids = tuple(old.id for old in same_slot_probe)
-        if len(same_ids) > _OLD_CANDIDATE_LIMIT:
-            ranked = await _rank_old_candidates(
-                reader,
-                item,
-                same_slot,
-                embedding_space=embedding_space,
-                reference_time=reference_time,
-            )
-            # 同槽排序命中不足时保留无向量或词法不匹配的结构候选。
-            same_ids = tuple(dict.fromkeys((*ranked, *same_ids)))[:_OLD_CANDIDATE_LIMIT]
-        existing.update((old.id, old) for old in same_slot_probe if old.id in same_ids)
-
-        cross_ids = await _rank_old_candidates(
+        ranked_ids = await _rank_old_candidates(
             reader,
             item,
-            replace(filters, exclude_slot=_slot(fact)),
+            filters,
             embedding_space=embedding_space,
             reference_time=reference_time,
         )
-        old_candidate_ids.append(
-            sorted({*same_ids, *cross_ids}, key=lambda fact_id: fact_id.value)
-        )
+        old_candidate_ids.append(ranked_ids)
 
-    # 补齐排序入选但探查时尚未读取的旧事实。
-    missing = dict.fromkeys(
-        fact_id
-        for ids in old_candidate_ids
-        for fact_id in ids
-        if fact_id not in existing
+    selected_ids = tuple(
+        dict.fromkeys(fact_id for ids in old_candidate_ids for fact_id in ids)
     )
-    if missing:
-        existing.update(await reader.get_facts(tuple(missing)))
+    existing = await reader.get_facts(selected_ids) if selected_ids else {}
     if batch_pairs is None:
         batch_pairs = build_batch_pairs(prepared)
     pairs: list[FactPair] = []
     for item, old_ids, new_pairs in zip(
         prepared, old_candidate_ids, batch_pairs, strict=True
     ):
-        pairs.extend((item.fact.id, old_id) for old_id in old_ids)
+        pairs.extend(
+            (item.fact.id, old_id)
+            for old_id in sorted(old_ids, key=lambda fact_id: fact_id.value)
+        )
         pairs.extend(new_pairs)
     return ComparisonCandidates(existing, tuple(pairs))
 
@@ -311,7 +286,7 @@ async def _rank_old_candidates(
         filters=filters,
         reference_time=reference_time,
         embedding_space=embedding_space,
-        min_score=_VECTOR_MIN_COSINE,
+        min_score=_OLD_CANDIDATE_MIN_COSINE,
     )
     ranked = rrf_scores(
         (fact_id for fact_id, _ in lexical),
@@ -335,12 +310,8 @@ def build_batch_pairs(prepared: Sequence[PreparedFact]) -> BatchPairs:
     pairs: list[set[int]] = [set() for _ in prepared]
     neighbors: list[list[tuple[float, int]]] = [[] for _ in prepared]
     vectors = [unit_vector(item.vector) for item in prepared]
-    slots = [_slot(item.fact) for item in prepared]
     for left, right in combinations(range(len(prepared)), 2):
         if intervals_disjoint(prepared[left].fact, prepared[right].fact):
-            continue
-        if slots[left] == slots[right]:
-            pairs[left].add(right)
             continue
         score = fsum(x * y for x, y in zip(vectors[left], vectors[right], strict=True))
         if score < _BATCH_MIN_COSINE:
@@ -375,7 +346,7 @@ async def compare_facts(
         llm: 已装配的结构化模型端口。
         prepared: 本批已绑定的事实候选。
         candidates: 读快照内取得的旧事实和稳定配对。
-        reusable: 已针对当前配对复核、可以沿用的判定。
+        reusable: 已复核且按当前配对方向索引的判定。
 
     Returns:
         按候选配对顺序排列的判定。
@@ -384,8 +355,7 @@ async def compare_facts(
         InvalidStructuredOutput: 模型响应未精确覆盖送入的配对。
     """
     facts = _comparison_facts(prepared, candidates)
-    cached = {frozenset(pair): decision for pair, decision in (reusable or {}).items()}
-    resolved = _resolve_comparisons(candidates.pairs, facts, cached)
+    resolved = dict(reusable or {})
     by_anchor: dict[FactId, list[tuple[str, FactPair]]] = defaultdict(list)
     for index, pair in enumerate(candidates.pairs, start=1):
         if pair not in resolved:
@@ -429,15 +399,13 @@ async def _compare_shard(
 
 
 def resolve_known_comparisons(
-    prepared: Sequence[PreparedFact],
     current: ComparisonCandidates,
     previous: ComparisonCandidates,
     comparisons: Sequence[FactComparison],
 ) -> dict[FactPair, FactComparison]:
-    """复用配对依据未变的判定，并直接判断有效期错开的当前配对。
+    """按当前配对方向复用依据未变的判定。
 
     Args:
-        prepared: 两次复核共用的本批候选。
         current: 新读快照内重查的比较候选。
         previous: 上次裁决使用的候选快照。
         comparisons: 基于上次快照取得的判定。
@@ -457,9 +425,11 @@ def resolve_known_comparisons(
         for comparison in comparisons
         if changed.isdisjoint(comparison.pair)
     }
-    return _resolve_comparisons(
-        current.pairs, _comparison_facts(prepared, current), reusable
-    )
+    resolved: dict[FactPair, FactComparison] = {}
+    for pair in current.pairs:
+        if (known := reusable.get(frozenset(pair))) is not None:
+            resolved[pair] = known if known.pair == pair else replace(known, pair=pair)
+    return resolved
 
 
 def _comparison_input(fact: Fact) -> _ComparisonInput:
@@ -481,20 +451,6 @@ def _comparison_facts(
         **candidates.existing_facts,
         **{item.fact.id: item.fact for item in prepared},
     }
-
-
-def _resolve_comparisons(
-    pairs: Sequence[FactPair],
-    facts: Mapping[FactId, Fact],
-    reusable: Mapping[frozenset[FactId], FactComparison],
-) -> dict[FactPair, FactComparison]:
-    resolved: dict[FactPair, FactComparison] = {}
-    for pair in pairs:
-        if intervals_disjoint(facts[pair[0]], facts[pair[1]]):
-            resolved[pair] = FactComparison(pair, "coexists", disjoint=True)
-        elif (known := reusable.get(frozenset(pair))) is not None:
-            resolved[pair] = known if known.pair == pair else replace(known, pair=pair)
-    return resolved
 
 
 def _comparison_prompt(

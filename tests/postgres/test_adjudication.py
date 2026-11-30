@@ -1,14 +1,13 @@
 """验证真库候选和事实计算结果的原子保存与擦除。"""
 
 import json
-from collections.abc import Sequence
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from mnemotrace.adapters.postgres import PostgresStorage
-from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.application.adjudication import (
     FactComparison,
     compare_facts,
@@ -17,10 +16,8 @@ from mnemotrace.application.adjudication import (
 )
 from mnemotrace.application.fact_lifecycle import calculate_fact_writes
 from mnemotrace.domain.entity import Entity
-from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
-from mnemotrace.ports.queries import FactQuery
 from mnemotrace.ports.storage import CutoffTrigger
 
 from ..inference.adjudication_samples import candidate
@@ -32,22 +29,10 @@ from .sample import fact, message, pool, run, space
 pytestmark = pytest.mark.postgres
 
 
-def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
-    database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+def test_write_candidates_fuse_both_routes_and_limit_total(
+    database: PgDatabase,
 ) -> None:
-    """繁忙槽位和跨槽各保留十条，双路命中和榜外同槽高分都可入选。"""
-
-    probes: list[tuple[int, int]] = []
-    query_facts = PostgresReader.query_facts
-
-    async def measure(
-        reader: PostgresReader, query: FactQuery, *, reference_time: float
-    ) -> Sequence[Fact]:
-        rows = await query_facts(reader, query, reference_time=reference_time)
-        probes.append((query.limit, len(rows)))
-        return rows
-
-    monkeypatch.setattr(PostgresReader, "query_facts", measure)
+    """两路共同命中优先，两路各自的候选可以进入融合后的十条。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -57,39 +42,23 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
             await storage.create_space(sibling)
             user, project = Entity.space_user(scope.id), Entity(scope.id, "星河项目")
             predicate = Predicate("project_owner")
-            timeline = tuple(
-                replace(
-                    fact(user, f"a-slot-{index:03}", text="早期发布说明"),
-                    predicate=predicate,
-                )
-                for index in range(102)
-            )
-            timeline = (
-                replace(timeline[0], valid_at=70.0),
-                *timeline[1:-2],
-                replace(timeline[-2], text="星河项目归属用户"),
-                replace(
-                    timeline[-1],
-                    valid_at=1.0,
-                    text="星河项目归属用户",
-                    invalid_at=2.0,
-                    expired_at=10.0,
-                ),
+            shared = replace(
+                fact(user, "shared", text="星河项目归属用户"), predicate=predicate
             )
             lexical = tuple(
                 replace(
-                    fact(project, f"lexical-{index:02}", text="星河项目归属用户"),
+                    fact(project, f"terms-{index:02}", text=shared.text),
                     predicate=predicate,
                     object=EntityRef(user.id),
                 )
                 for index in range(11)
             )
             vectors = tuple(
-                fact(project, f"vector-{index:02}", text="语义近邻")
+                fact(project, f"semantic-{index:02}", text="语义近邻")
                 for index in range(11)
             )
             foreign_entity = Entity.space_user(sibling.id)
-            foreign = fact(foreign_entity, "outside", text="星河项目归属用户")
+            foreign = fact(foreign_entity, "foreign", text=shared.text)
             embedding = FakeEmbedder()
             async with storage.session(sibling.id, write=True) as writer:
                 await writer.upsert_entity(foreign_entity)
@@ -101,18 +70,11 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(user)
                 await writer.upsert_entity(project)
-                await writer.save_facts(
-                    (*timeline, *lexical, *vectors), changed_at=20.0
-                )
+                await writer.save_facts((shared, *lexical, *vectors), changed_at=20.0)
                 await writer.upsert_vectors(
-                    tuple(
-                        (item.id, (1.0, 0.0))
-                        for item in (
-                            *timeline[:3],
-                            *timeline[-2:],
-                            lexical[0],
-                            *vectors,
-                        )
+                    (
+                        (shared.id, (1.0, 0.0)),
+                        *((item.id, (9.0, 4.0)) for item in vectors),
                     ),
                     embedding_space=embedding.embedding_space,
                 )
@@ -120,7 +82,7 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
                 (
                     candidate(
                         "source",
-                        text=lexical[0].text,
+                        text=shared.text,
                         predicate=predicate.value,
                         start=30.0,
                     ),
@@ -137,25 +99,19 @@ def test_write_candidates_limit_and_fuse_same_and_cross_slot_results(
                     embedding_space=embedding.embedding_space,
                     reference_time=30.0,
                 )
-            expected = {
-                item.id
-                for item in (*timeline[:9], timeline[-2], *lexical[:6], *vectors[:4])
-            }
+            expected = {item.id for item in (shared, *lexical[:4], *vectors[:5])}
             assert result.existing_facts.keys() == expected
             assert [old for _, old in result.pairs] == sorted(
                 expected, key=lambda fact_id: fact_id.value
             )
-            assert lexical[0].id in result.existing_facts
-            assert timeline[0].valid_at == 70.0 and timeline[-1].invalid_at == 2.0
-            assert probes == [(11, 11)]
 
     run(exercise())
 
 
-def test_same_slot_candidates_match_each_interval_within_the_batch(
-    database: PgDatabase,
+def test_write_candidates_match_each_interval_and_vector_threshold(
+    database: PgDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """少量同槽旧事实无需向量，按每条新事实的左闭右开区间纳入。"""
+    """查旧按有效区间检索，仅向量命中时须达到 0.80。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -164,7 +120,9 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
             await storage.create_space(scope)
             user = Entity.space_user(scope.id)
             predicate = Predicate("reply_language")
-            fixture = replace(fact(user, "fixture"), predicate=predicate)
+            fixture = replace(
+                fact(user, "fixture", text="回复使用英语"), predicate=predicate
+            )
             old = (
                 replace(
                     fixture,
@@ -186,14 +144,26 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
                     invalid_at=30.0,
                     expired_at=40.0,
                 ),
-                replace(fixture, id=FactId("future"), valid_at=35.0),
+                replace(fixture, id=FactId("future"), text="语义近邻", valid_at=35.0),
+                replace(fixture, id=FactId("weak"), text="向量弱相关", valid_at=35.0),
+                replace(fixture, id=FactId("spans"), valid_at=6.0),
             )
             embedder = FakeEmbedder()
             prepared = await prepare_facts(
                 (
-                    candidate("first", predicate=predicate.value, start=10.0, end=20.0),
                     candidate(
-                        "second", predicate=predicate.value, start=30.0, end=40.0
+                        "first",
+                        text=fixture.text,
+                        predicate=predicate.value,
+                        start=10.0,
+                        end=20.0,
+                    ),
+                    candidate(
+                        "second",
+                        text=fixture.text,
+                        predicate=predicate.value,
+                        start=30.0,
+                        end=40.0,
                     ),
                 ),
                 space_id=scope.id,
@@ -204,8 +174,18 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(user)
                 await writer.save_facts(old, changed_at=40.0)
+                await writer.upsert_vectors(
+                    ((old[3].id, (4.0, 3.0)), (old[4].id, (3.0, 2.5))),
+                    embedding_space=embedder.embedding_space,
+                )
 
             async with storage.session(scope.id) as reader:
+                lexical = AsyncMock(wraps=reader.search_lexical)
+                vectors = AsyncMock(wraps=reader.search_vectors)
+                get_facts = AsyncMock(wraps=reader.get_facts)
+                monkeypatch.setattr(reader, "search_lexical", lexical)
+                monkeypatch.setattr(reader, "search_vectors", vectors)
+                monkeypatch.setattr(reader, "get_facts", get_facts)
                 found = await find_comparison_candidates(
                     reader,
                     prepared,
@@ -213,11 +193,19 @@ def test_same_slot_candidates_match_each_interval_within_the_batch(
                     reference_time=30.0,
                 )
             first, second = (item.fact.id for item in prepared)
-            assert found.existing_facts == {old[1].id: old[1], old[3].id: old[3]}
+            expected = {item.id: item for item in (old[1], old[3], old[5])}
+            assert found.existing_facts == expected
             assert found.pairs == (
+                (first, old[5].id),
                 (first, old[1].id),
                 (second, old[3].id),
+                (second, old[5].id),
             )
+            assert lexical.await_count == vectors.await_count == 2
+            (read,) = get_facts.await_args_list
+            (requested_ids,) = read.args
+            assert len(requested_ids) == len(expected)
+            assert set(requested_ids) == expected.keys()
 
     run(exercise())
 

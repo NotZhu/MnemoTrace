@@ -267,7 +267,7 @@ def _project_conflicts(
             if comparison.verdict == "conflict" and left in new_ids:
                 uncertain.add(left)
             continue
-        if comparison.disjoint or intervals_disjoint(facts[left], facts[right]):
+        if intervals_disjoint(facts[left], facts[right]):
             continue
         if left not in new_ids and right not in new_ids:
             continue

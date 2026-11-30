@@ -28,7 +28,6 @@ from mnemotrace import (
 from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres import session as postgres_session
 from mnemotrace.adapters.postgres.facts import FactWrite, write_fact_batch
-from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.adapters.postgres.session import PostgresSession
 from mnemotrace.application import remember as remember_application
 from mnemotrace.application.adjudication import (
@@ -39,7 +38,6 @@ from mnemotrace.application.adjudication import (
     find_comparison_candidates,
 )
 from mnemotrace.domain.entity import Entity
-from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
@@ -324,7 +322,11 @@ def test_remember_can_commit_only_messages(database: PgDatabase, empty: bool) ->
     async def exercise() -> None:
         async with _workspace(database) as (scope, storage):
             project = Entity(scope.id, "星河项目")
-            old = replace(fact(project, "old"), predicate=_PREDICATE, valid_at=10.0)
+            old = replace(
+                fact(project, "old", text="星河项目的语言待确认"),
+                predicate=_PREDICATE,
+                valid_at=10.0,
+            )
             model, embedder = (
                 _Model(verdicts={old.text: "unknown"}, empty=empty),
                 _Embedder(),
@@ -418,15 +420,21 @@ def test_remember_rejudges_only_changed_pairs(
         async with _workspace(database) as (scope, storage):
             project = Entity(scope.id, "星河项目")
             stable = replace(
-                fact(project, "a-stable", text="初次比较的事实"),
+                fact(project, "a-stable", text="星河项目初次比较的事实"),
                 predicate=_PREDICATE,
                 valid_at=10.0,
             )
             added = replace(
-                stable, id=FactId("b-added"), text="首次比较后加入的事实", valid_at=20.0
+                stable,
+                id=FactId("b-added"),
+                text="星河项目首次比较后加入的事实",
+                valid_at=20.0,
             )
             newer = replace(
-                stable, id=FactId("c-added"), text="重判期间加入的事实", valid_at=30.0
+                stable,
+                id=FactId("c-added"),
+                text="星河项目重判期间加入的事实",
+                valid_at=30.0,
             )
             gate = _ComparisonGate(1 if second_update == "none" else 2)
             model, embedder = (
@@ -504,14 +512,14 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
     database: PgDatabase,
     vector_only: bool,
 ) -> None:
-    """同槽候选换榜后仅补判入榜的新事实，出榜项原有的矛盾判定不再提交。"""
+    """候选换榜后仅补判入榜的事实，出榜项原有的矛盾判定不再提交。"""
 
     async def exercise() -> None:
         async with _workspace(database) as (scope, storage):
             project = Entity(scope.id, "星河项目")
             original = tuple(
                 replace(
-                    fact(project, f"old-{index}", text=f"候选说明 {index}"),
+                    fact(project, f"old-{index}", text=f"星河 候选说明 {index}"),
                     predicate=_PREDICATE,
                     valid_at=10.0,
                 )
@@ -683,10 +691,10 @@ def test_remember_does_not_write_when_a_comparison_shard_fails(
     run(exercise())
 
 
-def test_remember_writes_disjoint_same_slot_facts_without_comparison(
+def test_remember_writes_disjoint_facts_without_comparison(
     database: PgDatabase,
 ) -> None:
-    """同槽相邻区间的两条新事实分别入库，无需比较或截止。"""
+    """相邻区间的两条新事实分别入库，无需比较或截止。"""
 
     class Model(_Model):
         async def _structured_response(
@@ -756,7 +764,11 @@ def test_remember_rejects_inflight_erasure(
     async def exercise() -> None:
         async with _workspace(database) as (scope, storage):
             project = Entity(scope.id, "星河项目")
-            old = replace(fact(project, "old"), predicate=_PREDICATE, valid_at=10.0)
+            old = replace(
+                fact(project, "old", text="星河项目默认用中文"),
+                predicate=_PREDICATE,
+                valid_at=10.0,
+            )
             gate = _ComparisonGate()
             model = _Model(
                 hook=gate if phase == "compare" else None,
@@ -847,7 +859,11 @@ def test_remember_rolls_back_failed_writes(
     async def exercise() -> None:
         async with _workspace(database) as (scope, storage):
             project = Entity(scope.id, "星河项目")
-            old = replace(fact(project, "old"), predicate=_PREDICATE, valid_at=10.0)
+            old = replace(
+                fact(project, "old", text="星河项目默认用中文"),
+                predicate=_PREDICATE,
+                valid_at=10.0,
+            )
             model, embedder = (
                 _Model(verdicts={old.text: "conflict"}, invalid=fault == "comparison"),
                 _Embedder(),
@@ -991,7 +1007,11 @@ def test_remember_propagates_commit_failure_without_resending(
         nonlocal deadline, fail
         async with _workspace(database, CommitFaultStorage) as (scope, storage):
             project = Entity(scope.id, "星河项目")
-            old = replace(fact(project, "old"), predicate=_PREDICATE, valid_at=10.0)
+            old = replace(
+                fact(project, "old", text="星河项目默认用中文"),
+                predicate=_PREDICATE,
+                valid_at=10.0,
+            )
             model = _Model(verdicts={old.text: "conflict", _CURRENT: "duplicate"})
             memory = _memory(scope, storage, model, _Embedder())
             session_id = await memory.create_session()
@@ -1128,8 +1148,6 @@ def test_remember_records_write_lock_duration_for_long_timeline(
     durations: list[tuple[float, float]] = []
     lookup_durations: list[float] = []
     reused_pairs: list[BatchPairs | None] = []
-    probes: list[tuple[int, int]] = []
-    query_facts = PostgresReader.query_facts
     vector = (1.0,) + (0.0,) * 1023
 
     class Embedder(FakeEmbedder):
@@ -1161,17 +1179,9 @@ def test_remember_records_write_lock_duration_for_long_timeline(
         reused_pairs.append(batch_pairs)
         return result
 
-    async def measure_probe(
-        reader: PostgresReader, spec: FactQuery, *, reference_time: float
-    ) -> Sequence[Fact]:
-        rows = await query_facts(reader, spec, reference_time=reference_time)
-        probes.append((spec.limit, len(rows)))
-        return rows
-
     monkeypatch.setattr(
         remember_application, "find_comparison_candidates", measure_lookup
     )
-    monkeypatch.setattr(PostgresReader, "query_facts", measure_probe)
 
     class TimedStorage(PostgresStorage):
         @asynccontextmanager
@@ -1203,7 +1213,7 @@ def test_remember_records_write_lock_duration_for_long_timeline(
                 )
                 for index in range(250)
             )
-            cross_slot = tuple(
+            related = tuple(
                 replace(
                     fact(project, f"vector-{index:03}", text=f"发布附录 {index}"),
                     predicate=Predicate("appendix"),
@@ -1216,9 +1226,9 @@ def test_remember_records_write_lock_duration_for_long_timeline(
             session_id = await memory.create_session()
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
-                await writer.save_facts((*history, old, *cross_slot), changed_at=30.0)
+                await writer.save_facts((*history, old, *related), changed_at=30.0)
                 await writer.upsert_vectors(
-                    tuple((item.id, vector) for item in (*history, old, *cross_slot)),
+                    tuple((item.id, vector) for item in (*history, old, *related)),
                     embedding_space=embedder.embedding_space,
                 )
             durations.clear()
@@ -1254,9 +1264,8 @@ def test_remember_records_write_lock_duration_for_long_timeline(
 
             assert len(result.fact_changes) == 1
             assert model.comparison_calls == [
-                tuple(item.text for item in (*history[:9], old, *cross_slot[:10]))
+                tuple(item.text for item in (*history[:9], old))
             ]
-            assert probes == [(11, 11)]
             (initial_pairs,) = reused_pairs
             assert initial_pairs is not None
             ((acquire, held),) = durations

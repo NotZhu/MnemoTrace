@@ -376,9 +376,6 @@ def test_batch_change_keeps_disjoint_facts_and_uses_later_evidence() -> None:
     result = _decide(
         (historical, earlier, later),
         (),
-        FactComparison(
-            (historical.fact.id, earlier.fact.id), "coexists", disjoint=True
-        ),
         FactComparison((earlier.fact.id, later.fact.id), "conflict"),
     )
     assert [fact.invalid_at for fact in result.facts] == [10.0, 20.0, None]

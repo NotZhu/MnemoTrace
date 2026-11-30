@@ -78,13 +78,6 @@ def fact_conditions(
         )
     if filters.predicate is not None:
         conditions.add("f.predicate = %(predicate)s", predicate=filters.predicate.value)
-    if filters.exclude_slot is not None:
-        subject, predicate = filters.exclude_slot
-        conditions.add(
-            "NOT (f.subject_id = %(excluded_subject)s AND f.predicate = %(excluded_predicate)s)",
-            excluded_subject=subject.entity_id.value,
-            excluded_predicate=predicate.value,
-        )
     if filters.labels:
         conditions.add(
             "f.labels && %(labels)s::text[]",

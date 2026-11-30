@@ -233,9 +233,7 @@ class Remember:
             candidate_revision, current = await self._candidate_snapshot(
                 session_id, context, prepared, batch_pairs
             )
-            resolved = resolve_known_comparisons(
-                prepared, current, candidates, comparisons
-            )
+            resolved = resolve_known_comparisons(current, candidates, comparisons)
             if len(resolved) == len(current.pairs):
                 comparisons = tuple(resolved[pair] for pair in current.pairs)
             else:

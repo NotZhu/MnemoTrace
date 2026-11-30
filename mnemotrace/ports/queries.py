@@ -14,7 +14,6 @@ from ..domain.errors import DomainError
 from ..domain.ids import FactId, MessageId
 from ..domain.values import EntityRef, Label, Predicate
 
-type FactSlot = tuple[EntityRef, Predicate]
 type FactState = Literal["current", "history", "all"]
 
 
@@ -44,7 +43,6 @@ class FactFilter:
         exclude_sensitive: 是否排除敏感事实。受限读取由服务端设为真。
         overlap_start: 查询区间的有效起点。排除在此时或更早已截止的事实。
         overlap_end: 查询区间的有效截止。排除在此时或更晚才生效的事实。
-        exclude_slot: 排除同时具有该主体和谓词的事实。
 
     Raises:
         ValueError: 时点无效，完整时间线指定了有效时点，或区间起点未早于截止。
@@ -59,7 +57,6 @@ class FactFilter:
     exclude_sensitive: bool = False
     overlap_start: float | None = None
     overlap_end: float | None = None
-    exclude_slot: FactSlot | None = None
     source: Source | None = None
 
     def __post_init__(self) -> None:

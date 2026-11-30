@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from math import sqrt
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from mnemotrace.application.adjudication import (
     ComparisonCandidates,
     FactComparison,
+    build_batch_pairs,
     compare_facts,
     find_comparison_candidates,
     prepare_facts,
@@ -55,18 +57,14 @@ def test_resolving_known_comparisons_ignores_pair_orientation() -> None:
         previous = ComparisonCandidates({old.id: old}, (original,))
         decisions = (FactComparison(original, "conflict"),)
         current = ComparisonCandidates({old.id: old}, (reverse,))
-        assert resolve_known_comparisons(
-            prepared[:1], current, previous, decisions
-        ) == {
+        assert resolve_known_comparisons(current, previous, decisions) == {
             reverse: FactComparison(reverse, "conflict"),
         }
 
         updated = ComparisonCandidates(
             {old.id: replace(old, invalid_at=30.0, expired_at=100.0)}, (reverse,)
         )
-        assert (
-            resolve_known_comparisons(prepared[:1], updated, previous, decisions) == {}
-        )
+        assert resolve_known_comparisons(updated, previous, decisions) == {}
 
     asyncio.run(exercise())
 
@@ -119,50 +117,46 @@ def test_prepare_facts_binds_space_user_and_embeds_text_once() -> None:
 
 
 def test_batch_pairs_include_threshold_and_cap_each_selection() -> None:
-    """槽位直接入选，其他候选按稳定相似度挑选并进行无向去重。"""
+    """余弦达到 0.70 时入选，同分按输入顺序，任一端选中即生成一对。"""
 
     async def exercise() -> None:
         extracted = (
             candidate("anchor"),
-            *(candidate(str(i), predicate=f"other_{i}") for i in range(12)),
-            candidate("same_slot"),
+            *(candidate(str(i), predicate=f"related_{i}") for i in range(6)),
+            candidate("below_threshold"),
         )
         prepared = await prepare_facts(
             extracted,
             space_id=SPACE,
-            embedder=_Vectors(((1.0, 0.0), *((3.0, 4.0),) * 12, (-1.0, 0.0))),
+            embedder=_Vectors(((1.0, 0.0), *((7.0, sqrt(51)),) * 6, (3.0, -4.0))),
             ids=FakeIdGenerator(),
             received_at=100.0,
         )
-        reader = FakeSpaceSession(Space(SPACE, "owner", "测试", 0.0), FakeClock())
-        result = await find_comparison_candidates(
-            reader, prepared, embedding_space="test", reference_time=100.0
-        )
-        assert result.existing_facts == {}
         ids = [item.fact.id for item in prepared]
-        assert [right for left, right in result.pairs if left == ids[0]] == [
-            *ids[1:11],
-            ids[-1],
-        ]
-        assert len(result.pairs) == len({frozenset(pair) for pair in result.pairs})
+        pairs = tuple(pair for group in build_batch_pairs(prepared) for pair in group)
+        # 六个近邻各自先选另外五个相同向量，锚点与它们只有单向命中。
+        assert tuple(pair for pair in pairs if ids[0] in pair) == tuple(
+            (ids[0], peer) for peer in ids[1:6]
+        )
+        assert pairs.count((ids[1], ids[2])) == 1
+        assert all(ids[-1] not in pair for pair in pairs)
+        assert len(pairs) == len({frozenset(pair) for pair in pairs}) == 20
 
     asyncio.run(exercise())
 
 
 def test_batch_pairs_exclude_disjoint_intervals_before_ranking() -> None:
-    """批内已知错开的事实即使同槽也不生成配对。"""
+    """批内已知错开的事实不占用邻居名额。"""
 
     async def exercise() -> None:
         extracted = (
             *(
-                candidate(
-                    f"earlier-{index}", predicate="old_slot", start=10.0, end=30.0
-                )
+                candidate(f"earlier-{index}", start=10.0, end=30.0)
                 for index in range(10)
             ),
             candidate("anchor", start=30.0, end=50.0),
-            candidate("overlap", predicate="related_slot", start=40.0),
-            candidate("same_slot", start=50.0),
+            candidate("overlap", start=40.0),
+            candidate("adjacent", start=50.0),
         )
         embedder = FakeEmbedder()
         prepared = await prepare_facts(
@@ -187,8 +181,8 @@ def test_batch_pairs_exclude_disjoint_intervals_before_ranking() -> None:
     asyncio.run(exercise())
 
 
-def test_comparison_sends_unique_facts_and_disjoint_pairs_bypass_model() -> None:
-    """已知错开的事实由应用判断，其余配对的判定按原顺序返回。"""
+def test_comparison_sends_unique_facts_and_keeps_pair_order() -> None:
+    """模型接收唯一事实，结果按候选配对顺序返回。"""
 
     async def exercise() -> None:
         prepared = await prepare_facts(
@@ -224,16 +218,10 @@ def test_comparison_sends_unique_facts_and_disjoint_pairs_bypass_model() -> None
             subject=EntityRef(Entity(SPACE, "乙").id),
             object=EntityRef(Entity(SPACE, "远山项目").id),
         )
-        history = replace(
-            new,
-            id=FactId("history"),
-            valid_at=10.0,
-            invalid_at=20.0,
-            recorded_at=10.0,
-            expired_at=30.0,
+        pairs = ((new.id, conflict.id), (new.id, unrelated.id))
+        candidates = ComparisonCandidates(
+            {fact.id: fact for fact in (conflict, unrelated)}, pairs
         )
-        pairs = ((new.id, conflict.id), (new.id, history.id), (new.id, unrelated.id))
-        existing = {fact.id: fact for fact in (conflict, unrelated, history)}
         calls: list[httpx.Request] = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -248,33 +236,30 @@ def test_comparison_sends_unique_facts_and_disjoint_pairs_bypass_model() -> None
                 payload["facts"][0]["subject"]
                 != payload["facts"][2]["object"]["entity"]
             )
-            assert [pair["id"] for pair in payload["pairs"]] == ["1", "3"]
+            assert [pair["id"] for pair in payload["pairs"]] == ["1", "2"]
             return chat_response(
-                '{"decisions":[{"id":"3","verdict":"coexists"},{"id":"1","verdict":"conflict"}]}'
+                '{"decisions":[{"id":"2","verdict":"coexists"},{"id":"1","verdict":"conflict"}]}'
             )
 
         async with configured_chat(respond) as llm:
-            decisions = await compare_facts(
-                llm, prepared, ComparisonCandidates(existing, pairs)
-            )
+            decisions = await compare_facts(llm, prepared, candidates)
             assert decisions == (
                 FactComparison(pairs[0], "conflict"),
-                FactComparison(pairs[1], "coexists", disjoint=True),
-                FactComparison(pairs[2], "coexists"),
+                FactComparison(pairs[1], "coexists"),
             )
             assert (
                 await compare_facts(llm, prepared, ComparisonCandidates({}, ())) == ()
             )
-            assert await compare_facts(
-                llm, prepared, ComparisonCandidates(existing, (pairs[1],))
-            ) == (decisions[1],)
+            reusable = {decision.pair: decision for decision in decisions}
+            reused = await compare_facts(llm, prepared, candidates, reusable=reusable)
+            assert reused == decisions
         assert len(calls) == 1
 
     asyncio.run(exercise())
 
 
 def test_comparison_shards_each_anchor_and_bounds_concurrency() -> None:
-    """大量同槽批内配对按左侧新事实分片，四路并发后按原顺序合并。"""
+    """大量配对按左侧新事实分片，四路并发后按原顺序合并。"""
 
     class Model(FakeLLM):
         def __init__(self) -> None:

@@ -376,7 +376,6 @@ class FakeSpaceSession:
             for fact in self._facts.values()
             if (filters.subject is None or fact.subject == filters.subject)
             and (filters.predicate is None or fact.predicate == filters.predicate)
-            and (fact.subject, fact.predicate) != filters.exclude_slot
             and (not labels or not labels.isdisjoint(fact.labels))
             and (filters.source is None or fact.source == filters.source)
             and (not provenance or not provenance.isdisjoint(fact.provenance))

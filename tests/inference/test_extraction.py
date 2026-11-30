@@ -12,6 +12,7 @@ import pytest
 
 from mnemotrace.application.adjudication import (
     ComparisonCandidates,
+    build_batch_pairs,
     compare_facts,
     prepare_facts,
 )
@@ -429,9 +430,10 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
             history, ended = (item.fact for item in prepared)
             assert (history.valid_at, history.invalid_at) == (start, end)
             assert (ended.valid_at, ended.invalid_at) == (end, None)
+            assert build_batch_pairs(prepared) == ((), ())
             candidates = ComparisonCandidates(
                 {old.id: old},
-                ((history.id, old.id), (ended.id, old.id), (history.id, ended.id)),
+                ((history.id, old.id), (ended.id, old.id)),
             )
             comparisons = await compare_facts(llm, prepared, candidates)
         writes = calculate_fact_writes(
