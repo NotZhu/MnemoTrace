@@ -17,7 +17,8 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from mnemotrace.adapters.postgres.migrate import apply_migrations
 
 type DatabaseFactory = Callable[[], AbstractContextManager[str]]
-_GRANT_ROLES = Path(__file__).resolve().parents[2] / "deploy" / "grant-roles.sql"
+_DEPLOY_DIR = Path(__file__).resolve().parents[2] / "deploy"
+_GRANT_ROLES = _DEPLOY_DIR / "grant-roles.sql"
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,10 @@ def database_factory(admin_dsn: str) -> DatabaseFactory:
         返回临时数据库上下文管理器的工厂。实例清理范围限定在本次创建的库。
     """
 
+    restrict_pgroonga = (_DEPLOY_DIR / "restrict-pgroonga.sql").read_text(
+        encoding="utf-8"
+    )
+
     @contextmanager
     def empty() -> Iterator[str]:
         database = f"mnemo_test_{uuid4().hex}"
@@ -73,6 +78,7 @@ def database_factory(admin_dsn: str) -> DatabaseFactory:
                     db.execute("CREATE EXTENSION vector WITH SCHEMA public")
                     db.execute("CREATE EXTENSION btree_gist WITH SCHEMA public")
                     db.execute("CREATE EXTENSION pgroonga WITH SCHEMA public")
+                    db.execute(restrict_pgroonga)
                     db.execute("CREATE SCHEMA mnemotrace")
                 yield dsn
             finally:

@@ -17,6 +17,8 @@
 
 首次部署使用空数据库卷。Compose 构建含 pgvector、PGroonga 和 Groonga 英文词干插件的 PostgreSQL 18 镜像。数据库容器初始化 `vector`、`btree_gist` 和 `pgroonga` 扩展，创建非超级用户 `mnemotrace_app`，将 `mnemotrace` schema 交给该账号，并清除 PostgreSQL 初始化管理员的临时口令。应用账号通过 SCRAM 登录。数据库管理员通过容器内 Unix socket 使用 peer 认证。 [数据库镜像](Dockerfile.postgres) · [初始化脚本](init-postgres.sql)
 
+初始化时会撤销 `PUBLIC` 对底层 Groonga 命令函数的默认执行权限。底层命令可以直接访问事实索引，应由数据库管理员使用。 [PGroonga 授权脚本](restrict-pgroonga.sql)
+
 数据库镜像默认命名为 `<Compose 项目名>-db`。需要在同一项目构建多个数据库版本时，用 `MNEMOTRACE_POSTGRES_IMAGE` 为各版本指定独立标签。 [数据库配置模板](.env.example)
 
 API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接的时限，接受正整数秒，默认 3 秒。新建数据库连接时使用 DSN 的 `connect_timeout`，填写十进制整数秒，例如 `connect_timeout=5`。省略时使用 3 秒。
@@ -41,7 +43,12 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 自管部署自行设置各进程的 `MNEMOTRACE_POSTGRES_DSN`。按下列顺序开通数据库。随附 Compose 连接其内置 PostgreSQL。
 
-1. 由 DBA 准备迁移、运行和密钥管理账号，在 PostgreSQL 18 UTF-8 实例安装 PGroonga 和 Groonga 词干插件。在目标库的 `public` schema 安装 `vector`、`btree_gist` 和 `pgroonga` 扩展，并创建由迁移账号拥有的 `mnemotrace` schema。按 PGroonga 文档配置崩溃恢复。 [安装说明](https://pgroonga.github.io/install/) · [崩溃恢复](https://pgroonga.github.io/reference/crash-safe.html)
+1. 由 DBA 准备迁移、运行和密钥管理账号，在 PostgreSQL 18 UTF-8 实例安装 PGroonga 和 Groonga 词干插件。在目标库的 `public` schema 安装 `vector`、`btree_gist` 和 `pgroonga` 扩展，并创建由迁移账号拥有的 `mnemotrace` schema。按 PGroonga 文档配置崩溃恢复。然后使用扩展函数所有者或超级用户连接目标库，执行共用的 PGroonga 授权脚本。 [安装说明](https://pgroonga.github.io/install/) · [崩溃恢复](https://pgroonga.github.io/reference/crash-safe.html) · [PGroonga 授权脚本](restrict-pgroonga.sql)
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -f deploy/restrict-pgroonga.sql
+   ```
+
 2. 在迁移进程的环境中配置迁移账号的连接串，执行 `python -m mnemotrace.adapters.postgres.migrate up`。迁移成功后，用该账号执行授权脚本。下列命令假设 `psql` 的连接配置已指向目标库的迁移账号。按实际部署填写 `-v` 的角色名。
 
    ```sh
@@ -95,6 +102,13 @@ docker compose --env-file .env -f deploy/compose.yaml exec --user postgres db ps
 ## 停机、备份与升级
 
 使用 `stop` 或普通 `down` 停机时，Compose 保留 `postgres` 命名卷。`down --volumes` 会删除该卷及其中的数据库。 [Compose down 文档](https://docs.docker.com/reference/cli/docker/compose/down/)
+
+已经初始化 PGroonga 的数据库可原地应用授权脚本。已有 Compose 部署使用源项目名和配置，从仓库根目录执行以下命令。自管部署按[自管 PostgreSQL 分权](#自管-postgresql-分权)中的 DBA 步骤执行授权脚本。
+
+```sh
+docker compose --env-file .env -f deploy/compose.yaml exec -T --user postgres db \
+  psql -X -v ON_ERROR_STOP=1 -d mnemotrace < deploy/restrict-pgroonga.sql
+```
 
 ### 判断旧卷能否复用
 

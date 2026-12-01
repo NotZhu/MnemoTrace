@@ -449,6 +449,18 @@ def test_admin_key_lifecycle(
         conn.execute("SELECT secret_hash FROM mnemotrace.api_keys")
 
 
+def test_pgroonga_command_is_restricted_to_database_administration(
+    database: PgDatabase,
+) -> None:
+    """运行与密钥管理账号都不能绕过表权限直接访问索引。"""
+    for dsn in (database.runtime, database.key_admin):
+        with psycopg.connect(dsn) as conn:
+            assert conn.execute("""
+                SELECT has_function_privilege('public.pgroonga_command(text)', 'EXECUTE'),
+                       has_function_privilege('public.pgroonga_command(text,text[])', 'EXECUTE')
+                """).fetchone() == (False, False)
+
+
 @pytest.mark.parametrize(
     "token_template",
     [

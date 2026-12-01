@@ -47,6 +47,7 @@ services:
       - postgres:/var/lib/postgresql
       - ./postgres-entrypoint.sh:/usr/local/bin/mnemotrace-postgres-entrypoint.sh:ro
       - ./init-postgres.sql:/docker-entrypoint-initdb.d/01-mnemotrace.sql:ro
+      - ./restrict-pgroonga.sql:/usr/local/share/mnemotrace/restrict-pgroonga.sql:ro
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, mnemotrace_app, -d, mnemotrace]
       interval: 2s
