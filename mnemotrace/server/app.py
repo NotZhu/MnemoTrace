@@ -19,7 +19,7 @@ from .health import router as health_router
 from .middleware import RequestBoundary
 from .recall_usage import RecallUsageQueue
 from .settings import READINESS_TIMEOUT_SECONDS, Settings
-from .v1 import memories, operations, profiles, sessions, spaces
+from .v1 import identity, memories, operations, profiles, sessions, spaces
 
 
 def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
@@ -90,6 +90,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     install_error_handlers(app)
     app.add_middleware(RequestBoundary, max_body_bytes=settings.max_body_bytes)
     app.include_router(health_router)
+    app.include_router(identity.router, prefix="/v1")
     app.include_router(spaces.router, prefix="/v1")
     app.include_router(sessions.router, prefix="/v1")
     app.include_router(memories.router, prefix="/v1")

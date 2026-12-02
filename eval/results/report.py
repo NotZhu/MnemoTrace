@@ -7,18 +7,13 @@ from statistics import fmean
 
 from pydantic import ValidationError
 
+from ..benchmarks import longmemeval
+from ..benchmarks.scoring import PROTOCOL_VERSION, retrieval_metrics, score_answer
+from ..config import ALL_BACKENDS, Config, Model
+from ..contracts import Answer, ContextEvidence, ModelCall, Retrieval, Score
+from ..http import EvaluationError
 from .artifacts import Store
-from .config import ALL_BACKENDS, Config, Model
-from .contracts import Answer, ContextEvidence, ModelCall, Retrieval, Score
-from .datasets import LONGMEMEVAL_CATEGORIES
-from .http import EvaluationError
 from .provenance import committed_fingerprint
-from .scoring import (
-    LONGMEMEVAL_REFERENCE_JUDGE,
-    PROTOCOL_VERSION,
-    retrieval_metrics,
-    score_answer,
-)
 
 
 @dataclass
@@ -94,38 +89,6 @@ def _accuracy(values: list[bool]) -> dict[str, int | float | None]:
     }
 
 
-def _task_averaged_accuracy(categories: dict[str, list[bool]]) -> float | None:
-    if not LONGMEMEVAL_CATEGORIES.issubset(categories):
-        return None
-    return fmean(
-        fmean(categories[category]) for category in sorted(LONGMEMEVAL_CATEGORIES)
-    )
-
-
-def _context_evidence_summary(group: _Group) -> dict[str, int | float | None]:
-    coverage = group.context_evidence
-    complete = bool(coverage) and len(coverage) == group.eligible
-    fractions = [
-        len(item.covered_session_ids) / item.gold_session_count for item in coverage
-    ]
-    return {
-        "eligible_questions": group.eligible,
-        "mapped_questions": len(coverage),
-        "any_complete_rate": fmean(value > 0 for value in fractions)
-        if complete
-        else None,
-        "all_complete_rate": fmean(value == 1 for value in fractions)
-        if complete
-        else None,
-        "mean_gold_session_coverage": fmean(fractions) if complete else None,
-        "partially_covered_questions": sum(
-            bool(item.partial_session_ids) for item in coverage
-        )
-        if complete
-        else None,
-    }
-
-
 def _latency(samples: list[float]) -> dict[str, float | int]:
     ordered = sorted(samples)
     return {
@@ -160,7 +123,10 @@ def build_report(store: Store) -> dict[str, object]:
         errors.append(f"缺少 {len(expected - actual)} 条阶段记录")
     if actual - expected:
         errors.append(f"出现 {len(actual - expected)} 条未声明的阶段记录")
-    if pending := store.active():
+    resources = store.active()
+    retained = store.retained_spaces()
+    pending = resources - retained.keys()
+    if pending:
         errors.append(f"有 {len(pending)} 个资源未确认清理")
 
     groups: dict[str, _Group] = {name: _Group() for name in config.backends}
@@ -257,6 +223,7 @@ def build_report(store: Store) -> dict[str, object]:
     )
     publishable = (
         not errors
+        and not resources
         and len(cases) == manifest.dataset.question_count
         and all_required_backends
         and source_verified
@@ -277,6 +244,8 @@ def build_report(store: Store) -> dict[str, object]:
         else "strict_yes_no",
         "complete": not errors,
         "publishable": publishable,
+        "retained_spaces": list(retained.values()),
+        "pending_cleanup_count": len(pending),
         "errors": errors,
         "all_required_backends": all_required_backends,
         "expected_questions_per_backend": manifest.expected_questions,
@@ -290,8 +259,8 @@ def build_report(store: Store) -> dict[str, object]:
     if benchmark == "longmemeval-s":
         result["longmemeval_judge"] = {
             "template": "upstream",
-            "reference_model": LONGMEMEVAL_REFERENCE_JUDGE,
-            "uses_reference_model": judge_models == {LONGMEMEVAL_REFERENCE_JUDGE},
+            "reference_model": longmemeval.REFERENCE_JUDGE,
+            "uses_reference_model": judge_models == {longmemeval.REFERENCE_JUDGE},
         }
     if benchmark == "locomo":
         result["unmapped_evidence"] = [
@@ -327,6 +296,10 @@ def _group_summary(config: Config, group: _Group) -> dict[str, object]:
         "write_and_embedding_cost_usd": None,
     }
     if config.benchmark == "longmemeval-s":
-        summary["task_averaged_accuracy"] = _task_averaged_accuracy(group.categories)
-        summary["context_evidence_coverage"] = _context_evidence_summary(group)
+        summary["task_averaged_accuracy"] = longmemeval.task_averaged_accuracy(
+            group.categories
+        )
+        summary["context_evidence_coverage"] = longmemeval.summarize_context_evidence(
+            group.context_evidence, group.eligible
+        )
     return summary

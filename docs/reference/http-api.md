@@ -8,6 +8,7 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 
 - 本地默认地址为 `http://127.0.0.1:8100`。业务接口使用 `/v1`，`GET /livez`、`GET /readyz` 和 `GET /openapi.json` 可用于检查服务。 [部署验收](../../deploy/README.md#部署验收)
 - 业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从密钥识别账号并校验空间归属。
+- `GET /v1/me` 返回当前密钥所属账号的 `owner_id`，响应带有 `Cache-Control: no-store`。同一账号轮换密钥后仍返回同一账号标识。
 - 路径中的空间、会话、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
 - 带 JSON 正文的接口使用 `Content-Type: application/json`；创建会话、删除资源、清空空间和请求画像刷新时发送空正文。
 - 时间使用带时区的 RFC 3339，最多六位小数。列表响应返回 `items` 和 `next_cursor`。

@@ -6,7 +6,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from time import monotonic, sleep
@@ -17,7 +17,7 @@ import tiktoken
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from .config import Config
-from .contracts import BackendName, Evidence, Retrieval, Session, Turn
+from .contracts import BackendName, Evidence, ResourceId, Retrieval, Session, Turn
 from .http import EvaluationError, Http, RequestFailed
 
 _RESOURCE_ID = re.compile(r"[a-f0-9]{32}")
@@ -206,8 +206,12 @@ class _BM25:
         ]
 
 
+class _Account(BaseModel):
+    owner_id: str
+
+
 class _Space(BaseModel):
-    space_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    space_id: ResourceId
     name: str
 
 
@@ -294,17 +298,37 @@ class MnemoTrace:
 
     name: BackendName = "mnemotrace"
 
-    def __init__(self, http: Http, config: Config) -> None:
+    def __init__(self, http: Http, config: Config, owner_id: str) -> None:
         self._http = http
         self._max_body_bytes = config.max_body_bytes
         self._write_timeout = config.write_timeout_seconds
+        self.owner_id = owner_id
 
     @classmethod
-    def from_config(cls, client: httpx.Client, config: Config) -> MnemoTrace:
-        """使用本次运行登记的 MnemoTrace 地址和凭据。"""
+    def connect(
+        cls,
+        client: httpx.Client,
+        config: Config,
+        *,
+        expected_owner_id: str | None = None,
+    ) -> MnemoTrace:
+        """认证账号并绑定用于本次空间操作的 HTTP 客户端。"""
         if config.mnemotrace is None:
             raise ValueError("缺少 mnemotrace 实例配置")
-        return cls(Http(client, "mnemotrace", config.mnemotrace), config)
+        http = Http(client, "mnemotrace", config.mnemotrace)
+        try:
+            account = _response(_Account, http.request("GET", "/v1/me"))
+        except RequestFailed as exc:
+            if exc.status == 404:
+                raise EvaluationError(
+                    "MnemoTrace 不支持账号查询，请升级评测服务"
+                ) from None
+            raise
+        if not account.owner_id.strip() or "\x00" in account.owner_id:
+            raise EvaluationError("MnemoTrace 账号响应无效")
+        if expected_owner_id is not None and account.owner_id != expected_owner_id:
+            raise EvaluationError("当前 MnemoTrace 账号与原评测账号不一致")
+        return cls(http, config, account.owner_id)
 
     def _remember(self, path: str, body: dict[str, JsonValue], key: str) -> JsonValue:
         for attempt in range(3):
@@ -347,7 +371,7 @@ class MnemoTrace:
         scope: str,
         history: tuple[Session, ...],
         *,
-        on_created: Callable[[], None] | None = None,
+        on_created: Callable[[ResourceId], None] | None = None,
     ) -> Prepared:
         """按历史顺序写入，等待后台发布后建立来源映射。"""
         scope = _check_scope(scope)
@@ -363,7 +387,7 @@ class MnemoTrace:
         if space.name != scope:
             raise EvaluationError("创建的空间名称与评测范围不一致")
         if on_created is not None:
-            on_created()
+            on_created(space.space_id)
         prepared = Prepared(remote_id=space.space_id)
         base = f"/v1/spaces/{space.space_id}"
         for index, session in enumerate(history):
@@ -400,6 +424,38 @@ class MnemoTrace:
                 prepared.receipts.append(receipt)
         return prepared
 
+    def restore(
+        self,
+        space_id: ResourceId,
+        source_ids: dict[ResourceId, tuple[str, str]],
+        receipts: list[JsonValue],
+    ) -> Prepared | None:
+        """核对空间及原写入回执，空间或回执消失时返回 None。"""
+        base = f"/v1/spaces/{space_id}"
+        try:
+            space = _response(_Space, self._http.request("GET", base))
+            if space.space_id != space_id:
+                raise EvaluationError("保留空间与本次运行登记不一致")
+            if source_ids and not receipts:
+                raise EvaluationError("保留空间缺少原写入回执")
+            for receipt in receipts:
+                expected = _response(_Operation, receipt)
+                if expected.status != "succeeded" or not expected.message_ids:
+                    raise EvaluationError("原写入回执缺少成功记录或消息标识")
+                current = _response(
+                    _Operation,
+                    self._http.request(
+                        "GET", f"{base}/operations/{expected.operation_id}"
+                    ),
+                )
+                if current != expected:
+                    raise EvaluationError("保留空间的写入回执已变化")
+        except RequestFailed as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return Prepared(remote_id=space_id, source_ids=source_ids)
+
     def retrieve(self, prepared: Prepared, query: str, top_k: int) -> Retrieval:
         """召回事实并映射到数据集既有来源标识。"""
         raw = self._http.request(
@@ -428,12 +484,9 @@ class MnemoTrace:
             )
         return Retrieval(evidence=tuple(evidence), provenance=provenance, raw=raw)
 
-    def cleanup(
-        self, scope: str, *, on_found: Callable[[], None] | None = None
-    ) -> None:
-        """用精确的派生名称找回本次空间，并只删除匹配项。"""
-        scope = _check_scope(scope)
-        ids: list[str] = []
+    def find_spaces(self, scopes: Iterable[str]) -> dict[str, list[ResourceId]]:
+        """一次分页查找与派生名称精确匹配的空间。"""
+        ids: dict[str, list[ResourceId]] = {_check_scope(scope): [] for scope in scopes}
         cursor = None
         visited = set()
         while True:
@@ -443,23 +496,33 @@ class MnemoTrace:
             page = _response(
                 _SpacePage, self._http.request("GET", "/v1/spaces", params=params)
             )
-            ids.extend(space.space_id for space in page.items if space.name == scope)
+            for space in page.items:
+                if space.name in ids:
+                    ids[space.name].append(space.space_id)
             cursor = page.next_cursor
             if cursor is None:
-                break
+                return ids
             if cursor in visited:
                 raise EvaluationError("空间列表游标出现循环")
             visited.add(cursor)
-        if ids and on_found is not None:
-            on_found()
-        for space_id in ids:
-            self._http.request("DELETE", f"/v1/spaces/{space_id}", expected=(204, 404))
+
+    def delete_space(self, space_id: ResourceId) -> None:
+        """按已登记的 ID 删除空间，空间已不存在时视为成功。"""
+        try:
+            self._http.request("DELETE", f"/v1/spaces/{space_id}", expected=(204,))
+        except RequestFailed as exc:
+            if exc.status != 404:
+                raise
 
 
-def build_backend(name: BackendName, client: httpx.Client, config: Config) -> Backend:
+def build_backend(
+    name: BackendName, config: Config, mnemotrace: MnemoTrace | None = None
+) -> Backend:
     """根据运行配置装配对应的后端适配器。"""
     if name == "mnemotrace":
-        return MnemoTrace.from_config(client, config)
+        if mnemotrace is None:
+            raise EvaluationError("MnemoTrace 账号尚未核对")
+        return mnemotrace
     encoding = (
         tiktoken.get_encoding(config.tokenizer)
         if name == "bm25" and config.benchmark == "personamem-v2"

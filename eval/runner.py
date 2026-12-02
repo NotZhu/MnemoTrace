@@ -6,21 +6,23 @@ from time import monotonic
 
 import httpx
 
-from .artifacts import Manifest, Store, run_id
 from .backends import (
     Backend,
     MnemoTrace,
     OriginalHistory,
+    Prepared,
     build_backend,
     scoped_name,
     validate_history,
 )
+from .benchmarks.data import Dataset, load_dataset
+from .benchmarks.scoring import PROTOCOL_VERSION, judge_prompt, score_answer
 from .config import Config
 from .contracts import Answer, BackendName, Case, Retrieval, Session, Stage
-from .datasets import Dataset, load_dataset
 from .http import Chat, EvaluationError, Http
-from .provenance import code_fingerprint, source_commit
-from .scoring import PROTOCOL_VERSION, Reader, judge_prompt, score_answer
+from .reader import Reader
+from .results.artifacts import IngestRecord, Manifest, Store, run_id
+from .results.provenance import code_fingerprint, source_commit
 
 
 def reader_for(config: Config) -> Reader:
@@ -65,7 +67,12 @@ def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, .
 
 
 def make_manifest(
-    config: Config, dataset: Dataset, cases: tuple[Case, ...]
+    config: Config,
+    dataset: Dataset,
+    cases: tuple[Case, ...],
+    *,
+    keep_spaces: bool = False,
+    mnemotrace_owner_id: str | None = None,
 ) -> Manifest:
     """冻结本次运行的代码、输入和题目顺序。"""
     fingerprint = code_fingerprint()
@@ -78,6 +85,8 @@ def make_manifest(
         source_commit=source_commit(fingerprint),
         expected_questions=len(cases),
         question_ids=tuple(case.id for case in cases),
+        keep_spaces=keep_spaces,
+        mnemotrace_owner_id=mnemotrace_owner_id,
     )
 
 
@@ -94,61 +103,117 @@ def resume_dataset(store: Store, config: Config) -> Dataset:
     return dataset
 
 
+def connect_run_backend(
+    store: Store, client: httpx.Client, *, cleanup_only: bool = False
+) -> MnemoTrace | None:
+    """为需要访问远端空间的命令连接并核对原评测账号。"""
+    config = store.manifest.config
+    needs_cleanup = bool(store.active(include_retained=cleanup_only))
+    needs_retrieval = (
+        not cleanup_only
+        and "mnemotrace" in config.backends
+        and store.needs_stage("mnemotrace", "retrieve")
+    )
+    if not needs_cleanup and not needs_retrieval:
+        return None
+    owner_id = store.manifest.mnemotrace_owner_id
+    if owner_id is None:
+        raise EvaluationError("运行未绑定 MnemoTrace 账号，请核实原账号后手动处理空间")
+    return MnemoTrace.connect(client, config, expected_owner_id=owner_id)
+
+
 def _failed(
     store: Store, name: BackendName, subject: str, stage: Stage, error: EvaluationError
 ) -> None:
     store.event(name, subject, stage, "failed", {"error": str(error), "raw": error.raw})
 
 
-def _cleanup(
+def _cleanup_histories(
     store: Store,
     backend: MnemoTrace,
-    history_id: str,
+    scopes: dict[str, str],
     *,
     confirm_uncertain: bool = False,
-) -> None:
-    scope = scoped_name(store.manifest.id, history_id)
-    try:
-        backend.cleanup(
-            scope, on_found=partial(store.confirm_ingest, backend.name, history_id)
-        )
-    except EvaluationError as exc:
-        _failed(store, backend.name, history_id, "cleanup", exc)
-    else:
-        if not confirm_uncertain and store.uncertain(backend.name, history_id):
-            store.event(
-                backend.name, history_id, "cleanup", "unconfirmed", {"scope": scope}
-            )
-            return
-        store.release(backend.name, history_id)
-        store.event(backend.name, history_id, "cleanup", "succeeded", {"scope": scope})
+) -> set[str]:
+    name = backend.name
+    registered = store.registered_spaces(name, scopes)
+    unknown = {
+        history_id: scope
+        for history_id, scope in scopes.items()
+        if registered[history_id].space_id is None
+    }
+    matches: dict[str, list[str]] = {}
+    if unknown:
+        try:
+            matches = backend.find_spaces(unknown.values())
+        except EvaluationError as exc:
+            for history_id in unknown:
+                _failed(store, name, history_id, "cleanup", exc)
+
+    released = set()
+    for history_id, scope in scopes.items():
+        resource = registered[history_id]
+        space_id = resource.space_id
+        if space_id is None:
+            ids = matches.get(scope)
+            if ids is None:
+                continue
+            if len(ids) > 1:
+                _failed(
+                    store,
+                    name,
+                    history_id,
+                    "cleanup",
+                    EvaluationError("评测空间名称存在多个匹配"),
+                )
+                continue
+            if ids:
+                space_id = ids[0]
+                store.confirm_space(name, history_id, space_id)
+            elif resource.uncertain and not confirm_uncertain:
+                store.event(
+                    name, history_id, "cleanup", "unconfirmed", {"scope": scope}
+                )
+                continue
+        if space_id is not None:
+            try:
+                backend.delete_space(space_id)
+            except EvaluationError as exc:
+                _failed(store, name, history_id, "cleanup", exc)
+                continue
+        store.release(name, history_id)
+        store.event(name, history_id, "cleanup", "succeeded", {"scope": scope})
+        released.add(history_id)
+    return released
 
 
 def cleanup(
-    store: Store, client: httpx.Client, *, confirm_uncertain: bool = False
+    store: Store,
+    backend: MnemoTrace | None,
+    *,
+    confirm_uncertain: bool = False,
+    include_retained: bool = True,
 ) -> None:
-    """按登记清除该运行的资源，包括中断留下的资源。"""
+    """按登记清除该运行的资源，自动回收时跳过主动保留的空间。"""
+    resources = sorted(store.active(include_retained=include_retained))
+    if not resources:
+        return
     config = store.manifest.config
     histories = {case.history_id for case in store.questions()}
-    for name, history_id in sorted(store.active()):
-        if (
-            name != "mnemotrace"
-            or name not in config.backends
-            or history_id not in histories
-        ):
-            raise EvaluationError("资源登记超出冻结的运行范围")
-        try:
-            backend = MnemoTrace.from_config(client, config)
-        except ValueError:
-            _failed(
-                store,
-                name,
-                history_id,
-                "cleanup",
-                EvaluationError("后端凭据配置不可用"),
-            )
-            continue
-        _cleanup(store, backend, history_id, confirm_uncertain=confirm_uncertain)
+    if "mnemotrace" not in config.backends or any(
+        name != "mnemotrace" or history_id not in histories
+        for name, history_id in resources
+    ):
+        raise EvaluationError("资源登记超出冻结的运行范围")
+    if backend is None or backend.owner_id != store.manifest.mnemotrace_owner_id:
+        raise EvaluationError("清理前须核对原评测账号")
+    scopes = {
+        history_id: scoped_name(store.manifest.id, history_id)
+        for _, history_id in resources
+    }
+    if include_retained:
+        store.request_cleanup("mnemotrace", scopes)
+    _cleanup_histories(store, backend, scopes, confirm_uncertain=confirm_uncertain)
 
 
 def _retrieve_history(
@@ -157,46 +222,68 @@ def _retrieve_history(
     history: tuple[Session, ...],
     history_id: str,
     cases: list[Case],
+    *,
+    registered: bool,
 ) -> None:
     name = backend.name
     missing = [case for case in cases if not store.has(name, case.id, "retrieve")]
     if not missing:
         return
     remote = backend if isinstance(backend, MnemoTrace) else None
-    if (name, history_id) in store.active():
-        return
     scope = scoped_name(store.manifest.id, history_id)
-    if remote is not None:
+    prepared: Prepared | None = None
+    if remote is not None and registered:
+        receipt = store.retained_ingest(name, history_id)
+        if receipt is None:
+            return
+        try:
+            if receipt.scope != scope or receipt.remote_id is None:
+                raise EvaluationError("写入回执与本次运行登记不一致")
+            prepared = remote.restore(
+                receipt.remote_id, receipt.source_ids, receipt.receipts
+            )
+        except EvaluationError as exc:
+            store.event(
+                name,
+                history_id,
+                "ingest",
+                "restore_failed",
+                {"error": str(exc), "raw": exc.raw},
+            )
+            return
+        if prepared is None:
+            store.request_cleanup(name, (history_id,))
+            released = _cleanup_histories(store, remote, {history_id: scope})
+            if history_id not in released:
+                return
+    if prepared is None and remote is not None:
         store.acquire(name, history_id, uncertain=True)
     try:
-        start = monotonic()
-        try:
-            if remote is not None:
-                prepared = remote.ingest(
-                    scope,
-                    history,
-                    on_created=partial(store.confirm_ingest, name, history_id),
-                )
-            else:
-                prepared = backend.ingest(scope, history)
-        except EvaluationError as exc:
-            _failed(store, name, history_id, "ingest", exc)
-            return
-        store.event(
-            name,
-            history_id,
-            "ingest",
-            "succeeded",
-            {
-                "scope": scope,
-                "seconds": monotonic() - start,
-                "remote_id": prepared.remote_id,
-                "source_ids": {
-                    key: list(source) for key, source in prepared.source_ids.items()
-                },
-                "receipts": prepared.receipts,
-            },
-        )
+        if prepared is None:
+            start = monotonic()
+            try:
+                if remote is not None:
+                    prepared = remote.ingest(
+                        scope,
+                        history,
+                        on_created=partial(store.confirm_space, name, history_id),
+                    )
+                else:
+                    prepared = backend.ingest(scope, history)
+            except EvaluationError as exc:
+                _failed(store, name, history_id, "ingest", exc)
+                return
+            store.record_ingest(
+                name,
+                history_id,
+                IngestRecord(
+                    scope=scope,
+                    seconds=monotonic() - start,
+                    remote_id=prepared.remote_id,
+                    source_ids=prepared.source_ids,
+                    receipts=prepared.receipts,
+                ),
+            )
         for case in missing:
             start = monotonic()
             try:
@@ -206,10 +293,18 @@ def _retrieve_history(
             except EvaluationError as exc:
                 _failed(store, name, case.id, "retrieve", exc)
             else:
-                store.put(name, case.id, "retrieve", retrieved, monotonic() - start)
+                store.put(
+                    name,
+                    case.id,
+                    "retrieve",
+                    retrieved,
+                    monotonic() - start,
+                    space_id=prepared.remote_id,
+                )
     finally:
-        if remote is not None:
-            _cleanup(store, remote, history_id)
+        # 保留模式在运行结束时回收未完成写入的空间。
+        if remote is not None and not store.manifest.keep_spaces:
+            _cleanup_histories(store, remote, {history_id: scope})
 
 
 def _answer_and_score(
@@ -269,16 +364,27 @@ def _answer_and_score(
 
 
 def execute(
-    store: Store, dataset: Dataset, reader: Reader, client: httpx.Client
+    store: Store,
+    dataset: Dataset,
+    reader: Reader,
+    client: httpx.Client,
+    *,
+    mnemotrace: MnemoTrace | None,
 ) -> None:
     """运行缺失阶段，成功、失败或中断时均尝试回收资源。"""
     config = store.manifest.config
+    if (
+        mnemotrace is not None
+        and mnemotrace.owner_id != store.manifest.mnemotrace_owner_id
+    ):
+        raise EvaluationError("当前 MnemoTrace 账号与原评测账号不一致")
     cases = tuple(store.questions())
     histories: dict[str, list[Case]] = defaultdict(list)
     for case in cases:
         histories[case.history_id].append(case)
-    cleanup(store, client)
+    cleanup(store, mnemotrace, include_retained=False)
     try:
+        resources = store.active()
         chat = Chat(Http(client, "回答模型", config.reader), config.reader)
         judge = (
             Chat(Http(client, "裁判模型", config.judge), config.judge)
@@ -286,11 +392,8 @@ def execute(
             else None
         )
         for name in config.backends:
-            needs_retrieval = any(
-                not store.has(name, case.id, "retrieve") for case in cases
-            )
-            if needs_retrieval:
-                backend = build_backend(name, client, config)
+            if store.needs_stage(name, "retrieve"):
+                backend = build_backend(name, config, mnemotrace)
                 for history_id, questions in histories.items():
                     _retrieve_history(
                         store,
@@ -298,8 +401,9 @@ def execute(
                         dataset.histories[history_id],
                         history_id,
                         questions,
+                        registered=(name, history_id) in resources,
                     )
             for case in cases:
                 _answer_and_score(store, name, case, reader, chat, judge)
     finally:
-        cleanup(store, client)
+        cleanup(store, mnemotrace, include_retained=False)

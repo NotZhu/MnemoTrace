@@ -1,7 +1,7 @@
 """评测阶段共享的数据类型，隔离查询输入和评分标注。"""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -9,6 +9,7 @@ type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
 type BackendName = Literal["mnemotrace", "full-context", "bm25"]
 type Stage = Literal["ingest", "retrieve", "answer", "score", "cleanup"]
 type Role = Literal["user", "assistant", "system"]
+ResourceId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 
 
 @dataclass(frozen=True, slots=True)

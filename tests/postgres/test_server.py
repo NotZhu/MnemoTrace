@@ -50,19 +50,31 @@ async def _http(dsn: str) -> AsyncIterator[AsyncClient]:
 def test_server_space_and_session_isolation(database: PgDatabase) -> None:
     """验证分页、空间归属、会话归属及撤销后的访问。"""
     owner = uuid4().hex
+    other_owner = uuid4().hex
     with psycopg.connect(database.admin) as conn:
         first_key = issue_key(conn, owner)
-        other_key = issue_key(conn, uuid4().hex)
+        other_key = issue_key(conn, other_owner)
         rotated_key = issue_key(conn, owner)
 
     async def exercise() -> None:
         headers = {"Authorization": f"Bearer {first_key.token}"}
         other = {"Authorization": f"Bearer {other_key.token}"}
+        rotated = {"Authorization": f"Bearer {rotated_key.token}"}
         async with _http(database.runtime) as client:
             assert (await client.get("/readyz")).status_code == 200
             suffix = "A" if first_key.token[-1] != "A" else "B"
             tampered = {"Authorization": f"Bearer {first_key.token[:-1]}{suffix}"}
             assert (await client.get("/v1/spaces", headers=tampered)).status_code == 401
+            assert (await client.get("/v1/me", headers=tampered)).status_code == 401
+            for credentials, expected_owner in (
+                (headers, owner),
+                (rotated, owner),
+                (other, other_owner),
+            ):
+                account = await client.get("/v1/me", headers=credentials)
+                assert account.status_code == 200
+                assert account.headers["cache-control"] == "no-store"
+                assert account.json() == {"owner_id": expected_owner}
             response = await client.post(
                 "/v1/spaces", headers=headers, json={"name": "  研究  "}
             )
@@ -184,7 +196,10 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
             with psycopg.connect(database.admin) as conn:
                 assert revoke_key(conn, owner, first_key.info.key_id)
             assert (await client.get(first, headers=headers)).status_code == 401
-            rotated = {"Authorization": f"Bearer {rotated_key.token}"}
+            assert (await client.get("/v1/me", headers=headers)).status_code == 401
+            assert (await client.get("/v1/me", headers=rotated)).json() == {
+                "owner_id": owner
+            }
             assert (await client.get(first, headers=rotated)).status_code == 200
 
     run(exercise())

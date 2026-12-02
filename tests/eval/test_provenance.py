@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from eval import provenance
+from eval.results import provenance
 
 
 def test_source_commit_matches_the_evaluation_inputs(
@@ -21,10 +21,13 @@ def test_source_commit_matches_the_evaluation_inputs(
 
     git("init", "--quiet")
     package = tmp_path / "eval"
-    package.mkdir()
-    source = package / "runner.py"
+    (package / "results").mkdir(parents=True)
+    (package / "benchmarks").mkdir()
+    source = package / "results" / "report.py"
+    templates = package / "benchmarks" / "longmemeval-judge.json"
     source.write_bytes(b"value = 1\n")
-    (package / "dataset-lock.json").write_bytes(b"{}\n")
+    (package / "benchmarks" / "dataset-lock.json").write_bytes(b"{}\n")
+    templates.write_bytes(b"{}\n")
     (tmp_path / ".python-version").write_bytes(b"3.12\n")
     (tmp_path / "pyproject.toml").write_bytes(b"[project]\n")
     lock = tmp_path / "uv.lock"
@@ -52,6 +55,7 @@ def test_source_commit_matches_the_evaluation_inputs(
     for path, content in (
         (package / "new.py", b"value = 2\n"),
         (source, b"value = 2\n"),
+        (templates, b'{"revision": "updated"}\n'),
         (lock, b"version = 2\n"),
     ):
         previous = path.read_bytes() if path.exists() else None

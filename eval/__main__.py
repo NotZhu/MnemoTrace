@@ -9,20 +9,22 @@ import httpx
 from filelock import Timeout
 from pydantic import ValidationError
 
-from .artifacts import Store
+from .backends import MnemoTrace
+from .benchmarks.data import Dataset, load_dataset
 from .config import load_config
-from .datasets import Dataset, load_dataset
 from .http import EvaluationError
-from .report import build_report
+from .reader import Reader
+from .results.artifacts import Store
+from .results.report import build_report
 from .runner import (
     cleanup,
+    connect_run_backend,
     execute,
     make_manifest,
     preflight,
     reader_for,
     resume_dataset,
 )
-from .scoring import Reader
 
 _RUNS = Path(__file__).resolve().parents[1] / ".artifacts" / "eval"
 
@@ -33,6 +35,10 @@ def _arguments() -> argparse.Namespace:
     for name in ("prepare", "run"):
         command = sub.add_parser(name)
         command.add_argument("--config", required=True, type=Path)
+        if name == "run":
+            command.add_argument(
+                "--keep-spaces", action="store_true", help="保留已完成写入的评测空间"
+            )
     for name in ("resume", "validate", "report", "cleanup"):
         command = sub.add_parser(name)
         command.add_argument("--run-dir", required=True, type=Path)
@@ -65,9 +71,10 @@ def _execute(
     dataset: Dataset,
     reader: Reader,
     client: httpx.Client,
+    mnemotrace: MnemoTrace | None,
 ) -> int:
     try:
-        execute(store, dataset, reader, client)
+        execute(store, dataset, reader, client, mnemotrace=mnemotrace)
     finally:
         store.export()
         result = build_report(store)
@@ -95,10 +102,22 @@ def _new_run(args: argparse.Namespace) -> int:
             )
         )
         return 0
-    with Store.create(_RUNS, make_manifest(config, dataset, cases), cases) as store:
-        print(f"run_dir={store.directory}", flush=True)
-        with httpx.Client(timeout=config.timeout_seconds, trust_env=False) as client:
-            return _execute(store, dataset, reader, client)
+    with httpx.Client(timeout=config.timeout_seconds, trust_env=False) as client:
+        mnemotrace = (
+            MnemoTrace.connect(client, config)
+            if "mnemotrace" in config.backends
+            else None
+        )
+        manifest = make_manifest(
+            config,
+            dataset,
+            cases,
+            keep_spaces=args.keep_spaces,
+            mnemotrace_owner_id=mnemotrace.owner_id if mnemotrace is not None else None,
+        )
+        with Store.create(_RUNS, manifest, cases) as store:
+            print(f"run_dir={store.directory}", flush=True)
+            return _execute(store, dataset, reader, client, mnemotrace)
 
 
 def _existing_run(args: argparse.Namespace) -> int:
@@ -116,20 +135,26 @@ def _existing_run(args: argparse.Namespace) -> int:
                 for_publication=args.command == "validate" and args.for_publication,
             )
         config = store.manifest.config
+        if args.command == "cleanup":
+            with httpx.Client(
+                timeout=config.timeout_seconds, trust_env=False
+            ) as client:
+                mnemotrace = connect_run_backend(store, client, cleanup_only=True)
+                cleanup(store, mnemotrace, confirm_uncertain=args.confirm_settled)
+            store.export()
+            store.write_json("report.json", build_report(store))
+            pending = len(store.active())
+            print(f"remaining_resources={pending}")
+            return int(bool(pending))
+        supplied = load_config(args.config) if args.config is not None else config
+        dataset = resume_dataset(store, supplied)
+        reader = reader_for(config)
+        preflight(config, dataset, reader)
         with httpx.Client(timeout=config.timeout_seconds, trust_env=False) as client:
-            if args.command == "cleanup":
-                cleanup(store, client, confirm_uncertain=args.confirm_settled)
-                store.export()
-                pending = len(store.active())
-                print(f"remaining_resources={pending}")
-                return int(bool(pending))
-            supplied = load_config(args.config) if args.config is not None else config
-            dataset = resume_dataset(store, supplied)
-            reader = reader_for(config)
-            preflight(config, dataset, reader)
+            mnemotrace = connect_run_backend(store, client)
             if args.from_stage is not None:
                 store.rewind(args.from_stage)
-            return _execute(store, dataset, reader, client)
+            return _execute(store, dataset, reader, client, mnemotrace)
 
 
 def main() -> int:

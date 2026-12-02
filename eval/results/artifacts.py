@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -15,9 +16,9 @@ from uuid import uuid4
 from filelock import FileLock
 from pydantic import Field, JsonValue, TypeAdapter
 
-from .config import Config
-from .contracts import BackendName, Case, ModelCall, Record, Stage
-from .datasets import Release
+from ..benchmarks.data import Release
+from ..config import Config
+from ..contracts import BackendName, Case, ModelCall, Record, ResourceId, Stage
 
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _CASE = TypeAdapter(Case)
@@ -34,19 +35,22 @@ class Manifest(Record):
     source_commit: str | None
     expected_questions: int
     question_ids: tuple[str, ...]
+    keep_spaces: bool = False
+    mnemotrace_owner_id: str | None = None
 
     def public(self) -> dict[str, JsonValue]:
         """导出可分享的配置和模型参数，隐去本地连接信息。"""
         data = self.model_dump(
             mode="json",
             exclude={
+                "mnemotrace_owner_id": True,
                 "config": {
                     "data_dir": True,
                     **{
                         name: {"base_url", "key_env"}
                         for name in ("reader", "judge", "mnemotrace")
                     },
-                }
+                },
             },
         )
         return TypeAdapter(dict[str, JsonValue]).validate_python(data)
@@ -59,6 +63,23 @@ class StageRecord(Record):
     payload: JsonValue
 
 
+class IngestRecord(Record):
+    """记录已写入的空间、原文来源映射和写入回执。"""
+
+    scope: str
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    remote_id: ResourceId | None
+    source_ids: dict[ResourceId, tuple[str, str]]
+    receipts: list[JsonValue]
+
+
+class RegisteredSpace(Record):
+    """记录评测空间的已知标识和创建结果是否仍待确认。"""
+
+    space_id: ResourceId | None
+    uncertain: bool
+
+
 class _Event(TypedDict):
     sequence: int
     backend: str
@@ -66,6 +87,14 @@ class _Event(TypedDict):
     stage: str
     kind: str
     value: JsonValue
+
+
+class RetainedSpace(TypedDict):
+    """连接已保留空间和对应题目的报告字段。"""
+
+    question_ids: list[str]
+    space_name: str
+    space_id: str
 
 
 class Store:
@@ -98,16 +127,18 @@ class Store:
                 CREATE TABLE questions(id TEXT PRIMARY KEY, position INTEGER UNIQUE, value TEXT NOT NULL);
                 CREATE TABLE stages(
                     backend TEXT NOT NULL, question_id TEXT NOT NULL REFERENCES questions(id),
-                    stage TEXT NOT NULL, value TEXT NOT NULL,
+                    stage TEXT NOT NULL, value TEXT NOT NULL, space_id TEXT,
                     PRIMARY KEY (backend, question_id, stage)
-                );
-                CREATE TABLE resources(
-                    backend TEXT NOT NULL, history_id TEXT NOT NULL, uncertain INTEGER NOT NULL,
-                    PRIMARY KEY (backend, history_id)
                 );
                 CREATE TABLE events(
                     sequence INTEGER PRIMARY KEY, backend TEXT NOT NULL, subject TEXT NOT NULL,
                     stage TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL
+                );
+                CREATE TABLE resources(
+                    backend TEXT NOT NULL, history_id TEXT NOT NULL, uncertain INTEGER NOT NULL,
+                    space_id TEXT, cleanup_requested INTEGER NOT NULL DEFAULT 0,
+                    ingest_event INTEGER REFERENCES events(sequence),
+                    PRIMARY KEY (backend, history_id)
                 );
                 """
             )
@@ -139,6 +170,11 @@ class Store:
             FileLock(directory / ".lock", timeout=0),
             _connection(directory / "run.sqlite3") as db,
         ):
+            resource_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(resources)")
+            }
+            if not {"space_id", "cleanup_requested"} <= resource_columns:
+                raise ValueError("旧版运行目录，请使用创建该目录时的评测源码")
             rows = db.execute("SELECT value FROM manifest").fetchall()
             if len(rows) != 1:
                 raise ValueError("运行清单缺失或重复")
@@ -169,6 +205,8 @@ class Store:
         stage: Stage,
         payload: Record,
         seconds: float,
+        *,
+        space_id: ResourceId | None = None,
     ) -> None:
         """原子保存唯一的成功阶段记录。"""
         value = StageRecord(
@@ -176,8 +214,8 @@ class Store:
         ).model_dump_json()
         with self._db:
             self._db.execute(
-                "INSERT INTO stages VALUES (?, ?, ?, ?)",
-                (backend, question, stage, value),
+                "INSERT INTO stages VALUES (?, ?, ?, ?, ?)",
+                (backend, question, stage, value, space_id),
             )
 
     def event(
@@ -190,15 +228,101 @@ class Store:
     ) -> None:
         """追加失败、写入或清理事件。"""
         with self._db:
-            self._db.execute(
-                "INSERT INTO events(backend, subject, stage, kind, value) VALUES (?, ?, ?, ?, ?)",
-                (backend, subject, stage, kind, json.dumps(value, ensure_ascii=False)),
+            self._insert_event(
+                backend, subject, stage, kind, json.dumps(value, ensure_ascii=False)
             )
 
-    def active(self) -> set[tuple[BackendName, str]]:
-        """返回需要清理的已登记资源。"""
-        rows = self._db.execute("SELECT backend, history_id FROM resources").fetchall()
+    def _insert_event(
+        self, backend: BackendName, subject: str, stage: Stage, kind: str, value: str
+    ) -> int:
+        sequence = self._db.execute(
+            "INSERT INTO events(backend, subject, stage, kind, value) VALUES (?, ?, ?, ?, ?)",
+            (backend, subject, stage, kind, value),
+        ).lastrowid
+        assert sequence is not None
+        return sequence
+
+    def record_ingest(
+        self, backend: BackendName, history: str, receipt: IngestRecord
+    ) -> None:
+        """原子记录写入成功，并将回执绑定到当前空间的登记。"""
+        with self._db:
+            sequence = self._insert_event(
+                backend, history, "ingest", "succeeded", receipt.model_dump_json()
+            )
+            if receipt.remote_id is not None and self.manifest.keep_spaces:
+                cursor = self._db.execute(
+                    """
+                    UPDATE resources SET ingest_event=?
+                    WHERE backend=? AND history_id=? AND space_id=? AND uncertain=0
+                      AND cleanup_requested=0 AND ingest_event IS NULL
+                    """,
+                    (sequence, backend, history, receipt.remote_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("已写入空间缺少已确认的资源登记")
+
+    def retained_ingest(
+        self, backend: BackendName, history: str
+    ) -> IngestRecord | None:
+        """读取仍保留且完整写入的空间回执。"""
+        row = self._db.execute(
+            """
+            SELECT event.value, resource.space_id FROM resources resource
+            JOIN events event ON event.sequence = resource.ingest_event
+            WHERE resource.backend=? AND resource.history_id=? AND resource.cleanup_requested=0
+            """,
+            (backend, history),
+        ).fetchone()
+        if row is None:
+            return None
+        receipt = IngestRecord.model_validate_json(row[0])
+        if receipt.remote_id != row[1]:
+            raise ValueError("写入回执的空间 ID 与资源登记不一致")
+        return receipt
+
+    def active(self, *, include_retained: bool = True) -> set[tuple[BackendName, str]]:
+        """返回本次运行登记的资源，可跳过仍主动保留的空间。"""
+        rows = self._db.execute(
+            """
+            SELECT backend, history_id FROM resources
+            WHERE ? OR ingest_event IS NULL OR cleanup_requested=1
+            """,
+            (include_retained,),
+        ).fetchall()
         return set(TypeAdapter(list[tuple[BackendName, str]]).validate_python(rows))
+
+    def retained_spaces(self) -> dict[tuple[BackendName, str], RetainedSpace]:
+        """用已提交的写入回执和召回记录恢复保留状态。"""
+        if not self.manifest.keep_spaces:
+            return {}
+        question_ids: dict[str, list[str]] = defaultdict(list)
+        for space_id, question_id in self._db.execute(
+            """
+            SELECT stage.space_id, stage.question_id FROM stages stage
+            JOIN questions question ON question.id = stage.question_id
+            WHERE stage.backend = 'mnemotrace' AND stage.stage = 'retrieve'
+              AND stage.space_id IS NOT NULL
+            ORDER BY question.position
+            """
+        ):
+            question_ids[space_id].append(question_id)
+        rows = self._db.execute(
+            """
+            SELECT resource.history_id, json_extract(event.value, '$.scope'), resource.space_id
+            FROM resources resource JOIN events event ON event.sequence = resource.ingest_event
+            WHERE resource.backend = 'mnemotrace' AND resource.cleanup_requested=0
+            ORDER BY event.sequence
+            """
+        )
+        retained: dict[tuple[BackendName, str], RetainedSpace] = {}
+        for history_id, space_name, space_id in rows:
+            retained["mnemotrace", history_id] = {
+                "question_ids": question_ids[space_id],
+                "space_name": space_name,
+                "space_id": space_id,
+            }
+        return retained
 
     def model_call(
         self, backend: BackendName, question: str, stage: Stage, call: ModelCall
@@ -212,26 +336,55 @@ class Store:
         """在发出远端写入前登记待清理资源。"""
         with self._db:
             self._db.execute(
-                "INSERT INTO resources VALUES (?, ?, ?)", (backend, history, uncertain)
+                "INSERT INTO resources(backend, history_id, uncertain) VALUES (?, ?, ?)",
+                (backend, history, uncertain),
             )
 
-    def uncertain(self, backend: BackendName, history: str) -> bool:
-        """判断远端写入是否仍可能在完成。"""
-        return (
-            self._db.execute(
-                "SELECT 1 FROM resources WHERE backend=? AND history_id=? AND uncertain=1",
-                (backend, history),
-            ).fetchone()
-            is not None
-        )
-
-    def confirm_ingest(self, backend: BackendName, history: str) -> None:
-        """确认创建结果或同步写入请求已结束。"""
+    def request_cleanup(self, backend: BackendName, histories: Iterable[str]) -> None:
+        """一次提交本批清理请求，删除结果未知时也能继续回收。"""
+        self._invalidate_report("清理结果待确认")
         with self._db:
-            self._db.execute(
-                "UPDATE resources SET uncertain=0 WHERE backend=? AND history_id=?",
-                (backend, history),
+            for history in histories:
+                changed = self._db.execute(
+                    """
+                    UPDATE resources SET cleanup_requested=1
+                    WHERE backend=? AND history_id=? AND cleanup_requested=0
+                    """,
+                    (backend, history),
+                )
+                if changed.rowcount:
+                    self._insert_event(backend, history, "cleanup", "requested", "null")
+
+    def registered_spaces(
+        self, backend: BackendName, histories: Iterable[str]
+    ) -> dict[str, RegisteredSpace]:
+        """读取后端已登记的空间，供清理时识别已知 ID。"""
+        rows = self._db.execute(
+            """
+            SELECT history_id, space_id, uncertain FROM resources
+            WHERE backend=? AND history_id IN (SELECT value FROM json_each(?))
+            """,
+            (backend, json.dumps(list(histories))),
+        )
+        return {
+            history: RegisteredSpace(space_id=space_id, uncertain=uncertain)
+            for history, space_id, uncertain in rows
+        }
+
+    def confirm_space(
+        self, backend: BackendName, history: str, space_id: ResourceId
+    ) -> None:
+        """保存已创建或从列表找回的空间 ID。"""
+        with self._db:
+            changed = self._db.execute(
+                """
+                UPDATE resources SET space_id=?, uncertain=0
+                WHERE backend=? AND history_id=? AND (space_id IS NULL OR space_id=?)
+                """,
+                (space_id, backend, history, space_id),
             )
+            if changed.rowcount != 1:
+                raise ValueError("空间 ID 与资源登记不一致")
 
     def release(self, backend: BackendName, history: str) -> None:
         """清理成功后撤销资源登记。"""
@@ -244,6 +397,13 @@ class Store:
     def rewind(self, stage: str) -> None:
         """显式重跑作答或评分，保留此前的召回结果和事件。"""
         stages = {"answer": ("answer", "score"), "score": ("score",)}[stage]
+        self._invalidate_report("阶段回退，等待重算报告")
+        with self._db:
+            self._db.executemany(
+                "DELETE FROM stages WHERE stage=?", ((key,) for key in stages)
+            )
+
+    def _invalidate_report(self, reason: str) -> None:
         # 报告先失效，避免 SQLite 提交后进程中断而留下过期的已完成结论。
         self.write_json(
             "report.json",
@@ -251,13 +411,9 @@ class Store:
                 "run_id": self.manifest.id,
                 "complete": False,
                 "publishable": False,
-                "errors": ["阶段回退，等待重算报告"],
+                "errors": [reason],
             },
         )
-        with self._db:
-            self._db.executemany(
-                "DELETE FROM stages WHERE stage=?", ((key,) for key in stages)
-            )
 
     def stage_keys(self) -> set[tuple[str, str, str]]:
         """读取实际提交记录的唯一键。"""
@@ -273,6 +429,23 @@ class Store:
             self._db.execute(
                 "SELECT 1 FROM stages WHERE backend=? AND question_id=? AND stage=?",
                 (backend, question, stage),
+            ).fetchone()
+            is not None
+        )
+
+    def needs_stage(self, backend: BackendName, stage: Stage) -> bool:
+        """判断该后端是否还有题目缺少指定阶段。"""
+        return (
+            self._db.execute(
+                """
+            SELECT 1 FROM questions question
+            WHERE NOT EXISTS (
+                SELECT 1 FROM stages
+                WHERE backend=? AND question_id=question.id AND stage=?
+            )
+            LIMIT 1
+            """,
+                (backend, stage),
             ).fetchone()
             is not None
         )
@@ -300,14 +473,19 @@ class Store:
         self._write_lines("events.jsonl", self.events())
         for stage in ("retrieve", "answer", "score"):
             rows = self._db.execute(
-                "SELECT backend, question_id, value FROM stages WHERE stage=? ORDER BY backend, question_id",
+                "SELECT backend, question_id, value, space_id FROM stages WHERE stage=? ORDER BY backend, question_id",
                 (stage,),
             )
             self._write_lines(
                 f"{stage}.jsonl",
                 (
-                    {"backend": backend, "question_id": question, **json.loads(value)}
-                    for backend, question, value in rows
+                    {
+                        "backend": backend,
+                        "question_id": question,
+                        **json.loads(value),
+                        **({"space_id": space_id} if space_id is not None else {}),
+                    }
+                    for backend, question, value, space_id in rows
                 ),
             )
 

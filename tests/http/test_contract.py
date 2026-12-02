@@ -140,7 +140,7 @@ def test_malformed_postgres_dsn_is_rejected_without_echoing_credentials(
 
 @pytest.mark.anyio
 async def test_health_and_bearer_auth(client: AsyncClient) -> None:
-    """健康探针公开，空间路由执行 Bearer 认证。"""
+    """健康探针公开，账号和空间路由执行 Bearer 认证。"""
     assert (await client.get("/livez")).json() == {"status": "ok"}
     _assert_problem(await client.get("/readyz"), 503, "database_unavailable")
     for headers in (
@@ -148,10 +148,11 @@ async def test_health_and_bearer_auth(client: AsyncClient) -> None:
         {"Authorization": "Basic sample"},
         {"Authorization": "Bearer invalid"},
     ):
-        response = await client.get("/v1/spaces", headers=headers)
-        _assert_problem(response, 401, "invalid_api_key")
-        assert response.headers["www-authenticate"] == "Bearer"
-        assert response.headers["cache-control"] == "no-store"
+        for path in ("/v1/me", "/v1/spaces"):
+            response = await client.get(path, headers=headers)
+            _assert_problem(response, 401, "invalid_api_key")
+            assert response.headers["www-authenticate"] == "Bearer"
+            assert response.headers["cache-control"] == "no-store"
     refresh = await client.post(f"/v1/spaces/{'a' * 32}/profile/refresh")
     _assert_problem(refresh, 401, "invalid_api_key")
     assert refresh.headers["www-authenticate"] == "Bearer"
@@ -209,6 +210,7 @@ async def test_openapi_routes_and_operation_ids(
         for path, methods in spec["paths"].items()
         if path.startswith("/v1/")
     } == {
+        "/v1/me": {"get": "getCurrentAccount"},
         "/v1/spaces": {"get": "listSpaces", "post": "createSpace"},
         "/v1/spaces/{space_id}": {
             "get": "getSpace",
@@ -251,6 +253,13 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     """公开契约描述分页、写入与擦除参数，以及响应结构。"""
     spec = openapi_response.json()
     schemas = spec["components"]["schemas"]
+    account = spec["paths"]["/v1/me"]["get"]["responses"]["200"]
+    assert account["headers"]["Cache-Control"]["schema"]["type"] == "string"
+    assert account["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/AccountResponse"
+    }
+    assert set(schemas["AccountResponse"]["properties"]) == {"owner_id"}
+    assert schemas["AccountResponse"]["required"] == ["owner_id"]
     resource_pattern = "^[0-9a-f]{32}$"
     for path in spec["paths"].values():
         for operation in path.values():

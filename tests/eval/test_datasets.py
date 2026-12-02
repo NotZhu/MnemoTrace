@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from eval import datasets
+from eval.benchmarks import data, locomo
+from eval.benchmarks.scoring import judge_prompt, retrieval_metrics, score_answer
 from eval.contracts import (
     Answer,
     Case,
@@ -17,7 +18,6 @@ from eval.contracts import (
     Reference,
     Retrieval,
 )
-from eval.scoring import judge_prompt, retrieval_metrics, score_answer
 
 
 def _put(path: Path, value: object) -> str:
@@ -96,8 +96,8 @@ def test_longmemeval_locked_ids_and_scoring(
             }
         },
     )
-    monkeypatch.setattr(datasets, "_RELEASES", lock)
-    loaded = datasets.load_dataset("longmemeval-s", tmp_path)
+    monkeypatch.setattr(data, "_RELEASES", lock)
+    loaded = data.load_dataset("longmemeval-s", tmp_path)
     assert len(loaded.cases) == 500
     assert sum(case.reference.abstention for case in loaded.cases) == 30
     first, last = loaded.select(("q499_abs", "q000"))
@@ -133,7 +133,7 @@ def test_longmemeval_locked_ids_and_scoring(
     assert abstention.retrieval is None and abstention.abstention
     (tmp_path / name).write_text("[]", encoding="utf-8")
     with pytest.raises(ValueError, match="校验和"):
-        datasets.load_dataset("longmemeval-s", tmp_path)
+        data.load_dataset("longmemeval-s", tmp_path)
 
 
 def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
@@ -177,7 +177,7 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
             }
         ],
     )
-    cases, histories = datasets._load_locomo(path)
+    cases, histories = locomo.parse(path)
     sessions = histories["dialogue"]
     assert [session.id for session in sessions] == ["D1", "D2"]
     assert sessions[0].turns[0].text == "photo\n[Image caption: park]"
@@ -194,10 +194,14 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
     assert retrieval_metrics("locomo", cases[1], retrieved) is None
 
 
-def test_personamem_public_csv_shapes(tmp_path: Path) -> None:
+def test_personamem_public_csv_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """加载 Python 字面量查询、系统历史和确定性选项。"""
-    file = tmp_path / "benchmark.csv"
-    history = tmp_path / "history.json"
+    csv_path = "benchmark/text/benchmark.csv"
+    history_path = "data/chat_history_32k/history.json"
+    file = tmp_path / csv_path
+    file.parent.mkdir(parents=True)
     record = {
         "chat_history_32k_link": "https://public.example/history.json",
         "user_query": "{'role': 'user', 'content': 'What is relevant?'}",
@@ -209,18 +213,29 @@ def test_personamem_public_csv_shapes(tmp_path: Path) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(record))
         writer.writeheader()
         writer.writerow(record)
-    _put(
-        history,
+    history_hash = _put(
+        tmp_path / history_path,
         {"chat_history": [{"role": "system", "content": "historic instruction"}]},
     )
-    paths = {
-        "benchmark/text/benchmark.csv": file,
-        "data/chat_history_32k/history.json": history,
-    }
-    cases, sessions = datasets._load_persona(paths)
-    case = cases[0]
-    assert sessions["history.json"][0].turns[0].role == "system"
-    assert cases == datasets._load_persona(paths)[0]
+    lock = tmp_path / "lock.json"
+    _put(
+        lock,
+        {
+            "personamem-v2": {
+                "revision": "fixture",
+                "question_count": 1,
+                "files": {
+                    csv_path: sha256(file.read_bytes()).hexdigest(),
+                    history_path: history_hash,
+                },
+            },
+        },
+    )
+    monkeypatch.setattr(data, "_RELEASES", lock)
+    dataset = data.load_dataset("personamem-v2", tmp_path)
+    case = dataset.cases[0]
+    assert dataset.histories["history.json"][0].turns[0].role == "system"
+    assert dataset == data.load_dataset("personamem-v2", tmp_path)
     choice = "ABCD"[case.query.choices.index("choice gold")]
     result = score_answer(
         "personamem-v2",
@@ -231,9 +246,9 @@ def test_personamem_public_csv_shapes(tmp_path: Path) -> None:
     )
     assert result.correct and result.judge is None
     with pytest.raises(ValueError, match="超出"):
-        datasets.verified_files(
+        data.verified_files(
             tmp_path,
-            datasets.Release(
+            data.Release(
                 revision="fixture", question_count=1, files={"../outside": ""}
             ),
         )

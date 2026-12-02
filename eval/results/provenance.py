@@ -7,7 +7,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[2]
 _BUILD_INPUTS = (".python-version", "pyproject.toml", "uv.lock")
 _COMMIT = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 

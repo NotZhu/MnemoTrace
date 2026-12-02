@@ -5,6 +5,7 @@ reader_context_tokens = 131072
 tokenizer = "o200k_base"
 top_k = 20
 evidence_tokens = 4096
+max_body_bytes = 131072
 # question_ids = ["上游题目 ID"]
 
 [reader]
