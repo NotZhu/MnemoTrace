@@ -37,7 +37,7 @@ _GRAPH_QUERY = "Atlas-71"
 class _Assertion:
     subject: str
     predicate: str
-    object_kind: str
+    target_kind: str
     object_value: str
 
 
@@ -66,7 +66,7 @@ class _Model(FakeLLM):
                         "subject": {"kind": "entity", "value": item.subject},
                         "predicate": item.predicate,
                         "object": {
-                            "kind": item.object_kind,
+                            "kind": item.target_kind,
                             "value": item.object_value,
                         },
                         "text": text,

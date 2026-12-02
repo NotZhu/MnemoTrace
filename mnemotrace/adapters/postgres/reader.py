@@ -52,7 +52,7 @@ _SESSIONS_AFTER_TIMESTAMP = sql.SQL("""
 
 _SELECT_FACTS = sql.SQL("""
     SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
-           f.object_value, f.object_kind, f.text, f.valid_at, f.invalid_at,
+           f.object_value, f.text, f.valid_at, f.invalid_at,
            f.recorded_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
            ARRAY(
                SELECT p.message_id FROM mnemotrace.fact_provenance AS p
@@ -528,7 +528,7 @@ class PostgresReader:
         async with self._conn.cursor(row_factory=args_row(entity_from_row)) as cursor:
             await cursor.execute(
                 """
-                SELECT space_id, name, type, kind FROM mnemotrace.entities
+                SELECT space_id, name, kind FROM mnemotrace.entities
                 WHERE space_id = %s AND entity_id = ANY(%s::text[])
                 """,
                 (self.space_id.value, [entity_id.value for entity_id in entity_ids]),

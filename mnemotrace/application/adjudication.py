@@ -474,7 +474,7 @@ def _comparison_prompt(
                 )
             }
         else:
-            target = {"value": fact.object.value, "kind": fact.object.kind}
+            target = {"value": fact.object.value}
         rows.append(
             {
                 "id": fact_numbers[fact_id],

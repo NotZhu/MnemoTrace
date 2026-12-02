@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from unicodedata import normalize
 from uuid import UUID
 
-from ._validation import blank_as_none, require_nonblank, require_type
+from ._validation import require_nonblank, require_type
 from .errors import DomainError
 from .ids import EntityId
 
@@ -54,14 +54,12 @@ class EntityRef:
 
 @dataclass(frozen=True)
 class LiteralValue:
-    """保存事实对象的字面文本和可选种类。"""
+    """保存事实客体的字面文本。"""
 
     value: str
-    kind: str | None = None
 
     def __post_init__(self) -> None:
         require_nonblank(self.value, "value")
-        object.__setattr__(self, "kind", blank_as_none(self.kind, "kind"))
 
 
 @dataclass(frozen=True)

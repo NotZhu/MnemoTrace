@@ -134,7 +134,7 @@ def test_space_scope_message_replay_and_entity_identity(database: PgDatabase) ->
             second = message(primary, "second", at=10.0)
             new = message(primary, "uncommitted")
             other_session = message(primary, "elsewhere", session=SessionId("else"))
-            original = Entity(primary.id, " Ａlice ", "person")
+            original = Entity(primary.id, " Ａlice ")
             renamed = Entity(primary.id, "ALICE")
             async with owner.session(primary.id, write=True) as writer:
                 await writer.register_session(first.session_id)

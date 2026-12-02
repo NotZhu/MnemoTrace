@@ -152,18 +152,17 @@ class PostgresSession(PostgresReader):
         async with self._conn.cursor(row_factory=args_row(entity_from_row)) as cursor:
             await cursor.execute(
                 """
-                INSERT INTO mnemotrace.entities (space_id, entity_id, name_key, name, type, kind)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                INSERT INTO mnemotrace.entities (space_id, entity_id, name_key, name, kind)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (space_id, kind, name_key) DO UPDATE
-                SET name = EXCLUDED.name, type = EXCLUDED.type
-                RETURNING space_id, name, type, kind
+                SET name = EXCLUDED.name
+                RETURNING space_id, name, kind
                 """,
                 (
                     self.space_id.value,
                     entity.id.value,
                     entity.name_key,
                     entity.name,
-                    entity.type,
                     entity.kind.value,
                 ),
             )

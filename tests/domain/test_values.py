@@ -30,10 +30,8 @@ def test_entity_ref_requires_an_entity_id() -> None:
         EntityRef(cast(EntityId, SpaceId("entity")))
 
 
-def test_literal_value_preserves_text_and_normalizes_blank_kind() -> None:
-    assert LiteralValue(" 茶 ", " \t").value == " 茶 "
-    assert LiteralValue("茶", "").kind is None
-    assert LiteralValue("茶", " beverage ").kind == " beverage "
+def test_literal_value_preserves_text() -> None:
+    assert LiteralValue(" 茶 ").value == " 茶 "
 
 
 def test_blank_literal_and_normalized_predicate_are_rejected() -> None:

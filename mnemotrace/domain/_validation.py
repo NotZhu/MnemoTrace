@@ -65,28 +65,6 @@ def require_tuple(
         raise error(f"{field} 必须是 {item_type.__name__} 元组")
 
 
-def blank_as_none(
-    value: str | None, field: str, error: type[DomainError] = DomainError
-) -> str | None:
-    """将可选文本的空白值视为缺省。
-
-    Args:
-        value: 可选文本。
-        field: 用于错误信息的字段名。
-        error: 校验失败时使用的领域错误类。
-
-    Returns:
-        有内容时保留原文，空白或缺省时为 None。
-
-    Raises:
-        DomainError: 有值时其类型必须为字符串，失败时使用 error 指定的错误类。
-    """
-    if value is None:
-        return None
-    require_type(value, str, field, error)
-    return value if value.strip() else None
-
-
 def timestamp(value: object, field: str, error: type[DomainError]) -> float:
     """校验时刻可用 UTC 日历表示，并转换为浮点 epoch 秒。
 

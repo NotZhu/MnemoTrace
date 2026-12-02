@@ -181,7 +181,7 @@ def test_remember_commits_messages_facts_indexes_and_audit(
 
     async def exercise() -> None:
         async with _workspace(database) as (scope, storage):
-            project = Entity(scope.id, "星河项目", type="project")
+            project = Entity(scope.id, "星河项目")
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,

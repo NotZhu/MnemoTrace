@@ -111,7 +111,7 @@ def fact(
         space_id=subject.space_id,
         subject=EntityRef(subject.id),
         predicate=Predicate("喜欢"),
-        object=LiteralValue("乌龙茶", "饮品"),
+        object=LiteralValue("乌龙茶"),
         text=text,
         valid_at=None,
         invalid_at=None,

@@ -104,19 +104,18 @@ def message_from_row(
     )
 
 
-def entity_from_row(space_id: str, name: str, type: str | None, kind: str) -> Entity:
+def entity_from_row(space_id: str, name: str, kind: str) -> Entity:
     """从名称和身份类型还原实体及其确定性标识。
 
     Args:
         space_id: 实体所属空间的标识。
         name: 实体原名称。
-        type: 实体种类，缺失时为 None。
         kind: 持久化的实体身份类型。
 
     Returns:
         含派生标识和规范化名称的实体。
     """
-    return Entity(SpaceId(space_id), name, type, kind=EntityKind(kind))
+    return Entity(SpaceId(space_id), name, kind=EntityKind(kind))
 
 
 def graph_edge_from_row(
@@ -144,7 +143,6 @@ class FactRow(TypedDict):
     predicate: str
     object_entity_id: str | None
     object_value: str | None
-    object_kind: str | None
     text: str
     valid_at: float | None
     invalid_at: float | None
@@ -170,9 +168,7 @@ def fact_from_row(**row: Unpack[FactRow]) -> Fact:
     if object_entity_id is None:
         object_value = row["object_value"]
         assert object_value is not None
-        target: EntityRef | LiteralValue = LiteralValue(
-            object_value, row["object_kind"]
-        )
+        target: EntityRef | LiteralValue = LiteralValue(object_value)
     else:
         target = EntityRef(EntityId(object_entity_id))
     return Fact(
@@ -213,7 +209,6 @@ def fact_to_row(fact: Fact) -> FactRow:
         if isinstance(target, EntityRef)
         else None,
         "object_value": target.value if isinstance(target, LiteralValue) else None,
-        "object_kind": target.kind if isinstance(target, LiteralValue) else None,
         "text": fact.text,
         "valid_at": fact.valid_at,
         "invalid_at": fact.invalid_at,
