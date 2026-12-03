@@ -1,15 +1,21 @@
-"""PersonaMem v2 的历史加载、选项排序和选择题判分。"""
+"""PersonaMem v2 的历史加载、候选切块和选择题判分。"""
 
 import ast
 import csv
 import re
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
 
 from pydantic import TypeAdapter
+from tiktoken import Encoding
 
-from ..contracts import Case, Query, Reference, Session, Turn
+from ..contracts import Case, Evidence, Query, Reference, Session, Turn
 from ._upstream import DatasetContents, TextTurn, Upstream
+from .definition import BenchmarkDefinition, turn_prefix
+from .verdict import ChoiceVerdict
+
+_BM25_CHUNK_TOKENS = 512
 
 
 class _PersonaHistory(Upstream):
@@ -84,3 +90,61 @@ def score_choice(case: Case, hypothesis: str) -> bool:
     """按原样保存的选项字母判断回答。"""
     choice = re.fullmatch(r"\s*([A-D])\.?\s*", hypothesis, re.IGNORECASE)
     return choice is not None and choice[1].upper() == case.reference.correct_choice
+
+
+def _turn_fragments(turn: Turn, encoding: Encoding) -> Iterator[str]:
+    prefix = turn_prefix(turn)
+    text = prefix + turn.text
+    while True:
+        tokens = encoding.encode(text, disallowed_special=())
+        if len(tokens) <= _BM25_CHUNK_TOKENS:
+            yield text
+            return
+        # 同一发言切开的后段仍须保留说话角色与同一个来源 ID。
+        part = encoding.decode(tokens[:_BM25_CHUNK_TOKENS], errors="ignore")
+        yield part
+        text = prefix + text[len(part) :]
+
+
+def _session_chunks(session: Session, encoding: Encoding) -> Iterator[Evidence]:
+    parts: list[str] = []
+    turn_ids: list[str] = []
+
+    def candidate() -> Evidence:
+        return Evidence(
+            text="\n".join(parts),
+            session_ids=(session.id,),
+            turn_ids=tuple(dict.fromkeys(turn_ids)),
+        )
+
+    for turn in session.turns:
+        for text in _turn_fragments(turn, encoding):
+            if (
+                parts
+                and len(
+                    encoding.encode("\n".join((*parts, text)), disallowed_special=())
+                )
+                > _BM25_CHUNK_TOKENS
+            ):
+                yield candidate()
+                parts.clear()
+                turn_ids.clear()
+            parts.append(text)
+            turn_ids.append(turn.id)
+    if parts:
+        yield candidate()
+
+
+def _bm25_candidates(
+    encoding: Encoding, history: tuple[Session, ...]
+) -> tuple[Evidence, ...]:
+    return tuple(
+        item for session in history for item in _session_chunks(session, encoding)
+    )
+
+
+DEFINITION = BenchmarkDefinition(
+    load=load,
+    verdict=ChoiceVerdict(score_choice),
+    bm25_candidates=_bm25_candidates,
+)

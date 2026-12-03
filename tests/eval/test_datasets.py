@@ -2,24 +2,28 @@
 
 import csv
 import json
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Self
 
 import pytest
+from pydantic import TypeAdapter
 
-from eval.benchmarks import data, locomo, longmemeval
-from eval.benchmarks.scoring import judge_prompt, retrieval_metrics, score_answer
+from eval.benchmarks import _upstream, data, locomo, longmemeval, registry
+from eval.benchmarks.registry import benchmark_definition
+from eval.benchmarks.scoring import judge_prompt, score_answer
 from eval.contracts import (
     Answer,
     Benchmark,
     Case,
     Completion,
+    EvaluationError,
     Evidence,
     Query,
     Reference,
     Retrieval,
 )
-from eval.http import EvaluationError
 
 
 def _put(path: Path, value: object) -> str:
@@ -27,6 +31,25 @@ def _put(path: Path, value: object) -> str:
     payload = json.dumps(value).encode()
     path.write_bytes(payload)
     return sha256(payload).hexdigest()
+
+
+def test_benchmark_ids_match_registry_and_data_lock() -> None:
+    declared = set(TypeAdapter(Benchmark).json_schema()["enum"])
+    locked = json.loads(data._RELEASES.read_text(encoding="utf-8"))
+
+    assert declared == registry._BENCHMARKS.keys()
+    assert declared == locked.keys()
+
+
+def test_load_dataset_reports_missing_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "dataset-lock.json"
+    _put(lock, {})
+    monkeypatch.setattr(data, "_RELEASES", lock)
+
+    with pytest.raises(EvaluationError, match="基准 locomo 缺少数据锁登记"):
+        data.load_dataset("locomo", tmp_path)
 
 
 def _answer(text: str, *, context: str = "") -> Answer:
@@ -73,14 +96,15 @@ def test_locomo_recall_cuts_at_candidate_rank() -> None:
         sources_mappable=True,
     )
     case = Case("q", "h", Query("question"), Reference("1", "answer", ("D1:12",)))
-    scores = retrieval_metrics("locomo", case, ranked)
+    locomo_rules = benchmark_definition("locomo")
+    scores = locomo_rules.retrieval_metrics(case, ranked)
     assert scores is not None
     assert scores["recall_all@10"] == scores["recall_any@10"] == 1.0
     assert scores["ndcg_any@10"] == 1.0
     case = Case(
         "q", "h", Query("question"), Reference("1", "answer", ("D1:12", "D11:1"))
     )
-    scores = retrieval_metrics("locomo", case, ranked)
+    scores = locomo_rules.retrieval_metrics(case, ranked)
     assert scores is not None
     assert scores["recall_any@10"] == 1.0 and scores["recall_all@10"] == 0.0
 
@@ -172,8 +196,19 @@ def test_longmemeval_full_context_requires_mappable_sources() -> None:
     assert longmemeval.context_evidence(case, retrieved, "park", full=True) is None
 
 
-def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
+def test_locomo_keeps_dialog_order_and_adversarial_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """保留说话人、图注、原始对话 ID 和无答案的对抗题。"""
+
+    class NonEnglishDateTime(datetime):
+        @classmethod
+        def strptime(cls, date_string: str, format: str) -> Self:
+            if "%B" in format or "%p" in format:
+                raise ValueError("合成区域设置不识别英文月份或 AM/PM")
+            return super().strptime(date_string, format)
+
+    monkeypatch.setattr(_upstream, "datetime", NonEnglishDateTime)
     path = tmp_path / "locomo10.json"
     _put(
         path,
@@ -183,9 +218,9 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
                 "conversation": {
                     "speaker_a": "A",
                     "speaker_b": "B",
-                    "session_2_date_time": "3:15 am on 9 May, 2023",
+                    "session_2_date_time": "12:15 AM on 9 May, 2023",
                     "session_2": [{"speaker": "B", "dia_id": "D2:1", "text": "seen"}],
-                    "session_1_date_time": "3:15 pm on 8 May, 2023",
+                    "session_1_date_time": "12:15 pm on 8 May, 2023",
                     "session_1": [
                         {
                             "speaker": "A",
@@ -216,6 +251,13 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
     cases, histories = locomo.parse(path)
     sessions = histories["dialogue"]
     assert [session.id for session in sessions] == ["D1", "D2"]
+    assert [session.event_time for session in sessions] == [
+        "2023-05-08T12:15:00+00:00",
+        "2023-05-09T00:15:00+00:00",
+    ]
+    assert all(
+        session.turns[0].event_time == session.event_time for session in sessions
+    )
     assert sessions[0].turns[0].text == "photo\n[Image caption: park]"
     assert sessions[1].turns[0].role == "assistant"
     assert cases[0].reference.category == "single-hop" and cases[2].reference.abstention
@@ -226,12 +268,26 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
         is_ranked=True,
         sources_mappable=True,
     )
-    scores = retrieval_metrics("locomo", cases[0], retrieved)
+    locomo_rules = benchmark_definition("locomo")
+    scores = locomo_rules.retrieval_metrics(cases[0], retrieved)
     assert scores is not None and scores["recall_all@10"] == 1.0
-    assert retrieval_metrics("locomo", cases[1], retrieved) is None
+    assert locomo_rules.retrieval_metrics(cases[1], retrieved) is None
     assert judge_prompt("locomo", cases[0], "park") == locomo.judge_prompt(
         cases[0], "park"
     )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0:15 AM on 9 May, 2023",
+        "12:60 PM on 9 May, 2023",
+        "12:15 PM on 29 February, 2023",
+    ],
+)
+def test_locomo_rejects_impossible_dates(value: str) -> None:
+    with pytest.raises(ValueError):
+        _upstream.utc(value)
 
 
 def test_personamem_public_csv_shapes(

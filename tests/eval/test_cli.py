@@ -295,8 +295,8 @@ def test_cli_keeps_spaces_for_the_whole_run(
     ]
     assert len(api.remember_keys) == 3 and not api.deleted
 
-    validate = ["eval", "validate", "--run-dir", str(directory), "--for-publication"]
-    monkeypatch.setattr("sys.argv", validate)
+    export = ["eval", "export", "--run-dir", str(directory)]
+    monkeypatch.setattr("sys.argv", export)
     assert cli.main() == 1
 
     api.fail_delete = True
@@ -322,7 +322,7 @@ def test_cli_keeps_spaces_for_the_whole_run(
         f"/v1/spaces/{SPACE_ID}",
         f"/v1/spaces/{SECOND_SPACE_ID}",
     }
-    monkeypatch.setattr("sys.argv", validate)
+    monkeypatch.setattr("sys.argv", export)
     assert cli.main() == 0
 
 
@@ -450,7 +450,7 @@ def test_cli_cleanup_invalidates_report_before_deleting_renamed_space(
             assert build_report(store)["pending_cleanup_count"] == 1
         monkeypatch.setattr(
             "sys.argv",
-            ["eval", "validate", "--run-dir", str(directory), "--for-publication"],
+            ["eval", "export", "--run-dir", str(directory)],
         )
         assert cli.main() == 1
     else:

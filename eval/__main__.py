@@ -9,22 +9,22 @@ import httpx
 from filelock import Timeout
 from pydantic import ValidationError
 
-from .backends import MnemoTrace
 from .benchmarks.data import Dataset, load_dataset
 from .config import load_config
-from .http import EvaluationError
+from .contracts import EvaluationError
+from .mnemotrace import MnemoTrace
 from .reader import Reader
 from .results.artifacts import Store
+from .results.bundle import export_bundle, validate_bundle
 from .results.report import build_report
 from .runner import (
-    cleanup,
-    connect_run_backend,
     execute,
     make_manifest,
     preflight,
     reader_for,
     resume_dataset,
 )
+from .spaces import RunSpaces
 
 _RUNS = Path(__file__).resolve().parents[1] / ".artifacts" / "eval"
 
@@ -39,24 +39,24 @@ def _arguments() -> argparse.Namespace:
             command.add_argument(
                 "--keep-spaces", action="store_true", help="保留已完成写入的评测空间"
             )
-    for name in ("resume", "validate", "report", "cleanup"):
+    for name in ("resume", "report", "cleanup", "export"):
         command = sub.add_parser(name)
         command.add_argument("--run-dir", required=True, type=Path)
         if name == "resume":
             command.add_argument("--from-stage", choices=("answer", "score"))
             command.add_argument("--config", type=Path)
-        if name == "validate":
-            command.add_argument(
-                "--for-publication",
-                action="store_true",
-                help="要求同次三组完整通过全量评测",
-            )
         if name == "cleanup":
             command.add_argument(
                 "--confirm-settled",
                 action="store_true",
                 help="确认服务端请求已经结束后，清理仍待确认的资源",
             )
+    validate = sub.add_parser("validate")
+    target = validate.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run-dir", type=Path, help="从本地 SQLite 核对运行状态")
+    target.add_argument(
+        "--for-publication", type=Path, metavar="BUNDLE_DIR", help="离线校验公开评测包"
+    )
     return parser.parse_args()
 
 
@@ -71,10 +71,10 @@ def _execute(
     dataset: Dataset,
     reader: Reader,
     client: httpx.Client,
-    mnemotrace: MnemoTrace | None,
+    spaces: RunSpaces,
 ) -> int:
     try:
-        execute(store, dataset, reader, client, mnemotrace=mnemotrace)
+        execute(store, dataset, reader, client, spaces=spaces)
     finally:
         store.export()
         result = build_report(store)
@@ -117,7 +117,9 @@ def _new_run(args: argparse.Namespace) -> int:
         )
         with Store.create(_RUNS, manifest, cases) as store:
             print(f"run_dir={store.directory}", flush=True)
-            return _execute(store, dataset, reader, client, mnemotrace)
+            return _execute(
+                store, dataset, reader, client, RunSpaces(store, mnemotrace)
+            )
 
 
 def _existing_run(args: argparse.Namespace) -> int:
@@ -125,22 +127,25 @@ def _existing_run(args: argparse.Namespace) -> int:
     if directory.parent != _RUNS.resolve():
         raise ValueError("运行目录须位于本仓库的 .artifacts/eval 下")
     with Store.open(directory) as store:
+        if args.command == "export":
+            bundle, result = export_bundle(store)
+            if bundle is None:
+                return _print_report(result, for_publication=True)
+            print(f"bundle_dir={bundle}")
+            return 0
         if args.command in {"report", "validate"}:
             result = build_report(store)
             if args.command == "report":
                 store.export()
                 store.write_json("report.json", result)
-            return _print_report(
-                result,
-                for_publication=args.command == "validate" and args.for_publication,
-            )
+            return _print_report(result)
         config = store.manifest.config
         if args.command == "cleanup":
             with httpx.Client(
                 timeout=config.timeout_seconds, trust_env=False
             ) as client:
-                mnemotrace = connect_run_backend(store, client, cleanup_only=True)
-                cleanup(store, mnemotrace, confirm_uncertain=args.confirm_settled)
+                spaces = RunSpaces.connect(store, client, cleanup_only=True)
+                spaces.cleanup(confirm_uncertain=args.confirm_settled)
             store.export()
             store.write_json("report.json", build_report(store))
             pending = len(store.active())
@@ -151,16 +156,20 @@ def _existing_run(args: argparse.Namespace) -> int:
         reader = reader_for(config)
         preflight(config, dataset, reader)
         with httpx.Client(timeout=config.timeout_seconds, trust_env=False) as client:
-            mnemotrace = connect_run_backend(store, client)
+            spaces = RunSpaces.connect(store, client)
             if args.from_stage is not None:
                 store.rewind(args.from_stage)
-            return _execute(store, dataset, reader, client, mnemotrace)
+            return _execute(store, dataset, reader, client, spaces)
 
 
 def main() -> int:
     """执行单个 CLI 子命令；预检、校验和报告不访问模型接口。"""
     args = _arguments()
     try:
+        if args.command == "validate" and args.for_publication is not None:
+            return _print_report(
+                validate_bundle(args.for_publication), for_publication=True
+            )
         return (
             _new_run(args)
             if args.command in {"prepare", "run"}

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import tiktoken
 
-from eval import backends
+from eval import mnemotrace
 from eval.benchmarks.data import Dataset, Release
 from eval.config import Config, Memory, Model
 from eval.contracts import Case, Query, Reference, Session, Turn
@@ -49,7 +49,7 @@ def dataset() -> Dataset:
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
     """配置本地假端点及无需下载的确定性 tokenizer。"""
     monkeypatch.setattr(tiktoken, "get_encoding", lambda _: _ByteEncoding())
-    monkeypatch.setattr(backends, "sleep", lambda _: None)
+    monkeypatch.setattr(mnemotrace, "sleep", lambda _: None)
     return Config(
         benchmark="longmemeval-s",
         data_dir=tmp_path,

@@ -9,6 +9,8 @@ from pydantic import JsonValue, TypeAdapter
 
 from ..contracts import Case, Evidence, Query, Reference, Session, Turn
 from ._upstream import DatasetContents, Upstream, utc
+from .definition import BenchmarkDefinition, RetrievalRanking
+from .verdict import JudgeVerdict
 
 _CATEGORIES = {
     1: "multi-hop",
@@ -144,13 +146,13 @@ def judge_prompt(case: Case, hypothesis: str) -> str:
 
 
 def retrieval_metrics(
-    gold: set[str], evidence: tuple[Evidence, ...]
+    gold: set[str], evidence: tuple[Evidence, ...], cutoffs: tuple[int, ...]
 ) -> dict[str, float]:
     """按候选排名计算原始发言的覆盖。"""
     covered = [gold.intersection(candidate.turn_ids) for candidate in evidence]
     relevant = sum(bool(ids) for ids in covered)
     scores = {}
-    for k in (5, 10):
+    for k in cutoffs:
         top = set().union(*covered[:k])
         scores[f"recall_any@{k}"] = float(bool(top))
         scores[f"recall_all@{k}"] = float(gold.issubset(top))
@@ -158,3 +160,22 @@ def retrieval_metrics(
         ideal = sum(1 / math.log2(i + 2) for i in range(min(k, relevant)))
         scores[f"ndcg_any@{k}"] = gain / ideal if ideal else 0.0
     return scores
+
+
+def _run_details(cases: tuple[Case, ...], _judge_models: set[str]) -> dict[str, object]:
+    return {
+        "unmapped_evidence": [
+            {"question_id": case.id, "labels": case.reference.unmapped_evidence}
+            for case in cases
+            if case.reference.unmapped_evidence
+        ]
+    }
+
+
+DEFINITION = BenchmarkDefinition(
+    load=load,
+    verdict=JudgeVerdict(judge_prompt),
+    ranking=RetrievalRanking((5, 10), retrieval_metrics),
+    include_abstentions_in_accuracy=False,
+    run_details=_run_details,
+)

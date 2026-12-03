@@ -1,22 +1,15 @@
 """校验锁定数据集并分派到对应的基准加载器。"""
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import file_digest
 from pathlib import Path, PurePosixPath
 
 from pydantic import PositiveInt, TypeAdapter
 
-from ..contracts import Benchmark, Case, Record, Session
-from . import locomo, longmemeval, personamem_v2
-from ._upstream import DatasetContents
+from ..contracts import Benchmark, Case, EvaluationError, Record, Session
+from .registry import benchmark_definition
 
 _RELEASES = Path(__file__).with_name("dataset-lock.json")
-_LOADERS: dict[Benchmark, Callable[[dict[str, Path]], DatasetContents]] = {
-    "longmemeval-s": longmemeval.load,
-    "locomo": locomo.load,
-    "personamem-v2": personamem_v2.load,
-}
 
 
 class Release(Record):
@@ -65,8 +58,10 @@ def verified_files(root: Path, release: Release) -> dict[str, Path]:
 def load_dataset(name: Benchmark, root: Path) -> Dataset:
     """加载固定发布版本并检查完整题目数量和唯一性。"""
     releases = TypeAdapter(dict[str, Release]).validate_json(_RELEASES.read_bytes())
-    release = releases[name]
-    cases, histories = _LOADERS[name](verified_files(root, release))
+    release = releases.get(name)
+    if release is None:
+        raise EvaluationError(f"基准 {name} 缺少数据锁登记")
+    cases, histories = benchmark_definition(name).load(verified_files(root, release))
     if len(cases) != release.question_count or len({case.id for case in cases}) != len(
         cases
     ):

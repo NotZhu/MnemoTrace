@@ -17,29 +17,30 @@ from filelock import FileLock
 from pydantic import Field, JsonValue, StrictBool, TypeAdapter, model_validator
 
 from ..benchmarks.data import Release
-from ..config import Config
+from ..config import Config, PublicConfig
 from ..contracts import (
     PROTOCOL_VERSION,
     BackendName,
     Case,
+    EvaluationError,
     ModelCall,
     Record,
     ResourceId,
     Stage,
 )
-from ..http import EvaluationError
 
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _CASE = TypeAdapter(Case)
+RESULT_STAGES = ("retrieve", "answer", "score")
 
-type SpaceResumeState = Literal["unregistered", "retained", "pending_cleanup"]
+type SpaceResumeState = Literal["retained", "pending_cleanup"]
 
 
-class Manifest(Record):
+class PublicManifest(Record):
     """固定一次运行使用的数据、代码和预期对照。"""
 
     id: str
-    config: Config
+    config: PublicConfig
     dataset: Release
     protocol_version: str
     code_sha256: str
@@ -47,6 +48,20 @@ class Manifest(Record):
     expected_questions: int
     question_ids: tuple[str, ...]
     keep_spaces: StrictBool
+
+    def require_current_protocol(self) -> None:
+        """仅接受当前评测协议。"""
+        if self.protocol_version != PROTOCOL_VERSION:
+            raise EvaluationError(f"评测协议版本不匹配，当前仅接受 {PROTOCOL_VERSION}")
+
+
+_PUBLIC_MANIFEST = TypeAdapter(PublicManifest)
+
+
+class Manifest(PublicManifest):
+    """包含续跑与清理所需本地配置的运行清单。"""
+
+    config: Config
     mnemotrace_owner_id: str | None
 
     @model_validator(mode="after")
@@ -58,27 +73,10 @@ class Manifest(Record):
             raise ValueError("MnemoTrace 对照组与账号绑定不一致")
         return self
 
-    def require_current_protocol(self) -> None:
-        """仅接受当前运行目录协议。"""
-        if self.protocol_version != PROTOCOL_VERSION:
-            raise EvaluationError(f"评测协议版本不匹配，当前仅接受 {PROTOCOL_VERSION}")
-
-    def public(self) -> dict[str, JsonValue]:
+    def public(self) -> PublicManifest:
         """导出可分享的配置和模型参数，隐去本地连接信息。"""
-        data = self.model_dump(
-            mode="json",
-            exclude={
-                "mnemotrace_owner_id": True,
-                "config": {
-                    "data_dir": True,
-                    **{
-                        name: {"base_url", "key_env"}
-                        for name in ("reader", "judge", "mnemotrace")
-                    },
-                },
-            },
-        )
-        return TypeAdapter(dict[str, JsonValue]).validate_python(data)
+        data = _PUBLIC_MANIFEST.dump_python(self, mode="json", serialize_as_any=False)
+        return _PUBLIC_MANIFEST.validate_python(data)
 
 
 class StageRecord(Record):
@@ -105,7 +103,7 @@ class RegisteredSpace(Record):
     uncertain: bool
 
 
-class _Event(TypedDict):
+class Event(TypedDict):
     sequence: int
     backend: str
     subject: str
@@ -420,12 +418,15 @@ class Store:
             if changed.rowcount != 1:
                 raise ValueError("空间 ID 与资源登记不一致")
 
-    def release(self, backend: BackendName, history: str) -> None:
-        """清理成功后撤销资源登记。"""
+    def complete_cleanup(self, backend: BackendName, history: str, scope: str) -> None:
+        """原子撤销资源登记并记录已确认的清理结果。"""
         with self._db:
             self._db.execute(
                 "DELETE FROM resources WHERE backend=? AND history_id=?",
                 (backend, history),
+            )
+            self._insert_event(
+                backend, history, "cleanup", "succeeded", json.dumps({"scope": scope})
             )
 
     def rewind(self, stage: str) -> None:
@@ -484,7 +485,7 @@ class Store:
             is not None
         )
 
-    def events(self) -> Iterator[_Event]:
+    def events(self) -> Iterator[Event]:
         """按提交顺序读取事件。"""
         for seq, backend, subject, stage, kind, value in self._db.execute(
             "SELECT sequence, backend, subject, stage, kind, value FROM events ORDER BY sequence"
@@ -498,20 +499,33 @@ class Store:
                 "value": json.loads(value),
             }
 
-    def export(self) -> None:
+    def report_manifest(self) -> PublicManifest:
+        """返回报告使用的公开运行清单。"""
+        return self.manifest.public()
+
+    def space_status(self) -> tuple[list[RetainedSpace], int]:
+        """返回主动保留的空间及待清理空间数量。"""
+        registered = self.active()
+        retained = self.retained_spaces()
+        return list(retained.values()), len(registered - retained.keys())
+
+    def export(self, directory: Path | None = None) -> None:
         """逐行导出状态，公开清单不包含本地路径或端点。"""
-        self.write_json("manifest.json", self.manifest.public())
-        self._write_lines(
-            "questions.jsonl", (asdict(case) for case in self.questions())
+        directory = self.directory if directory is None else directory
+        write_json(
+            directory / "manifest.json", self.report_manifest().model_dump(mode="json")
         )
-        self._write_lines("events.jsonl", self.events())
-        for stage in ("retrieve", "answer", "score"):
+        _write_lines(
+            directory / "questions.jsonl", (asdict(case) for case in self.questions())
+        )
+        _write_lines(directory / "events.jsonl", self.events())
+        for stage in RESULT_STAGES:
             rows = self._db.execute(
                 "SELECT backend, question_id, value, space_id FROM stages WHERE stage=? ORDER BY backend, question_id",
                 (stage,),
             )
-            self._write_lines(
-                f"{stage}.jsonl",
+            _write_lines(
+                directory / f"{stage}.jsonl",
                 (
                     {
                         "backend": backend,
@@ -525,13 +539,19 @@ class Store:
 
     def write_json(self, filename: str, value: object) -> None:
         """原子更新一个汇总 JSON 文件。"""
-        with _atomic_export(self.directory / filename) as file:
-            file.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        write_json(self.directory / filename, value)
 
-    def _write_lines(self, filename: str, rows: Iterable[Mapping[str, object]]) -> None:
-        with _atomic_export(self.directory / filename) as file:
-            for row in rows:
-                file.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+
+def write_json(path: Path, value: object) -> None:
+    """原子写入 UTF-8 JSON 文件。"""
+    with _atomic_export(path) as file:
+        file.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def _write_lines(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
+    with _atomic_export(path) as file:
+        for row in rows:
+            file.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
 
 
 @contextmanager

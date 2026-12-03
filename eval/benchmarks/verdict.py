@@ -1,23 +1,23 @@
-"""声明各公开基准使用的判分格式。"""
+"""声明评测支持的两种判分方式。"""
 
-from typing import Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import ClassVar, Literal
 
-from ..contracts import Benchmark
-
-type VerdictFormat = Literal["strict_yes_no", "option_letter"]
-
-_VERDICT_FORMATS: dict[Benchmark, VerdictFormat] = {
-    "longmemeval-s": "strict_yes_no",
-    "locomo": "strict_yes_no",
-    "personamem-v2": "option_letter",
-}
+from ..contracts import Case
 
 
-def verdict_format(benchmark: Benchmark) -> VerdictFormat:
-    """返回基准用于评分和报告的判分格式。"""
-    return _VERDICT_FORMATS[benchmark]
+@dataclass(frozen=True, slots=True)
+class JudgeVerdict:
+    """由语义裁判按基准提示返回 yes 或 no。"""
+
+    format: ClassVar[Literal["strict_yes_no"]] = "strict_yes_no"
+    prompt: Callable[[Case, str], str]
 
 
-def requires_judge(benchmark: Benchmark) -> bool:
-    """判断基准是否需要调用裁判模型。"""
-    return verdict_format(benchmark) == "strict_yes_no"
+@dataclass(frozen=True, slots=True)
+class ChoiceVerdict:
+    """按基准固定的选项字母直接判分。"""
+
+    format: ClassVar[Literal["option_letter"]] = "option_letter"
+    score: Callable[[Case, str], bool]

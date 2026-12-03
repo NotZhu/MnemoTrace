@@ -11,6 +11,7 @@ from eval.config import Config
 from eval.contracts import Case
 from eval.reader import Reader
 from eval.results.artifacts import Manifest, Store
+from eval.spaces import RunSpaces
 
 SPACE_ID = "1" * 32
 OTHER_SPACE_ID = "2" * 32
@@ -167,12 +168,14 @@ def make_manifest(
 def execute(
     store: Store, dataset: Dataset, reader: Reader, client: httpx.Client
 ) -> None:
-    mnemotrace = runner.connect_run_backend(store, client)
-    runner.execute(store, dataset, reader, client, mnemotrace=mnemotrace)
+    runner.execute(
+        store, dataset, reader, client, spaces=RunSpaces.connect(store, client)
+    )
 
 
 def cleanup(
     store: Store, client: httpx.Client, *, confirm_uncertain: bool = False
 ) -> None:
-    mnemotrace = runner.connect_run_backend(store, client, cleanup_only=True)
-    runner.cleanup(store, mnemotrace, confirm_uncertain=confirm_uncertain)
+    RunSpaces.connect(store, client, cleanup_only=True).cleanup(
+        confirm_uncertain=confirm_uncertain
+    )

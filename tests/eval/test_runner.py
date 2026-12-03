@@ -10,11 +10,14 @@ from eval import backends
 from eval.benchmarks.data import Dataset
 from eval.config import Config, Model
 from eval.contracts import (
+    BackendName,
+    Benchmark,
+    EvaluationError,
     ModelCall,
     Session,
     Turn,
 )
-from eval.http import Chat, EvaluationError, Http
+from eval.http import Chat, Http
 from eval.runner import (
     preflight,
     reader_for,
@@ -37,6 +40,32 @@ def test_preflight_rejects_full_context_outside_model_window(
     config = config.model_copy(update={"reader_context_tokens": 50})
     with pytest.raises(EvaluationError, match="题目 q1 的全文请求超出模型窗口"):
         preflight(config, dataset, reader_for(config))
+
+
+@pytest.mark.parametrize("benchmark", ["longmemeval-s", "locomo"])
+@pytest.mark.parametrize("backend", ["mnemotrace", "bm25"])
+def test_preflight_requires_enough_ranked_candidates(
+    config: Config, dataset: Dataset, benchmark: Benchmark, backend: BackendName
+) -> None:
+    config = config.model_copy(
+        update={"benchmark": benchmark, "backends": (backend,), "top_k": 9}
+    )
+    with pytest.raises(EvaluationError, match=r"top_k.*10"):
+        preflight(config, dataset, reader_for(config))
+    legal = config.model_copy(update={"top_k": 10})
+    assert preflight(legal, dataset, reader_for(legal)) == dataset.cases
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "backend"), [("locomo", "full-context"), ("personamem-v2", "bm25")]
+)
+def test_preflight_allows_small_candidate_budget_without_rank_metrics(
+    config: Config, dataset: Dataset, benchmark: Benchmark, backend: BackendName
+) -> None:
+    config = config.model_copy(
+        update={"benchmark": benchmark, "backends": (backend,), "top_k": 3}
+    )
+    assert preflight(config, dataset, reader_for(config)) == dataset.cases
 
 
 @pytest.mark.parametrize("benchmark", ["longmemeval-s", "locomo"])

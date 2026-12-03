@@ -9,8 +9,10 @@ from statistics import fmean
 from pydantic import JsonValue, TypeAdapter
 
 from ..contracts import (
+    EVIDENCE_SEPARATOR,
     Case,
     ContextEvidence,
+    EvaluationError,
     Evidence,
     Query,
     Reference,
@@ -18,9 +20,9 @@ from ..contracts import (
     Session,
     Turn,
 )
-from ..http import EvaluationError
-from ..reader import EVIDENCE_SEPARATOR
 from ._upstream import DatasetContents, TextTurn, Upstream, utc
+from .definition import BenchmarkDefinition, RetrievalRanking
+from .verdict import JudgeVerdict
 
 _JUDGE_TEMPLATES = Path(__file__).with_name("longmemeval-judge.json")
 REFERENCE_JUDGE = "gpt-4o-2024-08-06"
@@ -114,12 +116,12 @@ def judge_prompt(case: Case, hypothesis: str) -> str:
 
 
 def retrieval_metrics(
-    gold: set[str], evidence: tuple[Evidence, ...]
+    gold: set[str], evidence: tuple[Evidence, ...], cutoffs: tuple[int, ...]
 ) -> dict[str, float]:
     """按原始会话的首次命中次序计算检索指标。"""
     ranked = list(dict.fromkeys(sid for item in evidence for sid in item.session_ids))
     scores = {}
-    for k in (5, 10):
+    for k in cutoffs:
         hits = [item in gold for item in ranked[:k]]
         scores[f"recall_any@{k}"] = float(any(hits))
         scores[f"recall_all@{k}"] = float(gold.issubset(ranked[:k]))
@@ -131,7 +133,7 @@ def retrieval_metrics(
 
 
 def context_evidence(
-    case: Case, retrieved: Retrieval, context: str, *, full: bool
+    case: Case, retrieved: Retrieval, context: str, full: bool
 ) -> ContextEvidence | None:
     """核对回答实际使用的文本覆盖了哪些原始会话。"""
     if not (case.reference.has_retrieval_labels and retrieved.sources_mappable):
@@ -196,3 +198,32 @@ def summarize_context_evidence(
         if complete
         else None,
     }
+
+
+def _group_details(
+    categories: dict[str, list[bool]], coverage: list[ContextEvidence], eligible: int
+) -> dict[str, object]:
+    return {
+        "task_averaged_accuracy": task_averaged_accuracy(categories),
+        "context_evidence_coverage": summarize_context_evidence(coverage, eligible),
+    }
+
+
+def _run_details(_cases: tuple[Case, ...], judge_models: set[str]) -> dict[str, object]:
+    return {
+        "longmemeval_judge": {
+            "template": "upstream",
+            "reference_model": REFERENCE_JUDGE,
+            "uses_reference_model": judge_models == {REFERENCE_JUDGE},
+        }
+    }
+
+
+DEFINITION = BenchmarkDefinition(
+    load=load,
+    verdict=JudgeVerdict(judge_prompt),
+    ranking=RetrievalRanking((5, 10), retrieval_metrics),
+    context_evidence=context_evidence,
+    group_details=_group_details,
+    run_details=_run_details,
+)

@@ -1,17 +1,42 @@
-"""评测阶段共享的数据类型，隔离查询输入和评分标注。"""
+"""评测阶段共享的数据类型和运行范围标识。"""
 
+import re
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 
 PROTOCOL_VERSION = "mnemotrace-eval-1"
+EVIDENCE_SEPARATOR = "\n\n"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
 type BackendName = Literal["mnemotrace", "full-context", "bm25"]
 type Stage = Literal["ingest", "retrieve", "answer", "score", "cleanup"]
 type Role = Literal["user", "assistant", "system"]
 ResourceId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+_SCOPE = re.compile(r"mnemo-eval-[a-f0-9]{32}-[a-f0-9]{16}")
+
+
+def validate_scope(scope: str) -> str:
+    """限制评测空间名的格式。"""
+    if not _SCOPE.fullmatch(scope):
+        raise ValueError("评测资源名不在允许范围")
+    return scope
+
+
+def scoped_name(run_id: str, history_id: str) -> str:
+    """派生专用于本次运行和一份历史的范围标识。"""
+    digest = sha256(history_id.encode()).hexdigest()[:16]
+    return validate_scope(f"mnemo-eval-{run_id}-{digest}")
+
+
+class EvaluationError(RuntimeError):
+    """表示可记录、可恢复的评测执行错误。"""
+
+    def __init__(self, message: str, *, raw: JsonValue = None) -> None:
+        super().__init__(message)
+        self.raw = raw
 
 
 @dataclass(frozen=True, slots=True)

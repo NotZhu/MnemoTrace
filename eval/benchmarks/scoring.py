@@ -1,11 +1,22 @@
 """在运行和报告重算中使用同一套基准评分规则。"""
 
-from typing import assert_never
+from enum import Enum, auto
 
-from ..contracts import Answer, Benchmark, Case, Completion, Retrieval, Score
-from ..http import EvaluationError
-from . import locomo, longmemeval, personamem_v2
-from .verdict import verdict_format
+from ..contracts import (
+    Answer,
+    Benchmark,
+    Case,
+    Completion,
+    EvaluationError,
+    Retrieval,
+    Score,
+)
+from .registry import benchmark_definition
+from .verdict import ChoiceVerdict, JudgeVerdict
+
+
+class _Uncomputed(Enum):
+    RETRIEVAL_METRICS = auto()
 
 
 def judge_prompt(benchmark: Benchmark, case: Case, hypothesis: str) -> str:
@@ -14,32 +25,10 @@ def judge_prompt(benchmark: Benchmark, case: Case, hypothesis: str) -> str:
     Raises:
         EvaluationError: 基准使用选项字母判分。
     """
-    match benchmark:
-        case "longmemeval-s":
-            return longmemeval.judge_prompt(case, hypothesis)
-        case "locomo":
-            return locomo.judge_prompt(case, hypothesis)
-        case "personamem-v2":
-            raise EvaluationError("PersonaMem v2 使用选项字母判分，无裁判提示")
-    assert_never(benchmark)
-
-
-def retrieval_metrics(
-    benchmark: Benchmark, case: Case, retrieved: Retrieval
-) -> dict[str, float] | None:
-    """在有候选排名、可映射来源和检索标注时计算排名指标。"""
-    if not (
-        retrieved.is_ranked
-        and retrieved.sources_mappable
-        and case.reference.has_retrieval_labels
-    ):
-        return None
-    gold = set(case.reference.evidence)
-    if benchmark == "longmemeval-s":
-        return longmemeval.retrieval_metrics(gold, retrieved.evidence)
-    if benchmark == "locomo":
-        return locomo.retrieval_metrics(gold, retrieved.evidence)
-    return None
+    verdict = benchmark_definition(benchmark).verdict
+    if isinstance(verdict, JudgeVerdict):
+        return verdict.prompt(case, hypothesis)
+    raise EvaluationError("该基准使用选项字母判分，无裁判提示")
 
 
 def score_answer(
@@ -50,29 +39,35 @@ def score_answer(
     *,
     judge: Completion | None,
     full: bool = False,
+    retrieval_metrics: dict[str, float]
+    | None
+    | _Uncomputed = _Uncomputed.RETRIEVAL_METRICS,
 ) -> Score:
-    """仅用持久化的答案和裁判输出重算逐题分数。"""
+    """用阶段记录计算逐题分数，可复用从本题召回记录计算的检索指标。"""
+    definition = benchmark_definition(benchmark)
+    verdict = definition.verdict
     prompt = None
     hypothesis = answer.completion.text
-    if verdict_format(benchmark) == "option_letter":
-        correct = personamem_v2.score_choice(case, hypothesis)
+    if isinstance(verdict, ChoiceVerdict):
+        correct = verdict.score(case, hypothesis)
     else:
         if judge is None:
             raise EvaluationError("缺少裁判原始输出")
-        verdict = judge.text.strip().lower().removesuffix(".")
-        if verdict not in {"yes", "no"}:
+        judgment = judge.text.strip().lower().removesuffix(".")
+        if judgment not in {"yes", "no"}:
             raise EvaluationError("裁判未返回有效的 yes/no", raw=judge.raw)
-        correct = verdict == "yes"
-        prompt = judge_prompt(benchmark, case, hypothesis)
+        correct = judgment == "yes"
+        prompt = verdict.prompt(case, hypothesis)
+    context_evidence = definition.context_evidence
+    if isinstance(retrieval_metrics, _Uncomputed):
+        retrieval_metrics = definition.retrieval_metrics(case, retrieved)
     return Score(
         correct=correct,
         category=case.reference.category,
         abstention=case.reference.abstention,
-        retrieval=retrieval_metrics(benchmark, case, retrieved),
-        context_evidence=longmemeval.context_evidence(
-            case, retrieved, answer.context, full=full
-        )
-        if benchmark == "longmemeval-s"
+        retrieval=retrieval_metrics,
+        context_evidence=context_evidence(case, retrieved, answer.context, full)
+        if context_evidence is not None
         else None,
         judge_prompt=prompt,
         judge=judge,

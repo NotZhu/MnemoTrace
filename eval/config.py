@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_validator
 
-from .benchmarks.verdict import requires_judge
+from .benchmarks.registry import benchmark_definition
 from .contracts import BackendName, Benchmark, Record
 
 ALL_BACKENDS: tuple[BackendName, ...] = ("mnemotrace", "full-context", "bm25")
@@ -50,7 +50,7 @@ class Endpoint(Record):
         return value
 
 
-class Model(Endpoint):
+class ModelSettings(Record):
     """固定模型版本、输出上限及可选价格。"""
 
     model: str = Field(min_length=1)
@@ -63,7 +63,7 @@ class Model(Endpoint):
     )
 
 
-class Memory(Endpoint):
+class MemorySettings(Record):
     """标识独立评测实例及其写入和嵌入模型版本。"""
 
     version: str = Field(min_length=1)
@@ -71,21 +71,28 @@ class Memory(Endpoint):
     embedding_model: str = Field(min_length=1)
 
 
-class Config(Record):
-    """定义一次评测中所有组共享的运行协议。"""
+class Model(Endpoint, ModelSettings):
+    """包含连接配置的模型设置。"""
+
+
+class Memory(Endpoint, MemorySettings):
+    """包含连接配置的 MnemoTrace 设置。"""
+
+
+class PublicConfig(Record):
+    """记录可以随评测结果发布的运行设置。"""
 
     benchmark: Benchmark
-    data_dir: Path
-    reader: Model
-    judge: Model | None = None
-    mnemotrace: Memory | None = None
+    reader: ModelSettings
+    judge: ModelSettings | None = None
+    mnemotrace: MemorySettings | None = None
     backends: tuple[BackendName, ...] = ALL_BACKENDS
     reader_context_tokens: PositiveInt
     tokenizer: str = "o200k_base"
     evidence_tokens: PositiveInt = 4096
     top_k: int = Field(default=20, ge=1, le=100)
     timeout_seconds: PositiveFloat = 90
-    write_timeout_seconds: PositiveFloat = 240
+    write_timeout_seconds: PositiveFloat = Field(default=240, allow_inf_nan=False)
     max_body_bytes: PositiveInt = 65536
     question_ids: tuple[str, ...] = ()
 
@@ -96,13 +103,22 @@ class Config(Record):
             raise ValueError("对照组须非空且唯一")
         if len(set(self.question_ids)) != len(self.question_ids):
             raise ValueError("选题包含重复 ID")
-        if requires_judge(self.benchmark) and self.judge is None:
+        if benchmark_definition(self.benchmark).requires_judge and self.judge is None:
             raise ValueError("该基准需要配置裁判模型")
         if "mnemotrace" in self.backends and self.mnemotrace is None:
             raise ValueError("缺少 mnemotrace 实例配置")
         if self.reader.max_output_tokens >= self.reader_context_tokens:
             raise ValueError("回答输出上限须小于模型上下文窗口")
         return self
+
+
+class Config(PublicConfig):
+    """定义一次评测的运行设置和本地连接配置。"""
+
+    data_dir: Path
+    reader: Model
+    judge: Model | None = None
+    mnemotrace: Memory | None = None
 
 
 def load_config(path: Path) -> Config:

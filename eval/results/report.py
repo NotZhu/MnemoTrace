@@ -1,31 +1,52 @@
 """从逐题原始记录验证运行并重算质量和成本汇总。"""
 
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from math import ceil
 from statistics import fmean
+from typing import Protocol
 
 from pydantic import ValidationError
 
-from ..benchmarks import longmemeval
-from ..benchmarks.scoring import retrieval_metrics, score_answer
-from ..benchmarks.verdict import verdict_format
-from ..config import ALL_BACKENDS, Config, Model
+from ..benchmarks.definition import BenchmarkDefinition
+from ..benchmarks.registry import benchmark_definition
+from ..benchmarks.scoring import score_answer
+from ..config import ALL_BACKENDS, ModelSettings, PublicConfig
 from ..contracts import (
     Answer,
     BackendName,
     Benchmark,
     Case,
     ContextEvidence,
+    EvaluationError,
     ModelCall,
     Retrieval,
     Score,
+    Stage,
 )
-from ..http import EvaluationError
-from .artifacts import RetainedSpace, Store
+from .artifacts import RESULT_STAGES, Event, PublicManifest, RetainedSpace, StageRecord
 from .provenance import committed_fingerprint
 
 type _StageKey = tuple[str, str, str]
+
+
+class ReportSource(Protocol):
+    """提供报告重算所需的本地状态或公开记录。"""
+
+    def report_manifest(self) -> PublicManifest: ...
+
+    def questions(self) -> Iterator[Case]: ...
+
+    def stage_keys(self) -> set[_StageKey]: ...
+
+    def get(
+        self, backend: BackendName, question: str, stage: Stage
+    ) -> StageRecord | None: ...
+
+    def events(self) -> Iterator[Event]: ...
+
+    def space_status(self) -> tuple[list[RetainedSpace], int]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +76,7 @@ class _Usage:
         if call.prompt_tokens is not None and call.completion_tokens is not None:
             self.measured += 1
 
-    def summary(self, model: Model | None) -> dict[str, int | float | None]:
+    def summary(self, model: ModelSettings | None) -> dict[str, int | float | None]:
         cost = None
         if (
             model is not None
@@ -102,19 +123,23 @@ class _BackendMetrics:
     judge: _Usage = field(default_factory=_Usage)
 
 
-def build_report(store: Store) -> dict[str, object]:
+def build_report(source: ReportSource) -> dict[str, object]:
     """验证冻结后的题目覆盖，并基于原始记录生成报告。"""
-    manifest = store.manifest
+    manifest = source.report_manifest()
+    manifest.require_current_protocol()
     config = manifest.config
     benchmark = config.benchmark
-    cases = tuple(store.questions())
+    definition = benchmark_definition(benchmark)
+    cases = tuple(source.questions())
     errors: list[str] = []
-    coverage = _check_run_coverage(store, cases, errors)
+    if error := definition.ranking_budget_error(config.backends, config.top_k):
+        errors.append(error)
+    coverage = _check_run_coverage(source, manifest, cases, errors)
     groups: dict[str, _BackendMetrics] = {
         name: _BackendMetrics() for name in config.backends
     }
-    event_failures = _summarize_events(store, coverage.expected_stages, groups, errors)
-    _recompute_questions(store, cases, groups, errors)
+    event_failures = _summarize_events(source, coverage.expected_stages, groups, errors)
+    _recompute_questions(source, config, cases, groups, errors)
 
     reader_models = {
         model for group in groups.values() for model in group.reader_models
@@ -144,8 +169,8 @@ def build_report(store: Store) -> dict[str, object]:
         "source_commit": manifest.source_commit,
         "source_verified": source_verified,
         "code_sha256": manifest.code_sha256,
-        "settings": manifest.public()["config"],
-        "verdict_format": verdict_format(benchmark),
+        "settings": config.model_dump(mode="json"),
+        "verdict_format": definition.verdict.format,
         "complete": complete,
         "publishable": publishable,
         "retained_spaces": coverage.retained_spaces,
@@ -157,40 +182,37 @@ def build_report(store: Store) -> dict[str, object]:
         "actual_reader_models": sorted(reader_models),
         "actual_judge_models": sorted(judge_models),
         "backends": {
-            name: _group_summary(config, group) for name, group in groups.items()
+            name: _group_summary(config, group, definition)
+            for name, group in groups.items()
         },
     }
-    if benchmark == "longmemeval-s":
-        result["longmemeval_judge"] = {
-            "template": "upstream",
-            "reference_model": longmemeval.REFERENCE_JUDGE,
-            "uses_reference_model": judge_models == {longmemeval.REFERENCE_JUDGE},
-        }
-    if benchmark == "locomo":
-        result["unmapped_evidence"] = [
-            {"question_id": case.id, "labels": case.reference.unmapped_evidence}
-            for case in cases
-            if case.reference.unmapped_evidence
-        ]
+    if definition.run_details is not None:
+        _merge_report_details(
+            result, definition.run_details(cases, judge_models), section="运行报告"
+        )
     return result
 
 
 def _check_run_coverage(
-    store: Store, cases: tuple[Case, ...], errors: list[str]
+    source: ReportSource,
+    manifest: PublicManifest,
+    cases: tuple[Case, ...],
+    errors: list[str],
 ) -> _RunCoverage:
-    manifest = store.manifest
+    question_ids = tuple(case.id for case in cases)
     if (
-        tuple(case.id for case in cases) != manifest.question_ids
+        question_ids != manifest.question_ids
         or len(cases) != manifest.expected_questions
+        or len(set(question_ids)) != len(question_ids)
     ):
         errors.append("实际题目清单与冻结清单不一致")
     expected_stages: set[_StageKey] = {
         (name, case.id, stage)
         for name in manifest.config.backends
         for case in cases
-        for stage in ("retrieve", "answer", "score")
+        for stage in RESULT_STAGES
     }
-    actual_stages = store.stage_keys()
+    actual_stages = source.stage_keys()
     missing_count = len(expected_stages - actual_stages)
     unexpected_count = len(actual_stages - expected_stages)
     if missing_count:
@@ -198,26 +220,24 @@ def _check_run_coverage(
     if unexpected_count:
         errors.append(f"出现 {unexpected_count} 条未声明的阶段记录")
 
-    registered_spaces = store.active()
-    retained_spaces = store.retained_spaces()
-    pending_cleanup_count = len(registered_spaces - retained_spaces.keys())
+    retained_spaces, pending_cleanup_count = source.space_status()
     if pending_cleanup_count:
         errors.append(f"有 {pending_cleanup_count} 个资源未确认清理")
     return _RunCoverage(
         expected_stages=expected_stages,
-        retained_spaces=list(retained_spaces.values()),
+        retained_spaces=retained_spaces,
         pending_cleanup_count=pending_cleanup_count,
     )
 
 
 def _summarize_events(
-    store: Store,
+    source: ReportSource,
     expected_stages: set[_StageKey],
     groups: dict[str, _BackendMetrics],
     errors: list[str],
 ) -> Counter[str]:
     failures: Counter[str] = Counter()
-    for event in store.events():
+    for event in source.events():
         name = event["backend"]
         stage = event["stage"]
         kind = event["kind"]
@@ -247,17 +267,17 @@ def _summarize_events(
 
 
 def _recompute_questions(
-    store: Store,
+    source: ReportSource,
+    config: PublicConfig,
     cases: tuple[Case, ...],
     groups: dict[str, _BackendMetrics],
     errors: list[str],
 ) -> None:
-    config = store.manifest.config
     for name in config.backends:
         group = groups[name]
         for case in cases:
             try:
-                error = _recompute_question(store, config.benchmark, name, case, group)
+                error = _recompute_question(source, config.benchmark, name, case, group)
             except (EvaluationError, ValidationError):
                 error = f"{name}/{case.id} 的阶段记录无效"
             if error is not None:
@@ -265,22 +285,23 @@ def _recompute_questions(
 
 
 def _recompute_question(
-    store: Store,
+    source: ReportSource,
     benchmark: Benchmark,
     name: BackendName,
     case: Case,
     group: _BackendMetrics,
 ) -> str | None:
+    definition = benchmark_definition(benchmark)
     if case.reference.has_retrieval_labels:
         group.retrieval_eligible += 1
     retrieval_record, answer_record, score_record = (
-        store.get(name, case.id, stage) for stage in ("retrieve", "answer", "score")
+        source.get(name, case.id, stage) for stage in ("retrieve", "answer", "score")
     )
     if retrieval_record is None:
         return None
     retrieved = Retrieval.model_validate(retrieval_record.payload)
     group.latency_seconds["retrieve"].append(retrieval_record.seconds)
-    metrics = retrieval_metrics(benchmark, case, retrieved)
+    metrics = definition.retrieval_metrics(case, retrieved)
     if metrics is not None:
         group.retrieval_mapped += 1
         for metric, value in metrics.items():
@@ -306,6 +327,7 @@ def _recompute_question(
         answer,
         judge=stored.judge,
         full=name == "full-context",
+        retrieval_metrics=metrics,
     )
     if score != stored:
         return f"{name}/{case.id} 的评分与原始输出不一致"
@@ -313,7 +335,7 @@ def _recompute_question(
     group.categories[score.category].append(score.correct)
     if score.context_evidence is not None:
         group.context_evidence.append(score.context_evidence)
-    if not (benchmark == "locomo" and score.abstention):
+    if not score.abstention or definition.include_abstentions_in_accuracy:
         group.qa_results.append(score.correct)
     if score.abstention:
         group.abstentions.append(score.correct)
@@ -323,7 +345,9 @@ def _recompute_question(
     return None
 
 
-def _group_summary(config: Config, group: _BackendMetrics) -> dict[str, object]:
+def _group_summary(
+    config: PublicConfig, group: _BackendMetrics, definition: BenchmarkDefinition
+) -> dict[str, object]:
     summary: dict[str, object] = {
         "qa": _accuracy(group.qa_results),
         "abstention": _accuracy(group.abstentions),
@@ -353,14 +377,24 @@ def _group_summary(config: Config, group: _BackendMetrics) -> dict[str, object]:
         "judge_usage": group.judge.summary(config.judge),
         "write_and_embedding_cost_usd": None,
     }
-    if config.benchmark == "longmemeval-s":
-        summary["task_averaged_accuracy"] = longmemeval.task_averaged_accuracy(
-            group.categories
-        )
-        summary["context_evidence_coverage"] = longmemeval.summarize_context_evidence(
-            group.context_evidence, group.retrieval_eligible
+    if definition.group_details is not None:
+        _merge_report_details(
+            summary,
+            definition.group_details(
+                group.categories, group.context_evidence, group.retrieval_eligible
+            ),
+            section="对照组报告",
         )
     return summary
+
+
+def _merge_report_details(
+    report: dict[str, object], details: dict[str, object], *, section: str
+) -> None:
+    if conflicts := report.keys() & details.keys():
+        fields = ", ".join(sorted(conflicts))
+        raise EvaluationError(f"{section}的基准扩展使用了保留字段 {fields}")
+    report.update(details)
 
 
 def _accuracy(values: list[bool]) -> dict[str, int | float | None]:

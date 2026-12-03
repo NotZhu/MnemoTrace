@@ -2,7 +2,7 @@
 
 本指南面向运行评测、复核结果或发布评测记录的维护者。评测覆盖 LongMemEval-S、LoCoMo 和 PersonaMem v2，报告问答正确率、适用的检索与证据覆盖指标、各阶段时延，以及回答和裁判模型的用量与估算费用。
 
-正式评测在同一次运行中比较 MnemoTrace、全文输入和原文 BM25。运行清单记录题目清单、数据版本、评测协议、模型配置和源码指纹。公开发布前，使用 `validate --for-publication` 核验全量覆盖、逐题评分、空间清理和源码版本。
+正式评测在同一次运行中比较 MnemoTrace、全文输入和原文 BM25。运行清单记录题目清单、数据版本、评测协议、模型配置和源码指纹。公开发布前，用 `export` 生成公开包，再用 `validate --for-publication` 核验包内数据、全量覆盖、逐题评分、空间清理状态和源码版本。
 
 ## 评测范围与对照组
 
@@ -14,7 +14,7 @@
 
 同一运行中的各组共用题目清单、回答模型、提示模板、tokenizer 和评分规则。两个召回组共用候选上限 `top_k` 和回答证据预算 `evidence_tokens`，默认分别为 20 和 4,096 token。排名指标使用原始候选，证据覆盖使用实际进入回答提示的文本。
 
-MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时区的原始日期按 UTC 解释。PersonaMem v2 的召回只接收题干，回答阶段按固定顺序提供四个选项。历史中的 `system` 消息以 `[system]` 标记写入 MnemoTrace。
+MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时区的原始日期按 UTC 解释。LoCoMo 日期使用固定的英文月份和 `AM/PM` 规则解析。PersonaMem v2 的召回只接收题干，回答阶段按固定顺序提供四个选项。历史中的 `system` 消息以 `[system]` 标记写入 MnemoTrace。
 
 ## 快速开始
 
@@ -49,6 +49,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader_context_tokens` 记录回答模型上下文窗口。 |
 | `[judge]` | LongMemEval-S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
+| `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
 
 LongMemEval-S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口时，可在对应模型段设置 `disable_thinking = "deepseek"`。 [配置模板](longmemeval.example.toml)
@@ -72,6 +73,8 @@ LongMemEval-S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写�
 
 排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`mnemotrace-eval-1` 的 `retrieve.jsonl` 使用 `payload.is_ranked` 和 `payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
 
+LongMemEval-S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
+
 LongMemEval-S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。只保留部分文本的候选单列，逐题覆盖写入 `score.jsonl`。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
 
 ### 时延、费用与失败
@@ -94,21 +97,31 @@ LongMemEval-S 另报 `context_evidence_coverage`，包括全文组。一个金�
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令仅接受按当前协议创建的运行目录。将下面的 `<run_id>` 替换为运行输出的 ID。`validate` 在本地从 SQLite 重算并输出报告。`report` 同时刷新运行目录中的导出文件和 `report.json`。
+评测命令仅接受当前评测协议。将下面的 `<run_id>` 替换为运行输出的 ID。`validate --run-dir` 在本地从 SQLite 重算并输出报告。`report` 同时刷新运行目录中的导出文件和 `report.json`。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"
 uv run --locked python -m eval report --run-dir ".artifacts/eval/<run_id>"
-uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>" --for-publication
 ```
 
 | 状态字段 | 含义 |
 | --- | --- |
 | `complete` | 当前清单内的阶段记录齐全，评分和响应模型检查通过，剩余空间均为主动保留。 |
 | `source_verified` | 记录的 Git 提交能还原与运行清单一致的源码指纹。 |
-| `publishable` | 运行完整，同次三组覆盖该基准的全量题目，本次空间均已清理，且源码指纹可核验。 |
+| `publishable` | 运行满足导出门槛。运行完整，同次三组覆盖该基准的全量题目，本次空间均已清理，且源码指纹可核验。 |
 
-发布前，按数据许可和仓库规则人工复核拟公开的脱敏清单、逐题 JSONL 与报告，尤其是原始模型响应和证据文本。 [发布校验实现](results/report.py) · [仓库评测规则](../AGENTS.md#验证与评测)
+### 导出与校验公开包
+
+`export` 从符合门槛的运行生成一份独立快照，写完所有文件后提交到运行目录下的新子目录，并输出 `bundle_dir`。把该路径填入第二条命令，也可以把整个公开包复制到其他位置校验。
+
+```sh
+uv run --locked python -m eval export --run-dir ".artifacts/eval/<run_id>"
+uv run --locked python -m eval validate --for-publication "<bundle_dir>"
+```
+
+公开包包含脱敏的 `manifest.json`、五份 JSONL、`report.json`，以及 `bundle.json`。`bundle.json` 记录公开包格式版本、运行 ID、登记空间数量、各文件的 SHA-256 和记录数。校验只读公开包及本地 Git 提交，逐题检查阶段覆盖与已保存评分，重算并核对包内报告。接收者须在含有所记录 Git 提交的仓库环境中运行校验。每次导出生成新的公开目录，续跑后可导出新的快照。
+
+发布前，按数据许可和仓库规则人工复核公开包中的原始模型响应和证据文本。公开包的校验和用于检查归档内容的一致性。 [发布包实现](results/bundle.py) · [仓库评测规则](../AGENTS.md#验证与评测)
 
 ## 续跑与空间清理
 
@@ -129,6 +142,7 @@ uv run --locked python -m eval cleanup --run-dir ".artifacts/eval/<run_id>"
 ## 代码导航
 
 - 命令解析、预检、执行和续跑入口。 [命令入口](__main__.py) · [运行流程](runner.py)
-- 数据集加载、各基准的评分规则和判分格式。 [基准模块](benchmarks/) · [判分格式](benchmarks/verdict.py)
-- 三种对照组的上下文来源和统一的回答输入。 [评测后端](backends.py) · [回答模块](reader.py)
+- 静态注册表指向各基准定义。新增基准时，基准类型、注册表和数据锁使用同一名称。每个基准声明数据加载、判分、排名截断、适用的 BM25 切块和报告指标。基准扩展字段须与所在报告的核心字段名称互异。 [基准注册表](benchmarks/registry.py) · [基准定义](benchmarks/definition.py)
+- 全文与 BM25 的原文候选、MnemoTrace 的 HTTP 请求和统一的回答输入。 [本地对照组](backends.py) · [MnemoTrace HTTP 适配器](mnemotrace.py) · [回答模块](reader.py)
+- 远端空间的登记、回执恢复与清理。确认清理后，SQLite 在同一事务中撤销登记并保存清理事件。 [评测空间生命周期](spaces.py) · [本地记录](results/artifacts.py)
 - 逐题记录、源码指纹和报告重算。 [结果模块](results/) · [离线评测测试](../tests/eval/)

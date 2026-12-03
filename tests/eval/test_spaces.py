@@ -1,6 +1,8 @@
 """验证评测空间的登记、清理、复用与重建。"""
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import httpx
 import pytest
 
 from eval import __main__ as cli
-from eval import backends
+from eval import mnemotrace
 from eval.benchmarks.data import Dataset
 from eval.config import Config
 from eval.contracts import (
@@ -16,6 +18,7 @@ from eval.contracts import (
     Retrieval,
     Session,
     Turn,
+    scoped_name,
 )
 from eval.results.artifacts import IngestRecord, Store
 from eval.results.report import build_report
@@ -57,6 +60,129 @@ def test_cleanup_retries_pending_space(
         assert not store.active() and build_report(store)["complete"]
 
 
+def test_cleanup_retries_if_local_confirmation_cannot_commit(
+    tmp_path: Path, config: Config, dataset: Dataset
+) -> None:
+    """本地清理事件提交失败时保留登记，按原空间 ID 重试。"""
+    manifest = make_manifest(config, dataset, dataset.cases)
+    scope = scoped_name(manifest.id, "history")
+    api = FakeEvalApi(spaces={SPACE_ID: scope})
+    with (
+        httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
+        Store.create(tmp_path, manifest, dataset.cases) as store,
+        closing(sqlite3.connect(store.directory / "run.sqlite3")) as db,
+    ):
+        store.acquire("mnemotrace", "history", uncertain=True)
+        store.confirm_space("mnemotrace", "history", SPACE_ID)
+        db.execute("""
+            CREATE TRIGGER fail_cleanup_audit BEFORE INSERT ON events
+            WHEN NEW.stage = 'cleanup' AND NEW.kind = 'succeeded'
+            BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="fixture audit failure"):
+            cleanup(store, client)
+        assert not api.spaces
+        assert (
+            store.registered_spaces("mnemotrace", ("history",))["history"].space_id
+            == SPACE_ID
+        )
+
+        db.execute("DROP TRIGGER fail_cleanup_audit")
+        cleanup(store, client)
+        assert not store.active()
+        assert [event["kind"] for event in store.events()] == ["requested", "succeeded"]
+
+
+@pytest.mark.parametrize(
+    ("budget", "response_seconds", "first_status", "polls", "phase_caps", "succeeded"),
+    [
+        (0.25, 0.0, 200, (), (), False),
+        (1.5, 0.75, 200, (1.0,), (0.5,), False),
+        (1.25, 0.25, 503, (1.0,), (0.25,), False),
+        (3.25, 0.5, 503, (1.0, 2.5), (2.25, 0.75), True),
+    ],
+    ids=("before-first-poll", "late-success", "retry-at-deadline", "retry-in-budget"),
+)
+def test_write_polling_deadline(
+    tmp_path: Path,
+    config: Config,
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: float,
+    response_seconds: float,
+    first_status: int,
+    polls: tuple[float, ...],
+    phase_caps: tuple[float, ...],
+    succeeded: bool,
+) -> None:
+    """走实际写入和回收入口，以虚拟时钟验证轮询截止。"""
+    config = config.model_copy(
+        update={"backends": ("mnemotrace",), "write_timeout_seconds": budget}
+    )
+    api = FakeEvalApi(fail_recall=False, fail_delete=not succeeded)
+    now = 0.0
+    poll_times: list[float] = []
+    poll_timeouts: list[dict[str, float | None]] = []
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/remember"):
+            return httpx.Response(
+                202, json={"operation_id": OPERATION_ID, "status": "queued"}
+            )
+        if request.url.path.endswith(f"/operations/{OPERATION_ID}"):
+            poll_times.append(now)
+            poll_timeouts.append(request.extensions["timeout"])
+            if len(poll_times) == 1:
+                advance(response_seconds)
+                if first_status != 200:
+                    return httpx.Response(first_status)
+        return api.handle(request)
+
+    monkeypatch.setattr(mnemotrace, "monotonic", lambda: now)
+    monkeypatch.setattr(mnemotrace, "sleep", advance)
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(handle),
+            timeout=httpx.Timeout(2.0, connect=0.75, pool=None),
+        ) as client,
+        Store.create(
+            tmp_path, make_manifest(config, dataset, dataset.cases), dataset.cases
+        ) as store,
+    ):
+        execute(store, dataset, reader_for(config), client)
+        assert tuple(poll_times) == polls
+        assert poll_timeouts == [
+            {
+                "connect": min(0.75, cap),
+                "read": min(2.0, cap),
+                "write": min(2.0, cap),
+                "pool": cap,
+            }
+            for cap in phase_caps
+        ]
+        assert store.has("mnemotrace", "q1", "retrieve") is succeeded
+        ingest_failures = [
+            event["value"]
+            for event in store.events()
+            if event["stage"] == "ingest" and event["kind"] == "failed"
+        ]
+        if succeeded:
+            assert not ingest_failures and not store.active()
+        else:
+            assert now == (polls[0] + response_seconds if polls else budget)
+            assert ingest_failures == [
+                {
+                    "error": "写入任务等待超时",
+                    "raw": {"operation_id": OPERATION_ID, "status": "queued"},
+                }
+            ]
+            assert store.active() == {("mnemotrace", "history")}
+
+
 def test_cleanup_lists_registered_spaces_once_per_attempt(
     tmp_path: Path, config: Config, dataset: Dataset
 ) -> None:
@@ -67,7 +193,7 @@ def test_cleanup_lists_registered_spaces_once_per_attempt(
     )
     manifest = make_manifest(config, dataset, cases, keep_spaces=True)
     spaces = {
-        f"{i:032x}": backends.scoped_name(manifest.id, case.history_id)
+        f"{i:032x}": scoped_name(manifest.id, case.history_id)
         for i, case in enumerate(cases, 1)
     }
     retained_id = f"{250:032x}"
@@ -140,7 +266,7 @@ def test_cleanup_leaves_ambiguous_name_registered(
 ) -> None:
     """多个同名空间无法确认归属，清理保留待处理登记。"""
     manifest = make_manifest(config, dataset, dataset.cases)
-    scope = backends.scoped_name(manifest.id, "history")
+    scope = scoped_name(manifest.id, "history")
     api = FakeEvalApi(spaces={SPACE_ID: scope, OTHER_SPACE_ID: scope})
     with (
         httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
@@ -169,7 +295,7 @@ def test_mnemotrace_cleanup_recovers_late_space(
     cases = preflight(config, dataset, reader)
     manifest = make_manifest(config, dataset, cases)
     api = FakeEvalApi(fail_recall=False)
-    scope = backends.scoped_name(manifest.id, "history")
+    scope = scoped_name(manifest.id, "history")
     delete_paths: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -261,7 +387,7 @@ def test_resume_keeps_shared_space_after_recall_was_saved(
         cases=cases,
     )
     manifest = make_manifest(config, dataset, cases, keep_spaces=True)
-    scope = backends.scoped_name(manifest.id, first.history_id)
+    scope = scoped_name(manifest.id, first.history_id)
     with Store.create(tmp_path, manifest, cases) as store:
         directory = store.directory
         store.acquire("mnemotrace", first.history_id)

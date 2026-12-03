@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 
 from .config import Endpoint, Model
-from .contracts import Completion, ModelCall
+from .contracts import Completion, EvaluationError, ModelCall
 
 _JSON = TypeAdapter(JsonValue)
 
@@ -23,14 +23,6 @@ def _redact(value: JsonValue, key: str) -> JsonValue:
             for name, item in value.items()
         }
     return value
-
-
-class EvaluationError(RuntimeError):
-    """表示可记录、可恢复的评测执行错误。"""
-
-    def __init__(self, message: str, *, raw: JsonValue = None) -> None:
-        super().__init__(message)
-        self.raw = raw
 
 
 class RequestFailed(EvaluationError):
@@ -69,11 +61,21 @@ class Http:
         key: str | None = None,
         expected: tuple[int, ...] = (200,),
         observe: Callable[[int | None, JsonValue], None] | None = None,
+        timeout_limit_seconds: float | None = None,
     ) -> JsonValue:
-        """验证状态和 JSON 响应，记录无敏感内容的错误。"""
+        """验证状态和 JSON 响应，按需缩短各传输阶段的超时。"""
         headers = self._headers.copy()
         if key is not None:
             headers["Idempotency-Key"] = key
+        timeout = self._client.timeout
+        if timeout_limit_seconds is not None:
+            phase_limits = {
+                phase: timeout_limit_seconds
+                if limit is None
+                else min(limit, timeout_limit_seconds)
+                for phase, limit in timeout.as_dict().items()
+            }
+            timeout = httpx.Timeout(**phase_limits)
         try:
             response = self._client.request(
                 method,
@@ -81,6 +83,7 @@ class Http:
                 json=body,
                 params=params,
                 headers=headers,
+                timeout=timeout,
                 follow_redirects=False,
             )
         except httpx.RequestError:

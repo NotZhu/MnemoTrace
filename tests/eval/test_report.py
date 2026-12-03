@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -10,17 +11,17 @@ from filelock import Timeout
 
 from eval import __main__ as cli
 from eval import runner
-from eval.benchmarks import longmemeval
+from eval.benchmarks import longmemeval, registry
 from eval.benchmarks.data import Dataset
 from eval.config import Config
 from eval.contracts import (
     Case,
+    EvaluationError,
     Evidence,
     Reference,
     Retrieval,
     Score,
 )
-from eval.http import EvaluationError
 from eval.results import provenance, report
 from eval.results.artifacts import Store
 from eval.results.report import build_report
@@ -134,6 +135,80 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                     Retrieval.model_validate(first.payload),
                     0,
                 )
+
+
+@pytest.mark.parametrize(
+    ("hook", "conflicting"),
+    [
+        ("run_details", {"complete": True, "publishable": True}),
+        ("group_details", {"qa": {}}),
+    ],
+)
+def test_report_rejects_extensions_that_overwrite_core_fields(
+    tmp_path: Path,
+    config: Config,
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    hook: str,
+    conflicting: dict[str, object],
+) -> None:
+    definition = registry.benchmark_definition(config.benchmark)
+    if hook == "run_details":
+        modified = replace(definition, run_details=lambda *_: conflicting)
+    else:
+        modified = replace(definition, group_details=lambda *_: conflicting)
+    monkeypatch.setitem(registry._BENCHMARKS, config.benchmark, modified)
+
+    with (
+        Store.create(
+            tmp_path, make_manifest(config, dataset, dataset.cases), dataset.cases
+        ) as store,
+        pytest.raises(EvaluationError, match="保留字段.*" + min(conflicting)),
+    ):
+        build_report(store)
+
+
+@pytest.mark.parametrize("missing_answer", [False, True])
+def test_report_calculates_retrieval_metrics_once_per_question(
+    tmp_path: Path,
+    config: Config,
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_answer: bool,
+) -> None:
+    config = config.model_copy(update={"backends": ("bm25",)})
+    api = FakeEvalApi()
+    definition = registry.benchmark_definition(config.benchmark)
+    ranking = definition.ranking
+    assert ranking is not None
+    calls = 0
+
+    def count_ranking(
+        gold: set[str], evidence: tuple[Evidence, ...], cutoffs: tuple[int, ...]
+    ) -> dict[str, float]:
+        nonlocal calls
+        calls += 1
+        return ranking.score(gold, evidence, cutoffs)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
+        Store.create(
+            tmp_path, make_manifest(config, dataset, dataset.cases), dataset.cases
+        ) as store,
+    ):
+        execute(store, dataset, reader_for(config), client)
+        if missing_answer:
+            store.rewind("answer")
+        monkeypatch.setitem(
+            registry._BENCHMARKS,
+            config.benchmark,
+            replace(definition, ranking=replace(ranking, score=count_ranking)),
+        )
+        result = json.loads(json.dumps(build_report(store)))
+
+    assert calls == len(dataset.cases)
+    assert result["complete"] == (not missing_answer)
+    assert result["backends"]["bm25"]["retrieval"]["recall_all@5"] == 1.0
 
 
 def test_context_evidence_reports_cutoff_from_actual_input(
@@ -258,10 +333,10 @@ def test_report_rejects_score_that_differs_from_recomputation(
     assert group["scored_questions"] == 0 and "score" not in group["latency"]
 
 
-def test_locomo_reports_unmapped_labels_without_losing_qa(
+def test_locomo_reports_unmapped_labels_and_adversarial_accuracy(
     tmp_path: Path, config: Config, dataset: Dataset
 ) -> None:
-    """无法映射的证据单列，题目仍计入问答分母。"""
+    """证据无法映射的可答题仍计入主问答指标，对抗题单列。"""
     config = config.model_copy(update={"benchmark": "locomo", "backends": ("bm25",)})
     original = dataset.cases[0]
     case = Case(
@@ -270,14 +345,23 @@ def test_locomo_reports_unmapped_labels_without_losing_qa(
         original.query,
         Reference("single-hop", "SECRET-GOLD", ("t1",), unmapped_evidence=("t1; t9",)),
     )
-    dataset = Dataset(dataset.release, (case,), dataset.histories)
+    adversarial = Case(
+        "adversarial",
+        original.history_id,
+        original.query,
+        Reference("adversarial", "SECRET-GOLD", abstention=True),
+    )
+    cases = (case, adversarial)
+    dataset = Dataset(
+        dataset.release.model_copy(update={"question_count": len(cases)}),
+        cases,
+        dataset.histories,
+    )
     api = FakeEvalApi()
     reader = reader_for(config)
     with (
         httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
-        Store.create(
-            tmp_path, make_manifest(config, dataset, (case,)), (case,)
-        ) as store,
+        Store.create(tmp_path, make_manifest(config, dataset, cases), cases) as store,
     ):
         execute(store, dataset, reader, client)
         result = json.loads(json.dumps(build_report(store)))
@@ -286,9 +370,12 @@ def test_locomo_reports_unmapped_labels_without_losing_qa(
     assert result["unmapped_evidence"] == [
         {"question_id": case.id, "labels": ["t1; t9"]}
     ]
-    assert result["backends"]["bm25"]["qa"]["questions"] == 1
-    assert result["backends"]["bm25"]["retrieval"] is None
-    assert result["backends"]["bm25"]["evidence_coverage"]["eligible"] == 0
+    group = result["backends"]["bm25"]
+    assert group["qa"]["questions"] == 1
+    assert group["abstention"]["questions"] == 1
+    assert group["scored_questions"] == 2
+    assert group["retrieval"] is None
+    assert group["evidence_coverage"]["eligible"] == 0
 
 
 @pytest.mark.parametrize(
@@ -379,7 +466,7 @@ def test_longmemeval_report_requires_three_groups_and_macro_average(
     args = ["eval", "validate", "--run-dir", str(directory)]
     monkeypatch.setattr("sys.argv", args)
     assert cli.main() == 0
-    monkeypatch.setattr("sys.argv", [*args, "--for-publication"])
+    monkeypatch.setattr("sys.argv", ["eval", "export", "--run-dir", str(directory)])
     assert cli.main() == (0 if publishable else 1)
 
 
