@@ -83,7 +83,7 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                 persisted["backends"]["mnemotrace"]["retrieval"]["recall_all@5"] == 1.0
             )
             assert persisted["backends"]["bm25"]["retrieval"]["recall_all@5"] == 1.0
-            assert persisted["protocol_version"] == "mnemotrace-eval-1"
+            assert persisted["protocol_version"] == "mnemotrace-eval-2"
             rows = (
                 (directory / "retrieve.jsonl").read_text(encoding="utf-8").splitlines()
             )

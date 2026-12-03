@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 
-PROTOCOL_VERSION = "mnemotrace-eval-1"
+PROTOCOL_VERSION = "mnemotrace-eval-2"
 EVIDENCE_SEPARATOR = "\n\n"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]

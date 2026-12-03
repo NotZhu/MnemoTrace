@@ -5,12 +5,14 @@ import os
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
+from functools import wraps
 from pathlib import Path
 from tempfile import mkstemp
-from typing import Literal, Self, TextIO, TypedDict
+from typing import Concatenate, Literal, Self, TextIO, TypedDict
 from uuid import uuid4
 
 from filelock import FileLock
@@ -120,6 +122,21 @@ class RetainedSpace(TypedDict):
     space_id: str
 
 
+def _on_sqlite_thread[**P, T](
+    method: Callable[Concatenate["Store", P], T],
+) -> Callable[Concatenate["Store", P], T]:
+    """并发评测期间将整个存储操作交给同一个 SQLite 线程。"""
+
+    @wraps(method)
+    def call(store: "Store", /, *args: P.args, **kwargs: P.kwargs) -> T:
+        if store._execution is None:
+            return method(store, *args, **kwargs)
+        executor, worker_store = store._execution
+        return executor.submit(method, worker_store, *args, **kwargs).result()
+
+    return call
+
+
 class Store:
     """用事务提交单题阶段结果和待回收资源。"""
 
@@ -129,6 +146,25 @@ class Store:
         self.directory = directory
         self._db = db
         self.manifest = manifest
+        self._execution: tuple[ThreadPoolExecutor, Store] | None = None
+
+    @contextmanager
+    def during_execution(self) -> Iterator[None]:
+        """在运行目录锁内启用线程专属连接，退出前等待连接关闭。"""
+        assert self._execution is None
+        resources = ExitStack()
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="eval-sqlite"
+        ) as executor:
+            try:
+                db = executor.submit(
+                    resources.enter_context, _connection(self.directory / "run.sqlite3")
+                ).result()
+                self._execution = executor, Store(self.directory, db, self.manifest)
+                yield
+            finally:
+                self._execution = None
+                executor.submit(resources.close).result()
 
     @classmethod
     @contextmanager
@@ -208,6 +244,7 @@ class Store:
         for (raw,) in self._db.execute("SELECT value FROM questions ORDER BY position"):
             yield _CASE.validate_json(raw)
 
+    @_on_sqlite_thread
     def get(
         self, backend: BackendName, question: str, stage: Stage
     ) -> StageRecord | None:
@@ -218,6 +255,7 @@ class Store:
         ).fetchone()
         return StageRecord.model_validate_json(row[0]) if row is not None else None
 
+    @_on_sqlite_thread
     def put(
         self,
         backend: BackendName,
@@ -238,6 +276,7 @@ class Store:
                 (backend, question, stage, value, space_id),
             )
 
+    @_on_sqlite_thread
     def event(
         self,
         backend: BackendName,
@@ -262,6 +301,7 @@ class Store:
         assert sequence is not None
         return sequence
 
+    @_on_sqlite_thread
     def record_ingest(
         self, backend: BackendName, history: str, receipt: IngestRecord
     ) -> None:
@@ -282,6 +322,7 @@ class Store:
                 if cursor.rowcount != 1:
                     raise ValueError("已写入空间缺少已确认的资源登记")
 
+    @_on_sqlite_thread
     def space_resume_states(self, backend: BackendName) -> dict[str, SpaceResumeState]:
         """批量识别已登记空间的续跑状态，缺少登记的历史不出现在结果中。"""
         rows = self._db.execute(
@@ -296,6 +337,7 @@ class Store:
             for history, retained in rows
         }
 
+    @_on_sqlite_thread
     def retained_ingest(self, backend: BackendName, history: str) -> IngestRecord:
         """读取可恢复空间的写入回执，并核对登记的空间 ID。"""
         row = self._db.execute(
@@ -362,6 +404,7 @@ class Store:
         """追加模型响应，供审计和累计用量使用。"""
         self.event(backend, question, stage, "model_call", _record_payload(call))
 
+    @_on_sqlite_thread
     def acquire(
         self, backend: BackendName, history: str, *, uncertain: bool = False
     ) -> None:
@@ -372,6 +415,7 @@ class Store:
                 (backend, history, uncertain),
             )
 
+    @_on_sqlite_thread
     def request_cleanup(self, backend: BackendName, histories: Iterable[str]) -> None:
         """一次提交本批清理请求，删除结果未知时也能继续回收。"""
         self._invalidate_report("清理结果待确认")
@@ -387,6 +431,7 @@ class Store:
                 if changed.rowcount:
                     self._insert_event(backend, history, "cleanup", "requested", "null")
 
+    @_on_sqlite_thread
     def registered_spaces(
         self, backend: BackendName, histories: Iterable[str]
     ) -> dict[str, RegisteredSpace]:
@@ -403,6 +448,7 @@ class Store:
             for history, space_id, uncertain in rows
         }
 
+    @_on_sqlite_thread
     def confirm_space(
         self, backend: BackendName, history: str, space_id: ResourceId
     ) -> None:
@@ -418,6 +464,7 @@ class Store:
             if changed.rowcount != 1:
                 raise ValueError("空间 ID 与资源登记不一致")
 
+    @_on_sqlite_thread
     def complete_cleanup(self, backend: BackendName, history: str, scope: str) -> None:
         """原子撤销资源登记并记录已确认的清理结果。"""
         with self._db:

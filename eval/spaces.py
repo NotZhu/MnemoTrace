@@ -12,6 +12,7 @@ from .contracts import EvaluationError, ResourceId, scoped_name
 from .mnemotrace import MnemoTrace, PreparedSpace
 from .results.artifacts import IngestRecord, Store
 from .retrieval import PendingHistory, record_retrievals
+from .scheduling import EvaluationWork
 
 _BACKEND: Literal["mnemotrace"] = "mnemotrace"
 
@@ -58,29 +59,55 @@ class RunSpaces:
         finally:
             self.cleanup(include_retained=False)
 
-    def retrieve(self, histories: Iterable[PendingHistory]) -> None:
+    def retrieve(
+        self, histories: Iterable[PendingHistory], work: EvaluationWork
+    ) -> None:
         """为待召回题目恢复或写入历史，保存结果后按策略回收空间。"""
         backend = self._backend
         if backend is None:
             raise EvaluationError("MnemoTrace 账号尚未核对")
         states = self._store.space_resume_states(_BACKEND)
-        for history in histories:
-            state = states.get(history.id)
-            if state == "pending_cleanup":
-                continue
-            with self._prepare(backend, history, retained=state == "retained") as space:
-                if space is not None:
-                    record_retrievals(
-                        self._store,
-                        _BACKEND,
-                        history.cases,
-                        partial(backend.retrieve, space),
-                        space_id=space.space_id,
-                    )
+        work.retrieve_histories(
+            partial(
+                self._retrieve_history,
+                backend,
+                history,
+                work,
+                retained=states.get(history.id) == "retained",
+            )
+            for history in histories
+            if states.get(history.id) != "pending_cleanup"
+        )
+
+    def _retrieve_history(
+        self,
+        backend: MnemoTrace,
+        history: PendingHistory,
+        work: EvaluationWork,
+        *,
+        retained: bool,
+    ) -> None:
+        if work.stopped:
+            return
+        with self._prepare(backend, history, work, retained=retained) as space:
+            if space is not None:
+                record_retrievals(
+                    self._store,
+                    _BACKEND,
+                    history.cases,
+                    partial(backend.retrieve, space),
+                    work=work,
+                    space_id=space.space_id,
+                )
 
     @contextmanager
     def _prepare(
-        self, backend: MnemoTrace, history: PendingHistory, *, retained: bool
+        self,
+        backend: MnemoTrace,
+        history: PendingHistory,
+        work: EvaluationWork,
+        *,
+        retained: bool,
     ) -> Iterator[PreparedSpace | None]:
         store = self._store
         scope = scoped_name(store.manifest.id, history.id)
@@ -110,6 +137,9 @@ class RunSpaces:
                 yield None
                 return
 
+        if work.stopped:
+            yield None
+            return
         store.acquire(_BACKEND, history.id, uncertain=True)
         try:
             start = monotonic()
@@ -118,9 +148,13 @@ class RunSpaces:
                     scope,
                     history.sessions,
                     on_created=partial(store.confirm_space, _BACKEND, history.id),
+                    stop_requested=lambda: work.stopped,
                 )
             except EvaluationError as exc:
                 self._failed(history.id, "ingest", exc)
+                yield None
+                return
+            if prepared is None:
                 yield None
                 return
             store.record_ingest(

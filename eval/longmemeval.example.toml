@@ -6,6 +6,9 @@ tokenizer = "o200k_base"
 top_k = 20
 evidence_tokens = 4096
 max_body_bytes = 131072
+history_concurrency = 1 # 五题并发试跑时设为 5
+answer_score_concurrency = 2
+answer_score_queue_capacity = 10
 # question_ids = ["上游题目 ID"]
 
 [reader]

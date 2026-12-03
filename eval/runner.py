@@ -28,6 +28,7 @@ from .reader import Reader
 from .results.artifacts import IngestRecord, Manifest, Store, run_id
 from .results.provenance import code_fingerprint, source_commit
 from .retrieval import PendingHistory, record_retrievals
+from .scheduling import EvaluationWork
 from .spaces import RunSpaces
 
 
@@ -120,24 +121,26 @@ def _failed(
 
 
 def _pending_histories(
-    store: Store,
-    backend: BackendName,
     dataset: Dataset,
     histories: dict[str, list[Case]],
+    missing: set[str],
 ) -> Iterator[PendingHistory]:
     for history_id, cases in histories.items():
-        missing = tuple(
-            case for case in cases if not store.has(backend, case.id, "retrieve")
-        )
-        if missing:
-            yield PendingHistory(history_id, dataset.histories[history_id], missing)
+        pending = tuple(case for case in cases if case.id in missing)
+        if pending:
+            yield PendingHistory(history_id, dataset.histories[history_id], pending)
 
 
 def _retrieve_original(
-    store: Store, backend: OriginalHistory, histories: Iterable[PendingHistory]
+    store: Store,
+    backend: OriginalHistory,
+    histories: Iterable[PendingHistory],
+    work: EvaluationWork,
 ) -> None:
     name = backend.name
     for history in histories:
+        if work.stopped:
+            break
         scope = scoped_name(store.manifest.id, history.id)
         start = monotonic()
         try:
@@ -157,7 +160,7 @@ def _retrieve_original(
             ),
         )
         record_retrievals(
-            store, name, history.cases, partial(backend.retrieve, prepared)
+            store, name, history.cases, partial(backend.retrieve, prepared), work=work
         )
 
 
@@ -165,15 +168,14 @@ def _answer_and_score(
     store: Store,
     name: BackendName,
     case: Case,
+    *,
     reader: Reader,
     chat: Chat,
     judge: Chat | None,
 ) -> None:
-    if store.has(name, case.id, "score"):
-        return
     entry = store.get(name, case.id, "retrieve")
     if entry is None:
-        return
+        raise ValueError("答评队列中的题目缺少已提交的召回结果")
     retrieved = Retrieval.model_validate(entry.payload)
     cached = store.get(name, case.id, "answer")
     if cached is None:
@@ -231,7 +233,8 @@ def execute(
     histories: dict[str, list[Case]] = defaultdict(list)
     for case in cases:
         histories[case.history_id].append(case)
-    with spaces.during_run():
+    stages = store.stage_keys()
+    with spaces.during_run(), store.during_execution():
         chat = Chat(Http(client, "回答模型", config.reader), config.reader)
         definition = benchmark_definition(config.benchmark)
         judge = (
@@ -239,14 +242,29 @@ def execute(
             if definition.requires_judge and config.judge is not None
             else None
         )
-        for name in config.backends:
-            if store.needs_stage(name, "retrieve"):
-                pending = _pending_histories(store, name, dataset, histories)
-                if name == "mnemotrace":
-                    spaces.retrieve(pending)
-                else:
-                    _retrieve_original(
-                        store, build_original_backend(name, config), pending
-                    )
-            for case in cases:
-                _answer_and_score(store, name, case, reader, chat, judge)
+        work = EvaluationWork(
+            config,
+            partial(_answer_and_score, store, reader=reader, chat=chat, judge=judge),
+        )
+        with work.consuming():
+            for name in config.backends:
+                missing: set[str] = set()
+                awaiting_score: list[Case] = []
+                for case in cases:
+                    if (name, case.id, "retrieve") not in stages:
+                        missing.add(case.id)
+                    elif (name, case.id, "score") not in stages:
+                        awaiting_score.append(case)
+                with work.submitting_saved_retrievals(name, awaiting_score):
+                    if missing and not work.stopped:
+                        pending = _pending_histories(dataset, histories, missing)
+                        if name == "mnemotrace":
+                            spaces.retrieve(pending, work)
+                        else:
+                            _retrieve_original(
+                                store,
+                                build_original_backend(name, config),
+                                pending,
+                                work,
+                            )
+                work.drain()

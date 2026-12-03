@@ -209,8 +209,9 @@ class MnemoTrace:
         history: tuple[Session, ...],
         *,
         on_created: Callable[[ResourceId], None],
-    ) -> PreparedSpace:
-        """按历史顺序写入，等待后台发布后建立来源映射。"""
+        stop_requested: Callable[[], bool],
+    ) -> PreparedSpace | None:
+        """按历史顺序写入，收到停止信号时在会话或批次边界返回 None。"""
         scope = validate_scope(scope)
         space = _response(
             _Space,
@@ -231,6 +232,8 @@ class MnemoTrace:
             batches = _batches(session.turns, self._max_body_bytes)
             if not batches:
                 continue
+            if stop_requested():
+                return None
             remote = _response(
                 _Session,
                 self._http.request(
@@ -241,6 +244,8 @@ class MnemoTrace:
             )
             endpoint = f"{base}/sessions/{remote.session_id}/remember"
             for batch, (turns, messages) in enumerate(batches):
+                if stop_requested():
+                    return None
                 key = f"{scope}-{index}-{batch}"
                 op, receipt = self._await_operation(
                     self._remember(endpoint, {"messages": messages}, key),

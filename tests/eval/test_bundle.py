@@ -99,12 +99,17 @@ def test_validate_exported_copy(
     )
     assert "mnemotrace_owner_id" not in manifest
     assert "data_dir" not in manifest["config"]
+    assert manifest["protocol_version"] == "mnemotrace-eval-2"
+    assert manifest["config"]["history_concurrency"] == 1
+    assert manifest["config"]["answer_score_concurrency"] == 2
+    assert manifest["config"]["answer_score_queue_capacity"] == 10
     for name in ("reader", "judge", "mnemotrace"):
         assert "base_url" not in manifest["config"][name]
         assert "key_env" not in manifest["config"][name]
     assert cli.main() == 0
     rebuilt = json.loads(capsys.readouterr().out)
     assert rebuilt["publishable"] is True
+    assert rebuilt["settings"] == manifest["config"]
     assert rebuilt == json.loads(
         (published_bundle / "report.json").read_text(encoding="utf-8")
     )

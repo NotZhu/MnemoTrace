@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 
 from .contracts import (
@@ -13,6 +14,7 @@ from .contracts import (
     Session,
 )
 from .results.artifacts import Store
+from .scheduling import EvaluationWork
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,11 +32,14 @@ def record_retrievals(
     cases: tuple[Case, ...],
     recall: Callable[[str, int], Retrieval],
     *,
+    work: EvaluationWork,
     space_id: ResourceId | None = None,
 ) -> None:
-    """逐题请求召回，提交各自的结果、耗时和空间来源。"""
+    """逐题提交召回结果，再交给答评消费者。"""
     top_k = store.manifest.config.top_k
     for case in cases:
+        if work.stopped:
+            return
         start = monotonic()
         try:
             retrieved = recall(case.query.text, top_k)
@@ -47,11 +52,16 @@ def record_retrievals(
                 {"error": str(exc), "raw": exc.raw},
             )
         else:
-            store.put(
+            work.submit_retrieval(
                 backend,
-                case.id,
-                "retrieve",
-                retrieved,
-                monotonic() - start,
-                space_id=space_id,
+                case,
+                partial(
+                    store.put,
+                    backend,
+                    case.id,
+                    "retrieve",
+                    retrieved,
+                    monotonic() - start,
+                    space_id=space_id,
+                ),
             )

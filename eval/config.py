@@ -95,6 +95,9 @@ class PublicConfig(Record):
     write_timeout_seconds: PositiveFloat = Field(default=240, allow_inf_nan=False)
     max_body_bytes: PositiveInt = 65536
     question_ids: tuple[str, ...] = ()
+    history_concurrency: int = Field(default=1, strict=True, ge=1)
+    answer_score_concurrency: int = Field(default=2, strict=True, ge=1)
+    answer_score_queue_capacity: int = Field(default=10, strict=True, ge=1)
 
     @model_validator(mode="after")
     def validate_protocol(self) -> Self:

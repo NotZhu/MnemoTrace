@@ -49,10 +49,15 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader_context_tokens` 记录回答模型上下文窗口。 |
 | `[judge]` | LongMemEval-S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
+| `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
+| `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
+| `answer_score_queue_capacity` | 等待答评的题数，默认 10。每份历史先提交已返回的召回结果，队列满时等待空位再派发答评。 |
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
 
 LongMemEval-S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口时，可在对应模型段设置 `disable_thinking = "deepseek"`。 [配置模板](longmemeval.example.toml)
+
+五题并发试跑使用 5 个独立历史、`history_concurrency = 5` 和评测实例的 `MNEMOTRACE_WORKER_CONCURRENCY=5`。用同一份题单分别新建历史并发为 1 和 5 的运行，固定写入消费者、答评并发和模型配置。记录命令总耗时，并核对各阶段时延、429、超时、三组完成率和待清理空间数。补全并发首轮使用服务端默认值 4。 [写入消费者配置](../deploy/README.md#配置)
 
 ## 指标与结果解读
 
@@ -71,7 +76,7 @@ LongMemEval-S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写�
 | LongMemEval-S | 会话 | 470 道有证据题进入检索指标的适用范围。按候选顺序对会话 ID 去重，再计算前 K 个会话的任一命中、全部命中和 NDCG。 |
 | LoCoMo | 原始发言 | 把组合证据 ID 拆成独立发言 ID。Recall@K 检查前 K 个候选覆盖的原始发言，NDCG@K 按含金标发言的候选位置计算。仍无法映射的标注写入 `unmapped_evidence`，对应题目仅参加问答评分。 |
 
-排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`mnemotrace-eval-1` 的 `retrieve.jsonl` 使用 `payload.is_ranked` 和 `payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
+排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`retrieve.jsonl` 使用 `payload.is_ranked` 和 `payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
 
 LongMemEval-S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
 
@@ -97,7 +102,7 @@ LongMemEval-S 另报 `context_evidence_coverage`，包括全文组。一个金�
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令仅接受当前评测协议。将下面的 `<run_id>` 替换为运行输出的 ID。`validate --run-dir` 在本地从 SQLite 重算并输出报告。`report` 同时刷新运行目录中的导出文件和 `report.json`。
+评测命令仅接受当前协议 `mnemotrace-eval-2`。此前运行若仍有空间待清理，请用创建该运行时的代码版本执行 `cleanup`。将下面的 `<run_id>` 替换为运行输出的 ID。`validate --run-dir` 在本地从 SQLite 重算并输出报告。`report` 同时刷新运行目录中的导出文件和 `report.json`。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"
@@ -126,6 +131,8 @@ uv run --locked python -m eval validate --for-publication "<bundle_dir>"
 ## 续跑与空间清理
 
 `resume` 先核对配置、源码指纹、锁定数据和题目清单，并重新预检输入预算，再补跑缺失阶段。指定 `--from-stage answer` 可重跑回答和评分，指定 `--from-stage score` 可使用已保存的回答重新评分。已有召回结果可直接用于回答和评分。
+
+按 Ctrl+C 后停止派发历史和答评任务。正在写入的历史在会话或批次边界停止，已受理的批次继续轮询至结束或超时。已启动的答评完成或超时后，评测回收待清理空间并导出报告。续跑时，已落盘但未评分的题与缺失历史并行调度，已保存的答案用于补评分。
 
 默认在评测中自动回收空间。调试时可用 `run --keep-spaces` 保留已完整写入的空间，写入未完成的空间会自动回收。控制台可通过 `report.json` 的 `retained_spaces` 找到对应空间。该列表的 `question_ids` 只列出已在对应空间成功召回并保存结果的题目，可能为空。
 
