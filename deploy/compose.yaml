@@ -1,6 +1,6 @@
 name: mnemotrace
 
-x-postgres-dsn: &postgres-dsn postgresql://mnemotrace_app:${MNEMOTRACE_DB_PASSWORD:?set the application database password}@db:5432/mnemotrace
+x-postgres-dsn: &postgres-dsn postgresql://mnemotrace_app:${MNEMOTRACE_DB_PASSWORD:?set the application database password}@db:5432/mnemotrace_local
 
 x-app: &app
   image: ${MNEMOTRACE_IMAGE:-mnemotrace:local}
@@ -39,7 +39,7 @@ services:
     command: [postgres, -c, shared_preload_libraries=pgroonga_crash_safer, -c, pgroonga.enable_crash_safe=on]
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_DB: mnemotrace
+      POSTGRES_DB: mnemotrace_local
       POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
       MNEMOTRACE_DB_PASSWORD: ${MNEMOTRACE_DB_PASSWORD:?set the application database password}
@@ -49,7 +49,7 @@ services:
       - ./init-postgres.sql:/docker-entrypoint-initdb.d/01-mnemotrace.sql:ro
       - ./restrict-pgroonga.sql:/usr/local/share/mnemotrace/restrict-pgroonga.sql:ro
     healthcheck:
-      test: [CMD, pg_isready, -h, 127.0.0.1, -U, mnemotrace_app, -d, mnemotrace]
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, mnemotrace_app, -d, mnemotrace_local]
       interval: 2s
       timeout: 3s
       retries: 30

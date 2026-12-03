@@ -15,7 +15,7 @@
 | 根目录 `.env` | 填写应用数据库账号的随机十六进制密码 `MNEMOTRACE_DB_PASSWORD`。可以用 `openssl rand -hex 32` 生成。此文件也可配置 API 端口等运行参数。 [数据库配置模板](.env.example) |
 | `deploy/.env.models` | 配置补全和嵌入模型，可按需启用重排。API 和写入进程使用此文件配置模型服务。 [模型配置模板](.env.models.example) · [模型配置参考](../docs/reference/model-configuration.md) |
 
-首次部署使用空数据库卷。Compose 构建含 pgvector、PGroonga 和 Groonga 英文词干插件的 PostgreSQL 18 镜像。数据库容器初始化 `vector`、`btree_gist` 和 `pgroonga` 扩展，创建非超级用户 `mnemotrace_app`，将 `mnemotrace` schema 交给该账号，并清除 PostgreSQL 初始化管理员的临时口令。应用账号通过 SCRAM 登录。数据库管理员通过容器内 Unix socket 使用 peer 认证。 [数据库镜像](Dockerfile.postgres) · [初始化脚本](init-postgres.sql)
+首次部署使用空数据库卷。Compose 构建含 pgvector、PGroonga 和 Groonga 英文词干插件的 PostgreSQL 18 镜像。数据库容器创建 `mnemotrace_local` 数据库，初始化 `vector`、`btree_gist` 和 `pgroonga` 扩展，创建非超级用户 `mnemotrace_app`，将 `mnemotrace` schema 交给该账号，并清除 PostgreSQL 初始化管理员的临时口令。应用账号通过 SCRAM 登录。数据库管理员通过容器内 Unix socket 使用 peer 认证。 [数据库镜像](Dockerfile.postgres) · [初始化脚本](init-postgres.sql)
 
 初始化时会撤销 `PUBLIC` 对底层 Groonga 命令函数的默认执行权限。底层命令可以直接访问事实索引，应由数据库管理员使用。 [PGroonga 授权脚本](restrict-pgroonga.sql)
 
@@ -94,7 +94,7 @@ docker compose --env-file .env -f deploy/compose.yaml run --rm admin revoke KEY_
 
 ```sh
 docker compose --env-file .env -f deploy/compose.yaml stop api worker
-docker compose --env-file .env -f deploy/compose.yaml exec --user postgres db psql -d mnemotrace
+docker compose --env-file .env -f deploy/compose.yaml exec --user postgres db psql -d mnemotrace_local
 ```
 
 退出 `psql` 后更新根目录 `.env` 中的 `MNEMOTRACE_DB_PASSWORD`，执行 `docker compose --env-file .env -f deploy/compose.yaml up --wait` 重新创建使用新配置的服务，然后运行部署验收。数据库卷内的账号密码通过 `\password` 更新，Compose 环境变量为应用提供新连接串。
@@ -107,7 +107,7 @@ docker compose --env-file .env -f deploy/compose.yaml exec --user postgres db ps
 
 ```sh
 docker compose --env-file .env -f deploy/compose.yaml exec -T --user postgres db \
-  psql -X -v ON_ERROR_STOP=1 -d mnemotrace < deploy/restrict-pgroonga.sql
+  psql -X -v ON_ERROR_STOP=1 -d mnemotrace_local < deploy/restrict-pgroonga.sql
 ```
 
 ### 判断旧卷能否复用
@@ -149,7 +149,7 @@ source_compose() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
   backup_dir=$(mktemp -d "$HOME/mnemotrace-backup.XXXXXXXX")
   backup_file="$backup_dir/mnemotrace.dump"
   container_dump=$(source_compose exec -T --user postgres db mktemp /tmp/mnemotrace-backup.XXXXXXXX)
-  source_compose exec -T --user postgres db pg_dump -Fc --schema=mnemotrace -d mnemotrace -f "$container_dump"
+  source_compose exec -T --user postgres db pg_dump -Fc --schema=mnemotrace -d mnemotrace_local -f "$container_dump"
   source_compose exec -T --user postgres db pg_restore --list "$container_dump"
   source_compose cp "db:$container_dump" "$backup_file"
   source_compose exec -T --user postgres db rm -- "$container_dump"
@@ -176,8 +176,8 @@ restore_compose() (
   restore_compose exec -T --user root db chown postgres:postgres /tmp/mnemotrace-restore.dump
   restore_compose exec -T --user postgres db chmod 600 /tmp/mnemotrace-restore.dump
   restore_compose exec -T --user postgres db pg_restore --list /tmp/mnemotrace-restore.dump
-  restore_compose exec -T --user postgres db psql -X -v ON_ERROR_STOP=1 -d mnemotrace -c 'DROP SCHEMA IF EXISTS mnemotrace RESTRICT'
-  restore_compose exec -T --user postgres db pg_restore --single-transaction --exit-on-error -d mnemotrace /tmp/mnemotrace-restore.dump
+  restore_compose exec -T --user postgres db psql -X -v ON_ERROR_STOP=1 -d mnemotrace_local -c 'DROP SCHEMA IF EXISTS mnemotrace RESTRICT'
+  restore_compose exec -T --user postgres db pg_restore --single-transaction --exit-on-error -d mnemotrace_local /tmp/mnemotrace-restore.dump
   restore_compose exec -T --user postgres db rm -- /tmp/mnemotrace-restore.dump
 )
 ```
