@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_validator
 
+from .benchmarks.verdict import requires_judge
 from .contracts import BackendName, Benchmark, Record
 
 ALL_BACKENDS: tuple[BackendName, ...] = ("mnemotrace", "full-context", "bm25")
@@ -95,7 +96,7 @@ class Config(Record):
             raise ValueError("对照组须非空且唯一")
         if len(set(self.question_ids)) != len(self.question_ids):
             raise ValueError("选题包含重复 ID")
-        if self.benchmark != "personamem-v2" and self.judge is None:
+        if requires_judge(self.benchmark) and self.judge is None:
             raise ValueError("该基准需要配置裁判模型")
         if "mnemotrace" in self.backends and self.mnemotrace is None:
             raise ValueError("缺少 mnemotrace 实例配置")

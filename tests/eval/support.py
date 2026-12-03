@@ -1,0 +1,178 @@
+"""评测测试共用的 HTTP 替身和运行入口。"""
+
+import json
+from dataclasses import dataclass, field
+
+import httpx
+
+from eval import runner
+from eval.benchmarks.data import Dataset
+from eval.config import Config
+from eval.contracts import Case
+from eval.reader import Reader
+from eval.results.artifacts import Manifest, Store
+
+SPACE_ID = "1" * 32
+OTHER_SPACE_ID = "2" * 32
+SESSION_ID = "3" * 32
+OPERATION_ID = "4" * 32
+MESSAGE_ID = "5" * 32
+SECOND_SPACE_ID = "6" * 32
+EVENT_TIME = "2020-01-01T10:00:00+00:00"
+OWNER_ID = "fixture-eval-owner"
+
+
+@dataclass
+class FakeEvalApi:
+    spaces: dict[str, str] = field(default_factory=dict)
+    created: list[str] = field(default_factory=list)
+    remember_keys: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    reader_prompts: list[str] = field(default_factory=list)
+    fail_write: bool = False
+    fail_recall: bool = True
+    fail_delete: bool = False
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        port, path, method = request.url.port, request.url.path, request.method
+        body = json.loads(request.content) if request.content else {}
+        if port in {8001, 8002}:
+            assert path == "/v1/chat/completions"
+            prompt = body["messages"][0]["content"]
+            if port == 8001:
+                assert "SECRET-GOLD" not in prompt
+                self.reader_prompts.append(prompt)
+            else:
+                assert "SECRET-GOLD" in prompt
+            return httpx.Response(
+                200,
+                json={
+                    "model": "reader" if port == 8001 else "judge",
+                    "choices": [
+                        {
+                            "message": {"content": "XLSX" if port == 8001 else "no"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 2},
+                },
+            )
+        assert "SECRET-GOLD" not in request.content.decode()
+        assert port == 8100
+        if path == "/v1/me":
+            assert method == "GET"
+            return httpx.Response(200, json={"owner_id": OWNER_ID})
+        if path == "/v1/spaces" and method == "POST":
+            space_id = (SPACE_ID, SECOND_SPACE_ID)[len(self.created)]
+            assert space_id not in self.spaces
+            self.created.append(space_id)
+            self.spaces[space_id] = body["name"]
+            return httpx.Response(
+                201, json={"space_id": space_id, "name": body["name"]}
+            )
+        if path == "/v1/spaces":
+            if "cursor" not in request.url.params:
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [{"space_id": OTHER_SPACE_ID, "name": "unrelated"}],
+                        "next_cursor": "next",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"space_id": space_id, "name": scope}
+                        for space_id, scope in self.spaces.items()
+                    ],
+                    "next_cursor": None,
+                },
+            )
+        if method == "DELETE":
+            space_id = path.rsplit("/", 1)[1]
+            if space_id not in self.spaces:
+                return httpx.Response(404)
+            if self.fail_delete:
+                return httpx.Response(503)
+            self.deleted.append(path)
+            del self.spaces[space_id]
+            return httpx.Response(204)
+        if method == "GET" and path.count("/") == 3:
+            space_id = path.rsplit("/", 1)[1]
+            assert path == f"/v1/spaces/{space_id}"
+            if space_id not in self.spaces:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, json={"space_id": space_id, "name": self.spaces[space_id]}
+            )
+        if path.endswith("/sessions"):
+            return httpx.Response(201, json={"session_id": SESSION_ID})
+        if path.endswith("/remember"):
+            self.remember_keys.append(request.headers["Idempotency-Key"])
+            assert body == {
+                "messages": [
+                    {"role": "user", "content": "format XLSX", "event_time": EVENT_TIME}
+                ]
+            }
+            if len(self.remember_keys) == 1:
+                raise httpx.ReadTimeout("lost acknowledgement", request=request)
+            return httpx.Response(
+                202, json={"operation_id": OPERATION_ID, "status": "queued"}
+            )
+        if path.endswith(f"/operations/{OPERATION_ID}"):
+            if self.fail_write:
+                return httpx.Response(
+                    200, json={"operation_id": OPERATION_ID, "status": "failed"}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "operation_id": OPERATION_ID,
+                    "status": "succeeded",
+                    "message_ids": [MESSAGE_ID],
+                },
+            )
+        assert path.endswith("/recall")
+        assert path.split("/")[3] in self.spaces
+        assert body == {"query": "Which format?", "top_k": 20, "track_usage": False}
+        flag = "embedding_timeout" if self.fail_recall else None
+        return httpx.Response(
+            200,
+            json={
+                "evidence": [
+                    {"text": "format XLSX", "source_message_ids": [MESSAGE_ID]}
+                ],
+                "degraded_reason": flag,
+            },
+        )
+
+
+def make_manifest(
+    config: Config,
+    dataset: Dataset,
+    cases: tuple[Case, ...],
+    *,
+    keep_spaces: bool = False,
+) -> Manifest:
+    return runner.make_manifest(
+        config,
+        dataset,
+        cases,
+        keep_spaces=keep_spaces,
+        mnemotrace_owner_id=OWNER_ID if "mnemotrace" in config.backends else None,
+    )
+
+
+def execute(
+    store: Store, dataset: Dataset, reader: Reader, client: httpx.Client
+) -> None:
+    mnemotrace = runner.connect_run_backend(store, client)
+    runner.execute(store, dataset, reader, client, mnemotrace=mnemotrace)
+
+
+def cleanup(
+    store: Store, client: httpx.Client, *, confirm_uncertain: bool = False
+) -> None:
+    mnemotrace = runner.connect_run_backend(store, client, cleanup_only=True)
+    runner.cleanup(store, mnemotrace, confirm_uncertain=confirm_uncertain)

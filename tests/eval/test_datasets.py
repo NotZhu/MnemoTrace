@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from eval.benchmarks import data, locomo
+from eval.benchmarks import data, locomo, longmemeval
 from eval.benchmarks.scoring import judge_prompt, retrieval_metrics, score_answer
 from eval.contracts import (
     Answer,
+    Benchmark,
     Case,
     Completion,
     Evidence,
@@ -18,6 +19,7 @@ from eval.contracts import (
     Reference,
     Retrieval,
 )
+from eval.http import EvaluationError
 
 
 def _put(path: Path, value: object) -> str:
@@ -36,6 +38,27 @@ def _answer(text: str, *, context: str = "") -> Answer:
     )
 
 
+@pytest.mark.parametrize("benchmark", ["longmemeval-s", "locomo"])
+@pytest.mark.parametrize(
+    ("verdict", "correct"),
+    [(" YES.\n", True), ("no", False), ("yes...", None), ("no..", None)],
+)
+def test_judge_verdict_allows_at_most_one_period(
+    benchmark: Benchmark, verdict: str, correct: bool | None
+) -> None:
+    case = Case("q", "h", Query("Where?"), Reference("multi-session", "park"))
+    retrieved = Retrieval(evidence=(), is_ranked=False, sources_mappable=True)
+    answer = _answer("park")
+    judge = Completion(text=verdict, model="judge")
+    if correct is None:
+        with pytest.raises(EvaluationError, match="裁判未返回有效的 yes/no"):
+            score_answer(benchmark, case, retrieved, answer, judge=judge)
+        return
+    assert (
+        score_answer(benchmark, case, retrieved, answer, judge=judge).correct is correct
+    )
+
+
 def test_locomo_recall_cuts_at_candidate_rank() -> None:
     """长会话的后段证据仍属于该候选，排名第 11 的候选不进入前 10。"""
     ranked = Retrieval(
@@ -46,7 +69,8 @@ def test_locomo_recall_cuts_at_candidate_rank() -> None:
             *(Evidence(text="filler", turn_ids=(f"D{i}:1",)) for i in range(2, 11)),
             Evidence(text="outside top ten", turn_ids=("D11:1",)),
         ),
-        provenance=True,
+        is_ranked=True,
+        sources_mappable=True,
     )
     case = Case("q", "h", Query("question"), Reference("1", "answer", ("D1:12",)))
     scores = retrieval_metrics("locomo", case, ranked)
@@ -117,7 +141,8 @@ def test_longmemeval_locked_ids_and_scoring(
             Evidence(text="distractor", session_ids=("s1",)),
             Evidence(text="evidence", session_ids=("s2",)),
         ),
-        provenance=True,
+        is_ranked=True,
+        sources_mappable=True,
     )
     verdict = Completion(text="no", model="judge")
     score = score_answer(
@@ -126,6 +151,7 @@ def test_longmemeval_locked_ids_and_scoring(
     assert not score.correct and score.retrieval is not None
     assert score.retrieval["recall_all@5"] == 1
     assert score.retrieval["ndcg_any@5"] == 1
+    assert score.judge_prompt == longmemeval.judge_prompt(first, "wrong")
     assert "gold-answer" in judge_prompt("longmemeval-s", first, "wrong")
     abstention = score_answer(
         "longmemeval-s", last, retrieved, _answer("unknown"), judge=verdict
@@ -134,6 +160,16 @@ def test_longmemeval_locked_ids_and_scoring(
     (tmp_path / name).write_text("[]", encoding="utf-8")
     with pytest.raises(ValueError, match="校验和"):
         data.load_dataset("longmemeval-s", tmp_path)
+
+
+def test_longmemeval_full_context_requires_mappable_sources() -> None:
+    case = Case("q", "h", Query("Where?"), Reference("multi-session", "park", ("s1",)))
+    retrieved = Retrieval(
+        evidence=(Evidence(text="park", session_ids=("s1",)),),
+        is_ranked=False,
+        sources_mappable=False,
+    )
+    assert longmemeval.context_evidence(case, retrieved, "park", full=True) is None
 
 
 def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
@@ -187,11 +223,15 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(tmp_path: Path) -> None:
     assert cases[1].reference.unmapped_evidence == ("D1:1; D2:9",)
     retrieved = Retrieval(
         evidence=(Evidence(text="park", turn_ids=("D1:1", "D2:1")),),
-        provenance=True,
+        is_ranked=True,
+        sources_mappable=True,
     )
     scores = retrieval_metrics("locomo", cases[0], retrieved)
     assert scores is not None and scores["recall_all@10"] == 1.0
     assert retrieval_metrics("locomo", cases[1], retrieved) is None
+    assert judge_prompt("locomo", cases[0], "park") == locomo.judge_prompt(
+        cases[0], "park"
+    )
 
 
 def test_personamem_public_csv_shapes(
@@ -240,11 +280,13 @@ def test_personamem_public_csv_shapes(
     result = score_answer(
         "personamem-v2",
         case,
-        Retrieval(evidence=(), provenance=False),
+        Retrieval(evidence=(), is_ranked=False, sources_mappable=True),
         _answer(choice),
         judge=None,
     )
     assert result.correct and result.judge is None
+    with pytest.raises(EvaluationError, match="选项字母判分"):
+        judge_prompt("personamem-v2", case, choice)
     with pytest.raises(ValueError, match="超出"):
         data.verified_files(
             tmp_path,

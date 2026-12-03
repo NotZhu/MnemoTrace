@@ -134,7 +134,7 @@ def context_evidence(
     case: Case, retrieved: Retrieval, context: str, *, full: bool
 ) -> ContextEvidence | None:
     """核对回答实际使用的文本覆盖了哪些原始会话。"""
-    if not case.reference.has_retrieval_labels or not (full or retrieved.provenance):
+    if not (case.reference.has_retrieval_labels and retrieved.sources_mappable):
         return None
     gold = set(case.reference.evidence)
 

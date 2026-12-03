@@ -10,18 +10,29 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import mkstemp
-from typing import Self, TextIO, TypedDict
+from typing import Literal, Self, TextIO, TypedDict
 from uuid import uuid4
 
 from filelock import FileLock
-from pydantic import Field, JsonValue, TypeAdapter
+from pydantic import Field, JsonValue, StrictBool, TypeAdapter, model_validator
 
 from ..benchmarks.data import Release
 from ..config import Config
-from ..contracts import BackendName, Case, ModelCall, Record, ResourceId, Stage
+from ..contracts import (
+    PROTOCOL_VERSION,
+    BackendName,
+    Case,
+    ModelCall,
+    Record,
+    ResourceId,
+    Stage,
+)
+from ..http import EvaluationError
 
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _CASE = TypeAdapter(Case)
+
+type SpaceResumeState = Literal["unregistered", "retained", "pending_cleanup"]
 
 
 class Manifest(Record):
@@ -35,8 +46,22 @@ class Manifest(Record):
     source_commit: str | None
     expected_questions: int
     question_ids: tuple[str, ...]
-    keep_spaces: bool = False
-    mnemotrace_owner_id: str | None = None
+    keep_spaces: StrictBool
+    mnemotrace_owner_id: str | None
+
+    @model_validator(mode="after")
+    def validate_owner_binding(self) -> Self:
+        """确保账号绑定与本次运行的对照组一致。"""
+        if ("mnemotrace" in self.config.backends) != (
+            self.mnemotrace_owner_id is not None
+        ):
+            raise ValueError("MnemoTrace 对照组与账号绑定不一致")
+        return self
+
+    def require_current_protocol(self) -> None:
+        """仅接受当前运行目录协议。"""
+        if self.protocol_version != PROTOCOL_VERSION:
+            raise EvaluationError(f"评测协议版本不匹配，当前仅接受 {PROTOCOL_VERSION}")
 
     def public(self) -> dict[str, JsonValue]:
         """导出可分享的配置和模型参数，隐去本地连接信息。"""
@@ -113,6 +138,7 @@ class Store:
         cls, root: Path, manifest: Manifest, cases: tuple[Case, ...]
     ) -> Iterator[Self]:
         """创建唯一运行目录并写入题目和配置快照。"""
+        manifest.require_current_protocol()
         if not _RUN_ID.fullmatch(manifest.id):
             raise ValueError("运行 ID 无效")
         directory = root / manifest.id
@@ -170,17 +196,13 @@ class Store:
             FileLock(directory / ".lock", timeout=0),
             _connection(directory / "run.sqlite3") as db,
         ):
-            resource_columns = {
-                row[1] for row in db.execute("PRAGMA table_info(resources)")
-            }
-            if not {"space_id", "cleanup_requested"} <= resource_columns:
-                raise ValueError("旧版运行目录，请使用创建该目录时的评测源码")
             rows = db.execute("SELECT value FROM manifest").fetchall()
             if len(rows) != 1:
                 raise ValueError("运行清单缺失或重复")
             manifest = Manifest.model_validate_json(rows[0][0])
             if directory.name != manifest.id:
                 raise ValueError("运行目录与清单 ID 不一致")
+            manifest.require_current_protocol()
             yield cls(directory, db, manifest)
 
     def questions(self) -> Iterator[Case]:
@@ -262,10 +284,22 @@ class Store:
                 if cursor.rowcount != 1:
                     raise ValueError("已写入空间缺少已确认的资源登记")
 
-    def retained_ingest(
-        self, backend: BackendName, history: str
-    ) -> IngestRecord | None:
-        """读取仍保留且完整写入的空间回执。"""
+    def space_resume_states(self, backend: BackendName) -> dict[str, SpaceResumeState]:
+        """批量识别已登记空间的续跑状态，缺少登记的历史不出现在结果中。"""
+        rows = self._db.execute(
+            """
+            SELECT history_id, ingest_event IS NOT NULL AND cleanup_requested=0
+            FROM resources WHERE backend=?
+            """,
+            (backend,),
+        )
+        return {
+            history: "retained" if retained else "pending_cleanup"
+            for history, retained in rows
+        }
+
+    def retained_ingest(self, backend: BackendName, history: str) -> IngestRecord:
+        """读取可恢复空间的写入回执，并核对登记的空间 ID。"""
         row = self._db.execute(
             """
             SELECT event.value, resource.space_id FROM resources resource
@@ -275,7 +309,7 @@ class Store:
             (backend, history),
         ).fetchone()
         if row is None:
-            return None
+            raise ValueError("保留空间缺少已登记的写入回执")
         receipt = IngestRecord.model_validate_json(row[0])
         if receipt.remote_id != row[1]:
             raise ValueError("写入回执的空间 ID 与资源登记不一致")

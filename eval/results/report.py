@@ -8,12 +8,31 @@ from statistics import fmean
 from pydantic import ValidationError
 
 from ..benchmarks import longmemeval
-from ..benchmarks.scoring import PROTOCOL_VERSION, retrieval_metrics, score_answer
+from ..benchmarks.scoring import retrieval_metrics, score_answer
+from ..benchmarks.verdict import verdict_format
 from ..config import ALL_BACKENDS, Config, Model
-from ..contracts import Answer, ContextEvidence, ModelCall, Retrieval, Score
+from ..contracts import (
+    Answer,
+    BackendName,
+    Benchmark,
+    Case,
+    ContextEvidence,
+    ModelCall,
+    Retrieval,
+    Score,
+)
 from ..http import EvaluationError
-from .artifacts import Store
+from .artifacts import RetainedSpace, Store
 from .provenance import committed_fingerprint
+
+type _StageKey = tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _RunCoverage:
+    expected_stages: set[_StageKey]
+    retained_spaces: list[RetainedSpace]
+    pending_cleanup_count: int
 
 
 @dataclass
@@ -65,37 +84,22 @@ class _Usage:
 
 
 @dataclass
-class _Group:
+class _BackendMetrics:
     categories: dict[str, list[bool]] = field(default_factory=lambda: defaultdict(list))
-    headline: list[bool] = field(default_factory=list)
+    qa_results: list[bool] = field(default_factory=list)
     abstentions: list[bool] = field(default_factory=list)
     retrieval: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
-    eligible: int = 0
-    mapped: int = 0
+    retrieval_eligible: int = 0
+    retrieval_mapped: int = 0
     context_evidence: list[ContextEvidence] = field(default_factory=list)
-    times: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
+    latency_seconds: dict[str, list[float]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
     context_tokens: list[int] = field(default_factory=list)
+    reader_models: set[str] = field(default_factory=set)
+    judge_models: set[str] = field(default_factory=set)
     reader: _Usage = field(default_factory=_Usage)
     judge: _Usage = field(default_factory=_Usage)
-
-
-def _accuracy(values: list[bool]) -> dict[str, int | float | None]:
-    count = len(values)
-    correct = sum(values)
-    return {
-        "correct": correct,
-        "questions": count,
-        "accuracy": correct / count if count else None,
-    }
-
-
-def _latency(samples: list[float]) -> dict[str, float | int]:
-    ordered = sorted(samples)
-    return {
-        "samples": len(ordered),
-        "p50_seconds": ordered[ceil(len(ordered) * 0.5) - 1],
-        "p95_seconds": ordered[ceil(len(ordered) * 0.95) - 1],
-    }
 
 
 def build_report(store: Store) -> dict[str, object]:
@@ -104,126 +108,28 @@ def build_report(store: Store) -> dict[str, object]:
     config = manifest.config
     benchmark = config.benchmark
     cases = tuple(store.questions())
-    errors = []
-    if manifest.protocol_version != PROTOCOL_VERSION:
-        raise EvaluationError("当前工具不能重算该评分协议版本")
-    if (
-        tuple(case.id for case in cases) != manifest.question_ids
-        or len(cases) != manifest.expected_questions
-    ):
-        errors.append("实际题目清单与冻结清单不一致")
-    expected = {
-        (name, case.id, stage)
-        for name in config.backends
-        for case in cases
-        for stage in ("retrieve", "answer", "score")
+    errors: list[str] = []
+    coverage = _check_run_coverage(store, cases, errors)
+    groups: dict[str, _BackendMetrics] = {
+        name: _BackendMetrics() for name in config.backends
     }
-    actual = store.stage_keys()
-    if expected - actual:
-        errors.append(f"缺少 {len(expected - actual)} 条阶段记录")
-    if actual - expected:
-        errors.append(f"出现 {len(actual - expected)} 条未声明的阶段记录")
-    resources = store.active()
-    retained = store.retained_spaces()
-    pending = resources - retained.keys()
-    if pending:
-        errors.append(f"有 {len(pending)} 个资源未确认清理")
+    event_failures = _summarize_events(store, coverage.expected_stages, groups, errors)
+    _recompute_questions(store, cases, groups, errors)
 
-    groups: dict[str, _Group] = {name: _Group() for name in config.backends}
-    reader_models: set[str] = set()
-    judge_models: set[str] = set()
-    event_failures: Counter[str] = Counter()
-    for event in store.events():
-        name = event["backend"]
-        stage = event["stage"]
-        if event["kind"] == "failed":
-            event_failures[f"{name}:{stage}"] += 1
-        if event["kind"] == "succeeded" and stage == "ingest":
-            value = event["value"]
-            seconds = value.get("seconds") if isinstance(value, dict) else None
-            if name in groups and isinstance(seconds, float):
-                groups[name].times["ingest"].append(seconds)
-        if event["kind"] == "model_call":
-            if (name, event["subject"], stage) not in expected or stage not in {
-                "answer",
-                "score",
-            }:
-                errors.append("模型调用记录超出冻结的题目或阶段范围")
-                continue
-            try:
-                call = ModelCall.model_validate(event["value"])
-            except ValidationError:
-                errors.append("模型调用记录无效")
-                continue
-            group = groups[name]
-            (group.reader if stage == "answer" else group.judge).add(call)
-    for name in config.backends:
-        group = groups[name]
-        for case in cases:
-            if case.reference.has_retrieval_labels:
-                group.eligible += 1
-            try:
-                retrieval_record, answer_record, score_record = (
-                    store.get(name, case.id, stage)
-                    for stage in ("retrieve", "answer", "score")
-                )
-                if retrieval_record is None:
-                    continue
-                retrieved = Retrieval.model_validate(retrieval_record.payload)
-                durations = group.times
-                durations["retrieve"].append(retrieval_record.seconds)
-                if (
-                    metrics := retrieval_metrics(benchmark, case, retrieved)
-                ) is not None:
-                    group.mapped += 1
-                    for metric, value in metrics.items():
-                        group.retrieval[metric].append(value)
-                if answer_record is None:
-                    continue
-                answer = Answer.model_validate(answer_record.payload)
-                durations["answer"].append(answer_record.seconds)
-                durations["query_to_answer"].append(
-                    retrieval_record.seconds + answer_record.seconds
-                )
-                group.context_tokens.append(answer.context_tokens)
-                reader_models.add(answer.completion.model)
-                if score_record is None:
-                    continue
-                stored = Score.model_validate(score_record.payload)
-                score = score_answer(
-                    benchmark,
-                    case,
-                    retrieved,
-                    answer,
-                    judge=stored.judge,
-                    full=name == "full-context",
-                )
-                if score != stored:
-                    errors.append(f"{name}/{case.id} 的评分与原始输出不一致")
-                    continue
-            except (EvaluationError, ValidationError):
-                errors.append(f"{name}/{case.id} 的阶段记录无效")
-                continue
-            group.categories[score.category].append(score.correct)
-            if score.context_evidence is not None:
-                group.context_evidence.append(score.context_evidence)
-            if not (benchmark == "locomo" and score.abstention):
-                group.headline.append(score.correct)
-            if score.abstention:
-                group.abstentions.append(score.correct)
-            durations["score"].append(score_record.seconds)
-            if score.judge is not None:
-                judge_models.add(score.judge.model)
-
+    reader_models = {
+        model for group in groups.values() for model in group.reader_models
+    }
+    judge_models = {model for group in groups.values() for model in group.judge_models}
     if len(reader_models) > 1 or len(judge_models) > 1:
         errors.append("回答或裁判响应出现不同实际模型版本")
     all_required_backends = set(config.backends) == set(ALL_BACKENDS)
     source_verified = (
         committed_fingerprint(manifest.source_commit) == manifest.code_sha256
     )
+    complete = not errors
     publishable = (
-        not errors
-        and not resources
+        complete
+        and not coverage.retained_spaces
         and len(cases) == manifest.dataset.question_count
         and all_required_backends
         and source_verified
@@ -239,13 +145,11 @@ def build_report(store: Store) -> dict[str, object]:
         "source_verified": source_verified,
         "code_sha256": manifest.code_sha256,
         "settings": manifest.public()["config"],
-        "verdict_format": "option_letter"
-        if benchmark == "personamem-v2"
-        else "strict_yes_no",
-        "complete": not errors,
+        "verdict_format": verdict_format(benchmark),
+        "complete": complete,
         "publishable": publishable,
-        "retained_spaces": list(retained.values()),
-        "pending_cleanup_count": len(pending),
+        "retained_spaces": coverage.retained_spaces,
+        "pending_cleanup_count": coverage.pending_cleanup_count,
         "errors": errors,
         "all_required_backends": all_required_backends,
         "expected_questions_per_backend": manifest.expected_questions,
@@ -271,9 +175,157 @@ def build_report(store: Store) -> dict[str, object]:
     return result
 
 
-def _group_summary(config: Config, group: _Group) -> dict[str, object]:
+def _check_run_coverage(
+    store: Store, cases: tuple[Case, ...], errors: list[str]
+) -> _RunCoverage:
+    manifest = store.manifest
+    if (
+        tuple(case.id for case in cases) != manifest.question_ids
+        or len(cases) != manifest.expected_questions
+    ):
+        errors.append("实际题目清单与冻结清单不一致")
+    expected_stages: set[_StageKey] = {
+        (name, case.id, stage)
+        for name in manifest.config.backends
+        for case in cases
+        for stage in ("retrieve", "answer", "score")
+    }
+    actual_stages = store.stage_keys()
+    missing_count = len(expected_stages - actual_stages)
+    unexpected_count = len(actual_stages - expected_stages)
+    if missing_count:
+        errors.append(f"缺少 {missing_count} 条阶段记录")
+    if unexpected_count:
+        errors.append(f"出现 {unexpected_count} 条未声明的阶段记录")
+
+    registered_spaces = store.active()
+    retained_spaces = store.retained_spaces()
+    pending_cleanup_count = len(registered_spaces - retained_spaces.keys())
+    if pending_cleanup_count:
+        errors.append(f"有 {pending_cleanup_count} 个资源未确认清理")
+    return _RunCoverage(
+        expected_stages=expected_stages,
+        retained_spaces=list(retained_spaces.values()),
+        pending_cleanup_count=pending_cleanup_count,
+    )
+
+
+def _summarize_events(
+    store: Store,
+    expected_stages: set[_StageKey],
+    groups: dict[str, _BackendMetrics],
+    errors: list[str],
+) -> Counter[str]:
+    failures: Counter[str] = Counter()
+    for event in store.events():
+        name = event["backend"]
+        stage = event["stage"]
+        kind = event["kind"]
+        if kind in {"failed", "restore_failed"}:
+            failures[f"{name}:{stage}"] += 1
+        elif kind == "succeeded" and stage == "ingest":
+            value = event["value"]
+            seconds = value.get("seconds") if isinstance(value, dict) else None
+            if name in groups and isinstance(seconds, float):
+                groups[name].latency_seconds["ingest"].append(seconds)
+        elif kind == "model_call":
+            if (name, event["subject"], stage) not in expected_stages or stage not in {
+                "answer",
+                "score",
+            }:
+                errors.append("模型调用记录超出冻结的题目或阶段范围")
+                continue
+            try:
+                call = ModelCall.model_validate(event["value"])
+            except ValidationError:
+                errors.append("模型调用记录无效")
+                continue
+            group = groups[name]
+            usage = group.reader if stage == "answer" else group.judge
+            usage.add(call)
+    return failures
+
+
+def _recompute_questions(
+    store: Store,
+    cases: tuple[Case, ...],
+    groups: dict[str, _BackendMetrics],
+    errors: list[str],
+) -> None:
+    config = store.manifest.config
+    for name in config.backends:
+        group = groups[name]
+        for case in cases:
+            try:
+                error = _recompute_question(store, config.benchmark, name, case, group)
+            except (EvaluationError, ValidationError):
+                error = f"{name}/{case.id} 的阶段记录无效"
+            if error is not None:
+                errors.append(error)
+
+
+def _recompute_question(
+    store: Store,
+    benchmark: Benchmark,
+    name: BackendName,
+    case: Case,
+    group: _BackendMetrics,
+) -> str | None:
+    if case.reference.has_retrieval_labels:
+        group.retrieval_eligible += 1
+    retrieval_record, answer_record, score_record = (
+        store.get(name, case.id, stage) for stage in ("retrieve", "answer", "score")
+    )
+    if retrieval_record is None:
+        return None
+    retrieved = Retrieval.model_validate(retrieval_record.payload)
+    group.latency_seconds["retrieve"].append(retrieval_record.seconds)
+    metrics = retrieval_metrics(benchmark, case, retrieved)
+    if metrics is not None:
+        group.retrieval_mapped += 1
+        for metric, value in metrics.items():
+            group.retrieval[metric].append(value)
+
+    if answer_record is None:
+        return None
+    answer = Answer.model_validate(answer_record.payload)
+    group.latency_seconds["answer"].append(answer_record.seconds)
+    group.latency_seconds["query_to_answer"].append(
+        retrieval_record.seconds + answer_record.seconds
+    )
+    group.context_tokens.append(answer.context_tokens)
+    group.reader_models.add(answer.completion.model)
+
+    if score_record is None:
+        return None
+    stored = Score.model_validate(score_record.payload)
+    score = score_answer(
+        benchmark,
+        case,
+        retrieved,
+        answer,
+        judge=stored.judge,
+        full=name == "full-context",
+    )
+    if score != stored:
+        return f"{name}/{case.id} 的评分与原始输出不一致"
+
+    group.categories[score.category].append(score.correct)
+    if score.context_evidence is not None:
+        group.context_evidence.append(score.context_evidence)
+    if not (benchmark == "locomo" and score.abstention):
+        group.qa_results.append(score.correct)
+    if score.abstention:
+        group.abstentions.append(score.correct)
+    group.latency_seconds["score"].append(score_record.seconds)
+    if score.judge is not None:
+        group.judge_models.add(score.judge.model)
+    return None
+
+
+def _group_summary(config: Config, group: _BackendMetrics) -> dict[str, object]:
     summary: dict[str, object] = {
-        "qa": _accuracy(group.headline),
+        "qa": _accuracy(group.qa_results),
         "abstention": _accuracy(group.abstentions),
         "scored_questions": sum(map(len, group.categories.values())),
         "by_category": {
@@ -281,12 +333,18 @@ def _group_summary(config: Config, group: _Group) -> dict[str, object]:
         },
         "retrieval": (
             {metric: fmean(values) for metric, values in group.retrieval.items()}
-            if group.mapped and group.mapped == group.eligible
+            if group.retrieval_mapped
+            and group.retrieval_mapped == group.retrieval_eligible
             else None
         ),
-        "evidence_coverage": {"mapped": group.mapped, "eligible": group.eligible},
+        "evidence_coverage": {
+            "mapped": group.retrieval_mapped,
+            "eligible": group.retrieval_eligible,
+        },
         "latency": {
-            stage: _latency(values) for stage, values in group.times.items() if values
+            stage: _latency(values)
+            for stage, values in group.latency_seconds.items()
+            if values
         },
         "mean_context_tokens": fmean(group.context_tokens)
         if group.context_tokens
@@ -300,6 +358,25 @@ def _group_summary(config: Config, group: _Group) -> dict[str, object]:
             group.categories
         )
         summary["context_evidence_coverage"] = longmemeval.summarize_context_evidence(
-            group.context_evidence, group.eligible
+            group.context_evidence, group.retrieval_eligible
         )
     return summary
+
+
+def _accuracy(values: list[bool]) -> dict[str, int | float | None]:
+    count = len(values)
+    correct = sum(values)
+    return {
+        "correct": correct,
+        "questions": count,
+        "accuracy": correct / count if count else None,
+    }
+
+
+def _latency(samples: list[float]) -> dict[str, float | int]:
+    ordered = sorted(samples)
+    return {
+        "samples": len(ordered),
+        "p50_seconds": ordered[ceil(len(ordered) * 0.5) - 1],
+        "p95_seconds": ordered[ceil(len(ordered) * 0.95) - 1],
+    }

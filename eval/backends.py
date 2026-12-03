@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from time import monotonic, sleep
-from typing import Literal, Protocol
+from typing import Literal
 
 import httpx
 import tiktoken
@@ -47,16 +47,6 @@ class Prepared:
     remote_id: str | None = None
     source_ids: dict[str, tuple[str, str]] = field(default_factory=dict)
     receipts: list[JsonValue] = field(default_factory=list)
-
-
-class Backend(Protocol):
-    """为一份历史准备上下文，再按问题检索。"""
-
-    name: BackendName
-
-    def ingest(self, scope: str, history: tuple[Session, ...]) -> Prepared: ...
-
-    def retrieve(self, prepared: Prepared, query: str, top_k: int) -> Retrieval: ...
 
 
 def _session_evidence(session: Session) -> Evidence:
@@ -129,7 +119,7 @@ class OriginalHistory:
         self.name: BackendName = name
         self._chunk_encoding = chunk_encoding
 
-    def ingest(self, scope: str, history: tuple[Session, ...]) -> Prepared:
+    def prepare(self, history: tuple[Session, ...]) -> Prepared:
         """按历史准备原文和可供多题共享的 BM25 索引。"""
         encoding = self._chunk_encoding
         if encoding is None:
@@ -147,14 +137,15 @@ class OriginalHistory:
         """返回全文或基于 BM25Okapi 的稳定排序。"""
         evidence = prepared.evidence
         if prepared.index is None:
-            return Retrieval(evidence=evidence, provenance=False)
+            return Retrieval(evidence=evidence, is_ranked=False, sources_mappable=True)
         scores = prepared.index.scores(query)
         ranked = sorted(range(len(scores)), key=lambda index: (-scores[index], index))[
             :top_k
         ]
         return Retrieval(
             evidence=tuple(evidence[i] for i in ranked),
-            provenance=True,
+            is_ranked=True,
+            sources_mappable=True,
             raw=[
                 {
                     "session_id": evidence[i].session_ids[0],
@@ -204,6 +195,18 @@ class _BM25:
             )
             for count, normalizer in zip(self.counts, self.normalizers, strict=True)
         ]
+
+
+def build_original_backend(
+    name: Literal["full-context", "bm25"], config: Config
+) -> OriginalHistory:
+    """装配原文对照组，按基准选择 BM25 候选切分方式。"""
+    encoding = (
+        tiktoken.get_encoding(config.tokenizer)
+        if name == "bm25" and config.benchmark == "personamem-v2"
+        else None
+    )
+    return OriginalHistory(name, chunk_encoding=encoding)
 
 
 class _Account(BaseModel):
@@ -467,14 +470,15 @@ class MnemoTrace:
         if recall.degraded_reason is not None:
             raise EvaluationError("MnemoTrace 召回发生降级", raw=raw)
         evidence = []
-        provenance = True
+        sources_mappable = True
         for fact in recall.evidence:
             known = [
                 prepared.source_ids[mid]
                 for mid in fact.source_message_ids
                 if mid in prepared.source_ids
             ]
-            provenance &= bool(known) and len(known) == len(fact.source_message_ids)
+            if not known or len(known) != len(fact.source_message_ids):
+                sources_mappable = False
             evidence.append(
                 Evidence(
                     text=fact.text,
@@ -482,7 +486,12 @@ class MnemoTrace:
                     turn_ids=tuple(dict.fromkeys(tid for _, tid in known)),
                 )
             )
-        return Retrieval(evidence=tuple(evidence), provenance=provenance, raw=raw)
+        return Retrieval(
+            evidence=tuple(evidence),
+            is_ranked=True,
+            sources_mappable=sources_mappable,
+            raw=raw,
+        )
 
     def find_spaces(self, scopes: Iterable[str]) -> dict[str, list[ResourceId]]:
         """一次分页查找与派生名称精确匹配的空间。"""
@@ -513,19 +522,3 @@ class MnemoTrace:
         except RequestFailed as exc:
             if exc.status != 404:
                 raise
-
-
-def build_backend(
-    name: BackendName, config: Config, mnemotrace: MnemoTrace | None = None
-) -> Backend:
-    """根据运行配置装配对应的后端适配器。"""
-    if name == "mnemotrace":
-        if mnemotrace is None:
-            raise EvaluationError("MnemoTrace 账号尚未核对")
-        return mnemotrace
-    encoding = (
-        tiktoken.get_encoding(config.tokenizer)
-        if name == "bm25" and config.benchmark == "personamem-v2"
-        else None
-    )
-    return OriginalHistory(name, chunk_encoding=encoding)

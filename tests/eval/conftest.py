@@ -1,0 +1,69 @@
+"""提供评测测试共用的合成数据和模型配置。"""
+
+from pathlib import Path
+
+import pytest
+import tiktoken
+
+from eval import backends
+from eval.benchmarks.data import Dataset, Release
+from eval.config import Config, Memory, Model
+from eval.contracts import Case, Query, Reference, Session, Turn
+from tests.eval.support import EVENT_TIME
+
+
+class _ByteEncoding:
+    def encode(
+        self, text: str, *, disallowed_special: tuple[str, ...] = ()
+    ) -> list[int]:
+        return list(text.encode())
+
+    def decode(self, tokens: list[int], *, errors: str = "strict") -> str:
+        return bytes(tokens).decode(errors=errors)
+
+
+@pytest.fixture
+def dataset() -> Dataset:
+    """返回带有真实来源标记和独立金标的合成样本。"""
+    return Dataset(
+        Release(revision="fixture", question_count=1, files={}),
+        (
+            Case(
+                "q1",
+                "history",
+                Query("Which format?", EVENT_TIME),
+                Reference("single-session-user", "SECRET-GOLD", ("s1",)),
+            ),
+        ),
+        {
+            "history": (
+                Session(
+                    "s1", (Turn("t1", "user", "format XLSX", EVENT_TIME),), EVENT_TIME
+                ),
+            )
+        },
+    )
+
+
+@pytest.fixture
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
+    """配置本地假端点及无需下载的确定性 tokenizer。"""
+    monkeypatch.setattr(tiktoken, "get_encoding", lambda _: _ByteEncoding())
+    monkeypatch.setattr(backends, "sleep", lambda _: None)
+    return Config(
+        benchmark="longmemeval-s",
+        data_dir=tmp_path,
+        reader_context_tokens=2000,
+        reader=Model(
+            base_url="http://127.0.0.1:8001/v1", model="reader", max_output_tokens=5
+        ),
+        judge=Model(
+            base_url="http://127.0.0.1:8002/v1", model="judge", max_output_tokens=5
+        ),
+        mnemotrace=Memory(
+            base_url="http://127.0.0.1:8100",
+            version="fixture",
+            write_model="writer",
+            embedding_model="embedder",
+        ),
+    )

@@ -1,27 +1,37 @@
 """协调已授权评测的写入、召回、作答、评分和资源回收。"""
 
 from collections import defaultdict
+from collections.abc import Callable
 from functools import partial
 from time import monotonic
+from typing import Literal
 
 import httpx
 
 from .backends import (
-    Backend,
     MnemoTrace,
     OriginalHistory,
     Prepared,
-    build_backend,
+    build_original_backend,
     scoped_name,
     validate_history,
 )
 from .benchmarks.data import Dataset, load_dataset
-from .benchmarks.scoring import PROTOCOL_VERSION, judge_prompt, score_answer
+from .benchmarks.scoring import judge_prompt, score_answer
+from .benchmarks.verdict import requires_judge
 from .config import Config
-from .contracts import Answer, BackendName, Case, Retrieval, Session, Stage
+from .contracts import (
+    PROTOCOL_VERSION,
+    Answer,
+    BackendName,
+    Case,
+    Retrieval,
+    Session,
+    Stage,
+)
 from .http import Chat, EvaluationError, Http
 from .reader import Reader
-from .results.artifacts import IngestRecord, Manifest, Store, run_id
+from .results.artifacts import IngestRecord, Manifest, SpaceResumeState, Store, run_id
 from .results.provenance import code_fingerprint, source_commit
 
 
@@ -35,8 +45,9 @@ def reader_for(config: Config) -> Reader:
 
 
 def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, ...]:
-    """验证选题、正文尺寸及全文组的模型预算，不调用模型。"""
+    """验证选题、正文尺寸及回答请求的模型预算，不调用模型。"""
     selected = dataset.select(config.question_ids)
+    include_full_context = "full-context" in config.backends
     original = OriginalHistory("full-context")
     previous = ""
     full_context = ""
@@ -52,17 +63,17 @@ def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, .
                     f"历史 {case.history_id} 无法写入：{error}"
                 ) from None
             verified.add(case.history_id)
-        if "full-context" in config.backends and case.history_id != previous:
-            prepared = original.ingest("", dataset.histories[case.history_id])
-            full_context = reader.context(
-                original.retrieve(prepared, case.query.text, config.top_k).evidence,
-                full=True,
-            )
+        if include_full_context and case.history_id != previous:
+            prepared = original.prepare(dataset.histories[case.history_id])
+            full_context = reader.context(prepared.evidence, full=True)
             previous = case.history_id
         try:
             reader.prompt(case.query, full_context)
         except EvaluationError:
-            raise EvaluationError(f"题目 {case.id} 的全文请求超出模型窗口") from None
+            request_name = "全文请求" if include_full_context else "基础回答提示"
+            raise EvaluationError(
+                f"题目 {case.id} 的{request_name}超出模型窗口"
+            ) from None
     return selected
 
 
@@ -118,14 +129,20 @@ def connect_run_backend(
         return None
     owner_id = store.manifest.mnemotrace_owner_id
     if owner_id is None:
-        raise EvaluationError("运行未绑定 MnemoTrace 账号，请核实原账号后手动处理空间")
+        raise EvaluationError("远端空间登记缺少对应的 MnemoTrace 账号绑定")
     return MnemoTrace.connect(client, config, expected_owner_id=owner_id)
 
 
 def _failed(
-    store: Store, name: BackendName, subject: str, stage: Stage, error: EvaluationError
+    store: Store,
+    name: BackendName,
+    subject: str,
+    stage: Stage,
+    error: EvaluationError,
+    *,
+    kind: Literal["failed", "restore_failed"] = "failed",
 ) -> None:
-    store.event(name, subject, stage, "failed", {"error": str(error), "raw": error.raw})
+    store.event(name, subject, stage, kind, {"error": str(error), "raw": error.raw})
 
 
 def _cleanup_histories(
@@ -216,95 +233,149 @@ def cleanup(
     _cleanup_histories(store, backend, scopes, confirm_uncertain=confirm_uncertain)
 
 
-def _retrieve_history(
+def _prepare_history(
     store: Store,
-    backend: Backend,
-    history: tuple[Session, ...],
+    name: BackendName,
     history_id: str,
+    scope: str,
+    prepare: Callable[[], Prepared],
+) -> Prepared | None:
+    start = monotonic()
+    try:
+        prepared = prepare()
+    except EvaluationError as exc:
+        _failed(store, name, history_id, "ingest", exc)
+        return None
+    store.record_ingest(
+        name,
+        history_id,
+        IngestRecord(
+            scope=scope,
+            seconds=monotonic() - start,
+            remote_id=prepared.remote_id,
+            source_ids=prepared.source_ids,
+            receipts=prepared.receipts,
+        ),
+    )
+    return prepared
+
+
+def _retrieve_cases(
+    store: Store,
+    backend: MnemoTrace | OriginalHistory,
+    prepared: Prepared,
     cases: list[Case],
-    *,
-    registered: bool,
 ) -> None:
     name = backend.name
-    missing = [case for case in cases if not store.has(name, case.id, "retrieve")]
-    if not missing:
-        return
-    remote = backend if isinstance(backend, MnemoTrace) else None
-    scope = scoped_name(store.manifest.id, history_id)
-    prepared: Prepared | None = None
-    if remote is not None and registered:
-        receipt = store.retained_ingest(name, history_id)
-        if receipt is None:
-            return
+    top_k = store.manifest.config.top_k
+    for case in cases:
+        start = monotonic()
         try:
-            if receipt.scope != scope or receipt.remote_id is None:
+            retrieved = backend.retrieve(prepared, case.query.text, top_k)
+        except EvaluationError as exc:
+            _failed(store, name, case.id, "retrieve", exc)
+        else:
+            store.put(
+                name,
+                case.id,
+                "retrieve",
+                retrieved,
+                monotonic() - start,
+                space_id=prepared.remote_id,
+            )
+
+
+def _retrieve_mnemotrace_history(
+    store: Store,
+    backend: MnemoTrace,
+    history_id: str,
+    history: tuple[Session, ...],
+    cases: list[Case],
+    space_state: SpaceResumeState,
+) -> None:
+    if space_state == "pending_cleanup":
+        return
+    name = backend.name
+    space_name = scoped_name(store.manifest.id, history_id)
+    if space_state == "retained":
+        receipt = store.retained_ingest(name, history_id)
+        try:
+            if receipt.scope != space_name or receipt.remote_id is None:
                 raise EvaluationError("写入回执与本次运行登记不一致")
-            prepared = remote.restore(
+            prepared = backend.restore(
                 receipt.remote_id, receipt.source_ids, receipt.receipts
             )
         except EvaluationError as exc:
-            store.event(
-                name,
-                history_id,
-                "ingest",
-                "restore_failed",
-                {"error": str(exc), "raw": exc.raw},
-            )
+            _failed(store, name, history_id, "ingest", exc, kind="restore_failed")
             return
-        if prepared is None:
-            store.request_cleanup(name, (history_id,))
-            released = _cleanup_histories(store, remote, {history_id: scope})
-            if history_id not in released:
-                return
-    if prepared is None and remote is not None:
-        store.acquire(name, history_id, uncertain=True)
+        if prepared is not None:
+            _retrieve_cases(store, backend, prepared, cases)
+            return
+        _failed(
+            store,
+            name,
+            history_id,
+            "ingest",
+            EvaluationError("保留空间或原写入回执已不存在（HTTP 404）"),
+            kind="restore_failed",
+        )
+        store.request_cleanup(name, (history_id,))
+        released = _cleanup_histories(store, backend, {history_id: space_name})
+        if history_id not in released:
+            return
+
+    store.acquire(name, history_id, uncertain=True)
     try:
-        if prepared is None:
-            start = monotonic()
-            try:
-                if remote is not None:
-                    prepared = remote.ingest(
-                        scope,
-                        history,
-                        on_created=partial(store.confirm_space, name, history_id),
-                    )
-                else:
-                    prepared = backend.ingest(scope, history)
-            except EvaluationError as exc:
-                _failed(store, name, history_id, "ingest", exc)
-                return
-            store.record_ingest(
-                name,
-                history_id,
-                IngestRecord(
-                    scope=scope,
-                    seconds=monotonic() - start,
-                    remote_id=prepared.remote_id,
-                    source_ids=prepared.source_ids,
-                    receipts=prepared.receipts,
-                ),
-            )
-        for case in missing:
-            start = monotonic()
-            try:
-                retrieved = backend.retrieve(
-                    prepared, case.query.text, store.manifest.config.top_k
-                )
-            except EvaluationError as exc:
-                _failed(store, name, case.id, "retrieve", exc)
-            else:
-                store.put(
-                    name,
-                    case.id,
-                    "retrieve",
-                    retrieved,
-                    monotonic() - start,
-                    space_id=prepared.remote_id,
-                )
+        on_created = partial(store.confirm_space, name, history_id)
+        prepared = _prepare_history(
+            store,
+            name,
+            history_id,
+            space_name,
+            partial(backend.ingest, space_name, history, on_created=on_created),
+        )
+        if prepared is not None:
+            _retrieve_cases(store, backend, prepared, cases)
     finally:
         # 保留模式在运行结束时回收未完成写入的空间。
-        if remote is not None and not store.manifest.keep_spaces:
-            _cleanup_histories(store, remote, {history_id: scope})
+        if not store.manifest.keep_spaces:
+            _cleanup_histories(store, backend, {history_id: space_name})
+
+
+def _retrieve_backend(
+    store: Store,
+    backend: MnemoTrace | OriginalHistory,
+    dataset: Dataset,
+    histories: dict[str, list[Case]],
+) -> None:
+    name = backend.name
+    space_states = (
+        store.space_resume_states(name) if isinstance(backend, MnemoTrace) else {}
+    )
+    for history_id, cases in histories.items():
+        missing = [case for case in cases if not store.has(name, case.id, "retrieve")]
+        if not missing:
+            continue
+        history = dataset.histories[history_id]
+        if isinstance(backend, MnemoTrace):
+            _retrieve_mnemotrace_history(
+                store,
+                backend,
+                history_id,
+                history,
+                missing,
+                space_states.get(history_id, "unregistered"),
+            )
+            continue
+        prepared = _prepare_history(
+            store,
+            name,
+            history_id,
+            scoped_name(store.manifest.id, history_id),
+            partial(backend.prepare, history),
+        )
+        if prepared is not None:
+            _retrieve_cases(store, backend, prepared, missing)
 
 
 def _answer_and_score(
@@ -384,25 +455,22 @@ def execute(
         histories[case.history_id].append(case)
     cleanup(store, mnemotrace, include_retained=False)
     try:
-        resources = store.active()
         chat = Chat(Http(client, "回答模型", config.reader), config.reader)
         judge = (
             Chat(Http(client, "裁判模型", config.judge), config.judge)
-            if config.judge is not None and config.benchmark != "personamem-v2"
+            if requires_judge(config.benchmark) and config.judge is not None
             else None
         )
         for name in config.backends:
             if store.needs_stage(name, "retrieve"):
-                backend = build_backend(name, config, mnemotrace)
-                for history_id, questions in histories.items():
-                    _retrieve_history(
-                        store,
-                        backend,
-                        dataset.histories[history_id],
-                        history_id,
-                        questions,
-                        registered=(name, history_id) in resources,
-                    )
+                backend: MnemoTrace | OriginalHistory
+                if name == "mnemotrace":
+                    if mnemotrace is None:
+                        raise EvaluationError("MnemoTrace 账号尚未核对")
+                    backend = mnemotrace
+                else:
+                    backend = build_original_backend(name, config)
+                _retrieve_backend(store, backend, dataset, histories)
             for case in cases:
                 _answer_and_score(store, name, case, reader, chat, judge)
     finally:

@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+
+PROTOCOL_VERSION = "mnemotrace-eval-1"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
 type BackendName = Literal["mnemotrace", "full-context", "bm25"]
@@ -83,10 +85,16 @@ class Evidence(Record):
 
 
 class Retrieval(Record):
-    """同时保留候选证据和原始响应。"""
+    """保存候选证据、排名属性、来源映射状态和原始响应。
+
+    Attributes:
+        is_ranked: 后端是否按相关性返回候选，空召回也可以有排名属性。
+        sources_mappable: 返回候选的来源是否均可映射，空召回视为可映射。
+    """
 
     evidence: tuple[Evidence, ...]
-    provenance: bool
+    is_ranked: StrictBool
+    sources_mappable: StrictBool
     raw: JsonValue = None
 
 
