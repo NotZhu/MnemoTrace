@@ -24,6 +24,7 @@ from ._structured import decode_output, prepare_validator
 type _JSONMode = Literal["json_schema", "json_object", "prompt"]
 type _TokenLimitField = Literal["max_completion_tokens", "max_tokens"]
 type _ThinkingStyle = Literal["deepseek", "dashscope"]
+type _ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
 CONTEXT_OVERHEAD_TOKENS = 256
 CORRECTION_TOKENS = 512
 
@@ -37,6 +38,7 @@ class _ChatOptions:
     context_window_tokens: int
     token_limit_field: _TokenLimitField
     disable_thinking: _ThinkingStyle | None
+    reasoning_effort: _ReasoningEffort | None
     timeout: float
 
 
@@ -243,7 +245,9 @@ class OpenAIChatLLM:
         }
         if options.temperature is not None:
             payload["temperature"] = options.temperature
-        if options.disable_thinking == "deepseek":
+        if options.reasoning_effort is not None:
+            payload["reasoning_effort"] = options.reasoning_effort
+        elif options.disable_thinking == "deepseek":
             payload["thinking"] = {"type": "disabled"}
         elif options.disable_thinking == "dashscope":
             payload["enable_thinking"] = False

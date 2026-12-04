@@ -145,15 +145,28 @@ def test_prompted_mode_reasks_invalid_unicode_and_accepts_a_surrogate_pair() -> 
 
 
 @pytest.mark.parametrize(
-    ("mode", "thinking", "expected_flag"),
+    ("mode", "thinking_settings", "expected_fields"),
     [
-        ("json_object", "deepseek", {"thinking": {"type": "disabled"}}),
-        ("json_object", "dashscope", {"enable_thinking": False}),
-        ("prompt", None, {}),
+        (
+            "json_object",
+            {"MNEMOTRACE_LLM_DISABLE_THINKING": "deepseek"},
+            {"thinking": {"type": "disabled"}},
+        ),
+        (
+            "json_object",
+            {"MNEMOTRACE_LLM_DISABLE_THINKING": "dashscope"},
+            {"enable_thinking": False},
+        ),
+        ("prompt", {}, {}),
+        (
+            "prompt",
+            {"MNEMOTRACE_LLM_REASONING_EFFORT": "low"},
+            {"reasoning_effort": "low"},
+        ),
     ],
 )
 def test_prompted_mode_reasks_with_schema_path_only(
-    mode: str, thinking: str | None, expected_flag: dict[str, object]
+    mode: str, thinking_settings: dict[str, str], expected_fields: dict[str, object]
 ) -> None:
     """提示约束留在系统消息中，重问只回传校验路径和规则。"""
     requests: list[dict[str, object]] = []
@@ -167,9 +180,9 @@ def test_prompted_mode_reasks_with_schema_path_only(
         assert "max_completion_tokens" not in payload
         assert {
             key: payload[key]
-            for key in ("thinking", "enable_thinking")
+            for key in ("thinking", "enable_thinking", "reasoning_effort")
             if key in payload
-        } == expected_flag
+        } == expected_fields
         if mode == "json_object":
             assert payload["response_format"] == {"type": "json_object"}
         else:
@@ -192,9 +205,8 @@ def test_prompted_mode_reasks_with_schema_path_only(
             **CHAT_ENV,
             "MNEMOTRACE_LLM_JSON_MODE": mode,
             "MNEMOTRACE_LLM_TOKEN_LIMIT_FIELD": "max_tokens",
+            **thinking_settings,
         }
-        if thinking:
-            env["MNEMOTRACE_LLM_DISABLE_THINKING"] = thinking
         async with configured_chat(respond, env) as llm:
             assert (
                 await llm.complete_json(

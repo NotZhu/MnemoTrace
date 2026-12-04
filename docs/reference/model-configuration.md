@@ -30,6 +30,8 @@ HTTP 端点限无密钥的本机回环地址。使用容器部署时，回环地
 
 生成长度字段通过 `MNEMOTRACE_LLM_TOKEN_LIMIT_FIELD` 选择，按上游契约使用 `max_completion_tokens` 或 `max_tokens`。 [补全适配器](../../mnemotrace/adapters/inference/openai_chat.py)
 
+上游 Chat Completions 端点支持 `reasoning_effort` 时，可用 `MNEMOTRACE_LLM_REASONING_EFFORT` 设置补全模型的思考深度。可填 `low`、`medium`、`high`、`xhigh` 或 `max`，具体档位取决于上游模型。省略变量时使用上游默认行为。它与 `MNEMOTRACE_LLM_DISABLE_THINKING` 互斥。
+
 启用补全时必须设置 `MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS`，填写供应商对该模型和端点公布的总上下文 token 容量。事实抽取按组装后的请求字节保守估算输入，预留 `MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS`（默认 2048）、256 个封装 token 和 512 个纠错 token。优先保留本批完整原文，再加入预算内的最近原文和会话摘要。兼容端点的实际 token 数可能与估算不同。
 
 ## 嵌入维度与版本切换

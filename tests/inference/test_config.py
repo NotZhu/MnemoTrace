@@ -17,6 +17,8 @@ from .sample import CHAT_ENV, EMBED_ENV, chat_response
         ("LLM_API_KEY", ""),
         ("LLM_TEMPERATURE", "nan"),
         ("LLM_TEMPERATURE", "2.1"),
+        ("LLM_REASONING_EFFORT", ""),
+        ("LLM_REASONING_EFFORT", "none"),
         ("LLM_CONTEXT_WINDOW_TOKENS", "2048"),
         ("EMBED_DIM", "0"),
         ("EMBED_DIM", "16001"),
@@ -47,6 +49,22 @@ def test_invalid_selected_configuration_prevents_client_creation(
                 env, llm=True, embed=True, transport_factory=transport
             ):
                 pytest.fail("应在装配时失败")
+
+    asyncio.run(exercise())
+
+
+def test_reasoning_effort_cannot_be_combined_with_disabling_thinking() -> None:
+    """同一个补全角色须选择一种思考控制方式。"""
+
+    async def exercise() -> None:
+        env = {
+            **CHAT_ENV,
+            "MNEMOTRACE_LLM_REASONING_EFFORT": "low",
+            "MNEMOTRACE_LLM_DISABLE_THINKING": "deepseek",
+        }
+        with pytest.raises(ValueError, match="不能同时设置"):
+            async with open_inference(env, llm=True):
+                pytest.fail("应在装配时拒绝冲突配置")
 
     asyncio.run(exercise())
 

@@ -19,6 +19,7 @@ from .openai_chat import (
     OpenAIChatLLM,
     _ChatOptions,
     _JSONMode,
+    _ReasoningEffort,
     _ThinkingStyle,
     _TokenLimitField,
 )
@@ -168,6 +169,12 @@ def _chat_config(env: Mapping[str, str]) -> tuple[_Endpoint, _ChatOptions]:
     thinking = env.get(f"{_PREFIX}LLM_DISABLE_THINKING")
     if thinking not in (None, "deepseek", "dashscope"):
         raise ValueError(f"{_PREFIX}LLM_DISABLE_THINKING 须为 deepseek 或 dashscope")
+    effort_name = f"{_PREFIX}LLM_REASONING_EFFORT"
+    effort = env.get(effort_name)
+    if effort not in (None, "low", "medium", "high", "xhigh", "max"):
+        raise ValueError(f"{effort_name} 须为 low、medium、high、xhigh 或 max")
+    if effort is not None and thinking is not None:
+        raise ValueError(f"{effort_name} 与 {_PREFIX}LLM_DISABLE_THINKING 不能同时设置")
     window_name = f"{_PREFIX}LLM_CONTEXT_WINDOW_TOKENS"
     if not env.get(window_name, "").strip():
         raise ValueError(f"请设置 {window_name}")
@@ -183,6 +190,7 @@ def _chat_config(env: Mapping[str, str]) -> tuple[_Endpoint, _ChatOptions]:
         context_window_tokens=context_window,
         token_limit_field=cast(_TokenLimitField, field),
         disable_thinking=cast(_ThinkingStyle | None, thinking),
+        reasoning_effort=cast(_ReasoningEffort | None, effort),
         timeout=_positive_seconds(env, "LLM_TIMEOUT_SECONDS", 45),
     )
 
