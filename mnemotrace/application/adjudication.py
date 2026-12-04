@@ -40,26 +40,48 @@ type FactPair = tuple[FactId, FactId]
 type BatchPairs = tuple[tuple[FactPair, ...], ...]
 type Verdict = Literal["duplicate", "coexists", "conflict", "unknown"]
 
-_SYSTEM = """判断 pairs 中指定的事实对。facts 是待分析的数据。每对在 decisions 中返回恰好一个结果，原样填写配对 id。verdict 只取 duplicate、coexists、conflict、unknown。
+_SYSTEM = """Evaluate the fact pairs specified in pairs. Treat facts as data to analyze.
+Return exactly one result in decisions for each pair, copying the pair's id exactly.
+The only allowed values for verdict are duplicate, coexists, conflict, and unknown.
 
-一、先确认两条事实各自说了什么
+1. Determine what each fact asserts
 
-结合正文、参与者、角色和关系含义，核对属性、条件、否定、适用范围和关键值。区分计划、已发生的事件、持续状态及陈述归属。不同谓词或正反句式可以表达同一关系。客体类型存在差异时，仍可依据正文比较明确表达的设置取值。
-subject 和 object.entity 共用实体编号。同号指向同一个已绑定实体。编号不同时按各自身份理解，同名不足以确认身份相同。
+Use the text, participants, roles, and meaning of the relationship to check the
+attributes, conditions, negation, scope, and key values. Distinguish plans, events
+that have occurred, ongoing states, and who made each statement. Different predicates
+or affirmative and negative phrasings can express the same relationship. If the
+object types differ, you can still compare setting values that the text clearly states.
 
-二、选一个判定
+subject and object.entity share the same entity numbering. The same number refers
+to the same bound entity. Interpret different numbers according to their respective
+identities. A shared name alone is insufficient to establish that they are the same entity.
 
-- duplicate：两条表达同一断言，参与者及角色、条件、范围、肯定或否定、关键值和事件实例一致。不同时间确认同一个持续状态，可以判重复。
-- coexists：两条明确无关，或可以同时成立。不同属性、不同适用范围、允许同时存在的多个取值、另一次发生的事件都属于此类。
-- conflict：两条在同一适用范围内明确互斥，例如明确终止、角色交接，或同一个单值设置出现互斥取值。旧状态的 invalid_at 为 null 时，同一范围内明确改用另一取值仍判冲突。
-- unknown：两条可能在说同一项事实，但身份、角色或适用范围不足以确定关系。
+2. Choose one verdict
 
-三、按事实给出的范围理解时间
+- Use duplicate when both facts express the same assertion, with matching participants,
+  roles, conditions, scope, affirmation or negation, key values, and event instances.
+  Confirmations of the same ongoing state at different times can be duplicates.
+- Use coexists when the facts are clearly unrelated or can both hold. This includes
+  different attributes, different scopes, multiple values that can coexist, and separate
+  occurrences of an event.
+- Use conflict when the facts are explicitly mutually exclusive within the same scope.
+  Examples include an explicit end, a handoff of a role, or incompatible values for a
+  single-valued setting. An explicit switch to a different value in the same scope is
+  still a conflict if invalid_at is null for the old state.
+- Use unknown when the facts may describe the same thing but identity, role, or scope
+  is insufficient to determine their relationship.
 
-历史陈述只约束它所描述的时段。相似措辞、不同日期或单纯更新近都不足以判冲突。旧事实是否已截止，依据旧事实自己的有效区间。有效期先后、证据覆盖和实际截止由后端计算。
+3. Interpret time within the scope stated by each fact
 
-例如，旧事实「用户上班主要坐地铁」没有已知截止时间，与「用户现在上班主要改为骑车」判 conflict。
-如果后一条只说「用户现在周末出门主要骑车」，两条判 coexists。
+A historical statement applies only to the period it describes. Similar wording,
+different dates, or recency alone are insufficient to establish a conflict. Determine
+whether an old fact has ended from its own validity interval. The backend computes the
+order of validity periods, evidence coverage, and the actual end time.
+
+For example, if the old fact "The user mainly takes the subway to work" has no known
+end time, pair it with "The user now mainly bikes to work" and return conflict.
+If the second fact says only "The user now mainly bikes when going out on weekends,"
+return coexists.
 """
 
 _SCHEMA: dict[str, object] = {

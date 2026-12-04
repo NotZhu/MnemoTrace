@@ -55,18 +55,20 @@ def decode_output(text: str, validator: Draft202012Validator) -> dict[str, objec
         _check_unicode(value)
     except UnicodeEncodeError:
         raise InvalidStructuredOutput(
-            "JSON 字符串含未配对的 Unicode 代理字符"
+            "JSON strings must not contain unpaired Unicode surrogates."
         ) from None
     except (ValueError, RecursionError):
-        raise InvalidStructuredOutput("请在根路径返回单个合法 JSON 对象") from None
+        raise InvalidStructuredOutput(
+            "Return a single valid JSON object at the root."
+        ) from None
     if not isinstance(value, dict):
-        raise InvalidStructuredOutput("根路径违反 object 规则")
+        raise InvalidStructuredOutput("The root value must be a JSON object.")
     try:
         validator.validate(value)
     except ValidationError as exc:
         path = json.dumps(list(exc.absolute_path), ensure_ascii=False)
         raise InvalidStructuredOutput(
-            f"字段路径 {path} 违反 {exc.validator} 规则"
+            f"Violates the JSON Schema {exc.validator} rule.", path=path
         ) from None
     return cast(dict[str, object], value)
 

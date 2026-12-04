@@ -172,7 +172,7 @@ class OpenAIChatLLM:
                     system,
                     prompt,
                     normalized,
-                    feedback=f"\n重新生成 JSON。校验反馈：{exc}",
+                    feedback=f"\nRegenerate the JSON object. Validation feedback: {exc}",
                 )
                 if enforce_context_budget and not self._fits_context_window(
                     correction_payload
@@ -198,7 +198,7 @@ class OpenAIChatLLM:
     ) -> dict[str, object]:
         mode = self._options.json_mode
         if mode != "json_schema":
-            system += "\n\n请返回符合以下 JSON Schema 的单个 JSON 对象。\n"
+            system += "\n\nReturn a single JSON object that conforms to the following JSON Schema.\n"
             system += json.dumps(schema, ensure_ascii=False)
         payload = self._payload(system + feedback, prompt)
         if mode == "json_schema":

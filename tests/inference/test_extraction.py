@@ -160,7 +160,7 @@ def test_structured_correction_that_exceeds_budget_preserves_validation_error() 
         return chat_response('{"value":"fixture"}')
 
     def parse(_: Mapping[str, object]) -> str:
-        raise InvalidStructuredOutput("固定校验规则" + "字" * 5000)
+        raise InvalidStructuredOutput("Fixture validation rule " + "x" * 5000)
 
     async def exercise() -> None:
         schema = {
@@ -171,7 +171,9 @@ def test_structured_correction_that_exceeds_budget_preserves_validation_error() 
         }
         env = {**CHAT_ENV, "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "4096"}
         async with configured_chat(respond, env) as llm:
-            with pytest.raises(InvalidStructuredOutput, match="固定校验规则"):
+            with pytest.raises(
+                InvalidStructuredOutput, match="Fixture validation rule"
+            ):
                 await llm.complete_json(
                     system="规则",
                     prompt="输入",
@@ -198,7 +200,9 @@ def test_upstream_correction_input_limit_preserves_validation_error() -> None:
     async def exercise() -> None:
         new = (_message("new", Role.USER, "合成新原文", _RECEIVED_AT),)
         async with configured_chat(respond) as llm:
-            with pytest.raises(InvalidStructuredOutput, match="返回单个合法 JSON 对象"):
+            with pytest.raises(
+                InvalidStructuredOutput, match="single valid JSON object"
+            ):
                 await extract_facts(llm, (), new)
         assert calls == 2
 
@@ -515,7 +519,9 @@ def test_extraction_rejects_invalid_relative_clock(value: str) -> None:
         async with configured_chat(
             lambda _: chat_response(json.dumps({"facts": [_fact(), invalid]}))
         ) as llm:
-            with pytest.raises(InvalidStructuredOutput, match="时间的格式或依据无效"):
+            with pytest.raises(
+                InvalidStructuredOutput, match="time format or evidence is invalid"
+            ):
                 await extract_facts(llm, *_batch(), timezone=_ZONE)
 
     asyncio.run(exercise())
@@ -587,7 +593,9 @@ def test_extraction_rejects_nonunique_local_time(
         async with configured_chat(
             lambda _: chat_response(json.dumps({"facts": [response]}))
         ) as llm:
-            with pytest.raises(InvalidStructuredOutput, match="时间的格式或依据无效"):
+            with pytest.raises(
+                InvalidStructuredOutput, match="time format or evidence is invalid"
+            ):
                 await extract_facts(llm, (), messages, timezone=_NEW_YORK)
 
     asyncio.run(exercise())
@@ -636,12 +644,12 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"source_numbers": [1, 99]}, "无效的消息编号"),
-        ({"source_numbers": [1, 3, 3]}, "重复"),
-        ({"source_numbers": [1, 2]}, "本批用户消息"),
-        ({"source_numbers": [1, 4]}, "本批用户消息"),
-        ({"source_numbers": [3]}, "该事实的证据"),
-        ({"text": " "}, "非空文本"),
+        ({"source_numbers": [1, 99]}, "valid message numbers"),
+        ({"source_numbers": [1, 3, 3]}, "distinct"),
+        ({"source_numbers": [1, 2]}, "user message from the current batch"),
+        ({"source_numbers": [1, 4]}, "user message from the current batch"),
+        ({"source_numbers": [3]}, "one of this fact's source messages"),
+        ({"text": " "}, "nonempty text"),
         (
             {
                 "valid_at_evidence": {
@@ -651,7 +659,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
                     "days": None,
                 }
             },
-            "时间的格式",
+            "time format or evidence is invalid",
         ),
         (
             {
@@ -662,7 +670,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
                     "days": None,
                 }
             },
-            "时间的格式",
+            "time format or evidence is invalid",
         ),
         (
             {
@@ -673,12 +681,12 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
                     "days": None,
                 }
             },
-            "早于截止点",
+            "must precede the end time",
         ),
-        ({"labels": ["fabricated"]}, "违反 enum 规则"),
-        ({"profile_groups": ["fabricated"]}, "违反 enum 规则"),
-        ({"profile_groups": ["basic", "basic"]}, "画像分组不得重复"),
-        ({"profile_groups": ["basic"], "sensitive": True}, "非敏感事实"),
+        ({"labels": ["fabricated"]}, "JSON Schema enum rule"),
+        ({"profile_groups": ["fabricated"]}, "JSON Schema enum rule"),
+        ({"profile_groups": ["basic", "basic"]}, "must not contain duplicates"),
+        ({"profile_groups": ["basic"], "sensitive": True}, "non-sensitive facts"),
     ],
     ids=[
         "unknown-reference",
@@ -743,6 +751,10 @@ def test_extraction_corrects_domain_errors(
         first, retry = calls
         assert retry[1] == first[1]
         correction = retry[0]["content"].removeprefix(first[0]["content"])
+        assert correction.startswith(
+            "\nRegenerate the JSON object. Validation feedback: "
+        )
+        assert correction.isascii()
         assert f"facts[1].{feedback}" in correction
         assert "合成的首轮输出" not in correction
 
@@ -752,12 +764,17 @@ def test_extraction_corrects_domain_errors(
 @pytest.mark.parametrize(
     ("first", "second", "feedback", "error"),
     [
-        ("{", {"facts": [_fact(text=" ")]}, "合法 JSON", r"facts\[0\]\.text"),
+        (
+            "{",
+            {"facts": [_fact(text=" ")]},
+            "single valid JSON object",
+            r"facts\[0\]\.text",
+        ),
         (
             {"facts": [_fact(text=" ")]},
             {"facts": [_fact(labels=["fabricated"])]},
             "facts[0].text",
-            "违反 enum 规则",
+            "JSON Schema enum rule",
         ),
     ],
 )
@@ -894,7 +911,10 @@ def test_summary_is_optional_background_and_leaves_original_evidence_numbering_i
             "session_summary": summary,
         }
         assert summary not in with_summary[0]["content"]
-        assert "必须依赖摘要中的独有信息才能成立时，跳过" in with_summary[0]["content"]
+        assert (
+            "Skip an assertion if it depends on information found only in the summary."
+            in with_summary[0]["content"]
+        )
         assert baseline[0].provenance == (
             MessageId("proposal"),
             MessageId("confirmation"),
@@ -909,7 +929,7 @@ def test_summary_cannot_be_referenced_as_an_extra_source_message() -> None:
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            with pytest.raises(InvalidStructuredOutput, match="无效的消息编号"):
+            with pytest.raises(InvalidStructuredOutput, match="valid message numbers"):
                 await extract_facts(llm, *_batch(), session_summary="窗口外的原文摘要")
 
     asyncio.run(exercise())

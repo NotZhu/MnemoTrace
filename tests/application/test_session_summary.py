@@ -139,7 +139,7 @@ def test_summary_respects_configured_json_mode_and_request_budget(
 
 def test_input_at_budget_is_kept_whole_and_next_message_waits() -> None:
     llm = _SummaryLLM("稍后继续。")
-    batch_limit = 11_744
+    batch_limit = 11_616
 
     async def run() -> None:
         async def generate(*rows: tuple[int, Message]) -> int:
@@ -185,7 +185,7 @@ def test_oversized_message_waits_then_keeps_balanced_ends_in_its_own_batch() -> 
     asyncio.run(run())
     _, prompt = llm.calls[1]
     [row] = json.loads(prompt)["messages"]
-    head, marker, tail = row["content"].partition("\n[中间内容已省略]\n")
+    head, marker, tail = row["content"].partition("\n[Middle content omitted]\n")
     assert marker and head and tail
     assert head == long_content[: len(head)]
     assert tail == long_content[-len(tail) :]

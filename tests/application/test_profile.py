@@ -114,7 +114,7 @@ def test_profile_rejects_references_from_another_group() -> None:
     model = _ProfileLLM(
         {_BASIC: [{"text": "无依据", "evidence_numbers": [2]}], _CONSTRAINT: []}
     )
-    with pytest.raises(InvalidStructuredOutput, match="分组以外"):
+    with pytest.raises(InvalidStructuredOutput, match="current profile group"):
         _generate(model, {_BASIC: (_fact("basic"),), _CONSTRAINT: (_fact("rule"),)})
 
 

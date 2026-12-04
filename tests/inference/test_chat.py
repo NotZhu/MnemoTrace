@@ -189,15 +189,20 @@ def test_prompted_mode_reasks_with_schema_path_only(
             assert "response_format" not in payload
         system, user = payload["messages"]
         assert user == {"role": "user", "content": "合成任务"}
-        assert system["content"].startswith("提取任务\n")
-        assert "JSON Schema" in system["content"]
+        assert system["content"].startswith(
+            "Extract tasks.\n\nReturn a single JSON object that conforms to the following JSON Schema.\n"
+        )
         assert private_output not in system["content"]
+        correction_start = "\nRegenerate the JSON object. Validation feedback: "
         if len(requests) == 1:
+            assert correction_start not in system["content"]
             return chat_response(
                 json.dumps({"records": [{"kind": "task", "due": private_output}]})
             )
-        assert '["records", 0, "due"]' in system["content"]
-        assert "anyOf" in system["content"].split("校验反馈：")[1]
+        assert system["content"].endswith(
+            correction_start
+            + 'Field path ["records", 0, "due"]: Violates the JSON Schema anyOf rule.'
+        )
         return chat_response(json.dumps(expected))
 
     async def exercise() -> None:
@@ -210,7 +215,7 @@ def test_prompted_mode_reasks_with_schema_path_only(
         async with configured_chat(respond, env) as llm:
             assert (
                 await llm.complete_json(
-                    system="提取任务", prompt="合成任务", schema=SCHEMA
+                    system="Extract tasks.", prompt="合成任务", schema=SCHEMA
                 )
                 == expected
             )

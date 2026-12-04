@@ -30,14 +30,14 @@ class InvalidStructuredOutput(RuntimeError):
     """模型输出违反 JSON、schema 或应用契约。
 
     Args:
-        rule: 违反的规则，不含原始输入或模型输出。
+        rule: 违反的规则，不含原始输入或模型输出。用于模型纠错时使用英文。
         path: 可选的字段路径，只使用 schema 字段名和数组索引。
     """
 
     def __init__(self, rule: str, *, path: str | None = None) -> None:
         self.rule = rule
         self.path = path
-        super().__init__(f"字段路径 {path}：{rule}" if path else rule)
+        super().__init__(f"Field path {path}: {rule}" if path else rule)
 
 
 class InferenceError(RuntimeError):
