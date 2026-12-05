@@ -203,11 +203,11 @@ test('登录过程中公共健康请求可以正常完成，不受私有查询�
   try {
     let finish
     s.respond(() => new Promise(resolve => { finish = resolve }))
-    const pending = s.queryClient.fetchQuery({ queryKey: ['health'], queryFn: s.api.health })
+    const pending = s.queryClient.fetchQuery({ queryKey: ['health'], queryFn: ({ signal }) => s.api.health(signal) })
     s.login(spaceA)
-    finish(response({ ok: true }))
-    assert.equal((await pending).ok, true)
-    assert.equal(s.queryClient.getQueryData(['health']).ok, true)
+    finish(response({ status: 'ready' }))
+    assert.equal((await pending).status, 'ready')
+    assert.equal(s.queryClient.getQueryData(['health']).status, 'ready')
     assert.equal(s.useAuth.getState().apiKey, spaceA)
   } finally { s.cleanup() }
 })

@@ -1,7 +1,18 @@
 import { useEffect, useRef } from 'react'
 
-// 集中调整背景微粒，增强可见度时仍保持舒缓的移动速度。
+// 集中调整背景微粒与偶发流星，平时低帧率省电，流星划过时提升至 60fps 保持顺滑。
 const PARTICLES = { count: 100, strength: 78, speed: 70, fps: 30 }
+const METEOR = { firstDelay: 1.8, minInterval: 3.5, maxInterval: 6.5, activeFps: 60 }
+
+type Meteor = {
+  x: number
+  y: number
+  vx: number
+  vy: number
+  length: number
+  age: number
+  life: number
+}
 
 export function LoginParticles() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -23,9 +34,48 @@ export function LoginParticles() {
     }))
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
     let width = 0, height = 0, elapsed = 0, frameId = 0, previous = 0
-    let color = '#a4bee0', glow = 'rgb(156 188 233 / 55%)'
+    let color = '#a4bee0', glow = 'rgb(156 188 233 / 55%)', meteorRgb = '214 234 255'
     let glowSprite: HTMLCanvasElement | null = null
     let glowScale = 1
+    const meteors: Meteor[] = []
+    let nextMeteorIn = METEOR.firstDelay
+
+    const spawnMeteor = () => {
+      if (!width || !height) return
+      const angle = (145 + (Math.random() - 0.5) * 16) * Math.PI / 180
+      const speed = 400 + Math.random() * 160
+      meteors.push({
+        x: width * (0.25 + Math.random() * 0.7),
+        y: height * (0.04 + Math.random() * 0.34),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        length: 100 + Math.random() * 65,
+        age: 0,
+        life: 0.95 + Math.random() * 0.35,
+      })
+    }
+
+    const stepMeteors = (dt: number) => {
+      if (reduced.matches) {
+        meteors.length = 0
+        return
+      }
+      nextMeteorIn -= dt
+      if (nextMeteorIn <= 0) {
+        spawnMeteor()
+        nextMeteorIn = METEOR.minInterval + Math.random() * (METEOR.maxInterval - METEOR.minInterval)
+      }
+      for (let index = meteors.length - 1; index >= 0; index--) {
+        const meteor = meteors[index]
+        meteor.age += dt
+        if (meteor.age >= meteor.life) {
+          meteors.splice(index, 1)
+          continue
+        }
+        meteor.x += meteor.vx * dt
+        meteor.y += meteor.vy * dt
+      }
+    }
 
     // 预渲染光晕贴图，按主题色染色，避免每帧设置 shadowBlur。
     const buildGlowSprite = () => {
@@ -81,6 +131,39 @@ export function LoginParticles() {
         context.arc(x, y, particle.radius * (1 + twinkle * 0.35), 0, Math.PI * 2)
         context.fill()
       }
+      if (!reduced.matches && meteors.length > 0) {
+        const peakAlpha = 0.52 + 0.3 * glowScale
+        context.lineWidth = 1.6
+        context.lineCap = 'round'
+        for (const meteor of meteors) {
+          const progress = meteor.age / meteor.life
+          const alpha = Math.sin(progress * Math.PI) * peakAlpha
+          if (alpha <= 0.01) continue
+          const speedMag = Math.hypot(meteor.vx, meteor.vy)
+          const tailX = meteor.x - (meteor.vx / speedMag) * meteor.length
+          const tailY = meteor.y - (meteor.vy / speedMag) * meteor.length
+          const gradient = context.createLinearGradient(meteor.x, meteor.y, tailX, tailY)
+          gradient.addColorStop(0, `rgb(${meteorRgb} / ${alpha.toFixed(3)})`)
+          gradient.addColorStop(0.35, `rgb(${meteorRgb} / ${(alpha * 0.42).toFixed(3)})`)
+          gradient.addColorStop(1, `rgb(${meteorRgb} / 0)`)
+          context.globalAlpha = 1
+          context.strokeStyle = gradient
+          context.beginPath()
+          context.moveTo(meteor.x, meteor.y)
+          context.lineTo(tailX, tailY)
+          context.stroke()
+          if (glowSprite) {
+            const headGlow = 14
+            context.globalAlpha = alpha * 0.55 * glowScale
+            context.drawImage(glowSprite, meteor.x - headGlow / 2, meteor.y - headGlow / 2, headGlow, headGlow)
+          }
+          context.globalAlpha = alpha
+          context.fillStyle = `rgb(${meteorRgb})`
+          context.beginPath()
+          context.arc(meteor.x, meteor.y, 1.6, 0, Math.PI * 2)
+          context.fill()
+        }
+      }
       context.globalAlpha = 1
     }
     const resize = () => {
@@ -92,21 +175,27 @@ export function LoginParticles() {
       const style = getComputedStyle(canvas)
       color = style.getPropertyValue('--login-particle-color').trim() || color
       glow = style.getPropertyValue('--login-particle-glow').trim() || glow
+      meteorRgb = style.getPropertyValue('--login-meteor-color').trim() || meteorRgb
       glowScale = readGlowScale(glow)
       glowSprite = buildGlowSprite()
       draw()
     }
     const frame = (now: number) => {
-      if (now - previous >= 1000 / PARTICLES.fps) {
+      const targetFps = meteors.length > 0 ? METEOR.activeFps : PARTICLES.fps
+      if (now - previous >= 1000 / targetFps) {
         // 后台停帧后从当前时刻续播，不补播积压的移动距离。
-        elapsed += Math.min(now - previous, 80) / 1000
+        const dt = Math.min(now - previous, 80) / 1000
+        elapsed += dt
         previous = now
+        stepMeteors(dt)
         draw()
       }
       frameId = window.requestAnimationFrame(frame)
     }
     const updatePlayback = () => {
       window.cancelAnimationFrame(frameId)
+      meteors.length = 0
+      nextMeteorIn = METEOR.firstDelay
       previous = performance.now()
       draw()
       if (!document.hidden && !reduced.matches) frameId = window.requestAnimationFrame(frame)

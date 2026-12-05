@@ -20,7 +20,7 @@ function setup(pageName) {
     useMemoryPages: { data: { facts: [fact], episodes: [], facts_page: { total: 1 }, fact_categories: [] } },
     useMemories: {}, useProfile: {}, useRecall: {},
     useAudit: { data: { checked: { facts: 1, entities: 0 }, total_findings: 1, by_kind: { missing_edge: 1 }, findings: [{ kind: 'missing_edge', fact_id: 'synthetic-fact' }] } },
-    useSessions: { data: { sessions: [] } }, useHealth: { data: { ready: true } },
+    useSessions: { data: { sessions: [] } }, useHealth: { data: { status: 'ready' } },
     useAgentStatus: { data: { user: 'synthetic', counts: { facts_live: 1 }, session_counts: { episodes: 1, episodes_pending: 0 } } },
     useSessionReport: {}, useSourceEpisodes: {}, useConflicts: { data: { conflicts: [] } },
   }

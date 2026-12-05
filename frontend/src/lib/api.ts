@@ -1,15 +1,14 @@
 import { currentSession, isCurrentSession, useAuth } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { isValidApiKey } from './apiKey'
+import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
 import type { AuditReport,
   AgentStatus,
-  MemorySpace,
   OperationResult,
   DialogueMessage,
   Focus,
   Category,
   GraphResponse,
-  Health,
   MemoryDump,
   Policy,
   PolicyResponse,
@@ -21,12 +20,16 @@ import type { AuditReport,
   ProfileResult,
 } from '../types'
 
-// 默认同源（FastAPI 同时托管 SPA 与 API）。当 API 部署在其他位置时，用
-// VITE_API_BASE 覆盖。
+// 默认从控制台同源请求 API，开发环境由 Vite 代理。可用 VITE_API_BASE 覆盖。
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 
+type Account = components['schemas']['AccountResponse']
+type Space = components['schemas']['SpaceResponse']
+type SpacePage = components['schemas']['SpacePage']
+type Readiness = operations['ready_readyz_get']['responses'][200]['content']['application/json']
+
 export function apiBaseUrl(): string {
-  if (typeof window === 'undefined') return BASE || 'http://localhost:8000'
+  if (typeof window === 'undefined') return BASE || 'http://127.0.0.1:8100'
   if (!BASE) return window.location.origin
   return new URL(BASE, window.location.origin).toString().replace(/\/$/, '')
 }
@@ -58,7 +61,7 @@ export class StaleSessionError extends ApiError {
 
 function requestSession(publicRequest = false) {
   const session = currentSession()
-  if (session.key !== null && !isValidApiKey(session.key)) {
+  if (!publicRequest && session.key !== null && !isValidApiKey(session.key)) {
     useAuth.getState().logout()
     throw new ApiError(400, t.errors.invalidApiKey)
   }
@@ -87,10 +90,17 @@ useAuth.subscribe((state, previous) => {
   scopeRequests = new AbortController()
 })
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const guard = requestSession(path === '/health')
-  const { key, spaceId } = guard.session
-  if (path.startsWith('/v1/') && !path.startsWith('/v1/spaces')) {
+type RequestAccess = 'session' | 'public' | { candidateKey: string }
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  access: RequestAccess = 'session',
+): Promise<T> {
+  const publicRequest = access === 'public'
+  const guard = requestSession(publicRequest)
+  const { spaceId } = guard.session
+  if (access === 'session' && path.startsWith('/v1/') && !path.startsWith('/v1/spaces')) {
     if (!spaceId) throw new ApiError(422, '请先选择记忆空间')
     if (typeof init.body === 'string') {
       init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), space_id: spaceId }) }
@@ -98,10 +108,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       path += (path.includes('?') ? '&' : '?') + new URLSearchParams({ space_id: spaceId })
     }
   }
-  const signal = path === '/health' ? init.signal
+  const signal = publicRequest ? init.signal
     : init.signal ? AbortSignal.any([init.signal, scopeRequests.signal]) : scopeRequests.signal
   const headers = new Headers(init.headers)
   headers.set('Content-Type', 'application/json')
+  const key = access === 'session' ? guard.session.key : publicRequest ? null : access.candidateKey
   if (key) headers.set('Authorization', `Bearer ${key}`)
 
   const res = await guard.wait(fetch(`${BASE}${path}`, { ...init, headers, signal }))
@@ -110,7 +121,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (res.status === 401) {
     // key 已过期/错误 — 丢弃它，让应用回到登录页。
-    if (isCurrentSession(guard.session)) useAuth.getState().logout()
+    if (access === 'session') useAuth.getState().logout()
     throw new ApiError(401, t.errors.unauthorized)
   }
   if (!res.ok) {
@@ -119,7 +130,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let detail = t.errors.requestFailed(res.status)
     try {
       const body = await guard.wait(res.json())
-      if (body?.detail) {
+      if (typeof body?.code === 'string' && typeof body.detail === 'string') {
+        code = body.code
+        detail = body.detail
+        failure = { code }
+      } else if (body?.detail) {
         code = body.detail.code
         if (typeof body.detail === 'object') failure = body.detail
         detail = typeof body.detail === 'string' ? body.detail : body.detail.message ?? JSON.stringify(body.detail)
@@ -149,6 +164,11 @@ const qs = (params: object) => {
   }
   const s = search.toString()
   return s ? `?${s}` : ''
+}
+
+function isSpaceOption(space: Space): boolean {
+  return typeof space?.space_id === 'string' && /^[a-f0-9]{32}$/.test(space.space_id)
+    && typeof space.name === 'string' && space.name.trim().length > 0
 }
 
 export type OutcomeKind = 'decision' | 'finding' | 'lesson' | 'open_question'
@@ -203,26 +223,51 @@ export function newMessageId() {
 }
 
 export const api = {
-  spaces: async (signal?: AbortSignal): Promise<MemorySpace[]> => {
-    const spaces: MemorySpace[] = []
-    let afterId: string | null = null
+  async verifyApiKey(candidateKey: string, signal?: AbortSignal): Promise<void> {
+    if (!isValidApiKey(candidateKey)) {
+      throw new ApiError(400, t.errors.invalidApiKey, { code: 'invalid_api_key_format' })
+    }
+    const account = await request<Account>('/v1/me', { signal }, { candidateKey })
+    if (typeof account?.owner_id !== 'string' || !account.owner_id.trim()) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+  },
+  async spaces(signal?: AbortSignal): Promise<Space[]> {
+    const guard = requestSession()
+    const spaces: Space[] = []
+    const seenCursors = new Set<string>()
+    let cursor: string | null = null
     do {
-      const page: { spaces: MemorySpace[]; next_after_id: string | null } =
-        await request(`/v1/spaces${qs({ after_id: afterId })}`, { signal })
-      spaces.push(...page.spaces)
-      afterId = page.next_after_id
-    } while (afterId !== null)
+      const page: SpacePage = await request(`/v1/spaces${qs({ cursor })}`, { signal })
+      guard.check()
+      signal?.throwIfAborted()
+      if (!Array.isArray(page?.items) || page.items.some(item =>
+        !isSpaceOption(item) || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)),
+      )) {
+        throw new ApiError(502, t.errors.invalidResponse)
+      }
+      cursor = page.next_cursor
+      if (cursor !== null) {
+        if (typeof cursor !== 'string' || !/^[A-Za-z0-9_-]+$/.test(cursor) || seenCursors.has(cursor)) {
+          throw new ApiError(502, t.errors.invalidResponse)
+        }
+        seenCursors.add(cursor)
+      }
+      spaces.push(...page.items)
+    } while (cursor !== null)
     return spaces
   },
-  createSpace: (name: string) => request<MemorySpace>('/v1/spaces', {
-    method: 'POST', body: json({ name }),
-  }),
+  async createSpace(name: string): Promise<Space> {
+    const space = await request<Space>('/v1/spaces', { method: 'POST', body: json({ name }) })
+    if (!isSpaceOption(space)) throw new ApiError(502, t.errors.invalidResponse)
+    return space
+  },
   processingStatus: (sessionId?: string, signal?: AbortSignal, afterId?: string) =>
     request<ProcessingStatus>(`/v1/processing${qs({session_id: sessionId, after_id: afterId})}`, { signal }),
   retryOperation: (id: string, signal?: AbortSignal) => request<OperationResult>(`/v1/operations/${encodeURIComponent(id)}/retry`, {
     method: 'POST', body: json({}), signal,
   }),
-  health: () => request<Health>('/health'),
+  health: (signal?: AbortSignal) => request<Readiness>('/readyz', { signal }, 'public'),
 
   memories: (params: MemoriesQuery = {}, options: Pick<RequestInit, 'signal'> = {}) =>
     request<MemoryDump>(`/v1/memories${qs(params)}`, options),

@@ -96,7 +96,7 @@ test('问答与隐私保留全局提示，接入页由自己的状态错误占�
   const layout = esbuild.buildSync({
     entryPoints: [path.resolve(__dirname, '../src/components/Layout.tsx')],
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-    external: ['react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', '../store/queryErrors', '../store/auth'],
+    external: ['react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', './SpaceSelectionDialog', '../store/queryErrors', '../store/auth'],
   }).outputFiles[0].text
   for (const route of ['/facts', '/profile', '/settings', '/conversations', '/focus', '/journal', '/health', '/ask', '/graph', '/timeline', '/', '/privacy']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null

@@ -24,6 +24,7 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo"
   },
   "include": [
-    "src"
+    "src",
+    "../clients/typescript/src/generated/openapi.ts"
   ]
 }

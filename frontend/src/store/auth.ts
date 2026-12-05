@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 import { isValidApiKey } from '../lib/apiKey'
-import { copy as t } from '../lib/copy'
 import { useQueryErrors } from './queryErrors'
 
 // 凭证仅存在当前页面内存中；刷新后重新登录。清除此前版本留下的缓存，不读取或迁移旧凭证。
@@ -13,7 +12,6 @@ interface AuthState {
   spaceId: string | null
   selectSpace: (spaceId: string | null) => void
   epoch: number
-  keyError: string | null
   login: (key: string) => void
   logout: () => void
 }
@@ -23,17 +21,18 @@ export const useAuth = create<AuthState>((set) => ({
   spaceId: null,
   selectSpace: (spaceId) => set(state => state.spaceId === spaceId ? state : { spaceId, epoch: state.epoch + 1 }),
   epoch: 0,
-  keyError: null,
   login: (key) => {
     useQueryErrors.getState().clear()
-    const next = isValidApiKey(key.trim())
-      ? { apiKey: key.trim(), keyError: null }
-      : { apiKey: null, keyError: t.errors.invalidApiKey }
-    set(state => ({ ...next, spaceId: null, epoch: state.epoch + 1 }))
+    const trimmed = key.trim()
+    set(state => ({
+      apiKey: isValidApiKey(trimmed) ? trimmed : null,
+      spaceId: null,
+      epoch: state.epoch + 1,
+    }))
   },
   logout: () => {
     useQueryErrors.getState().clear()
-    set(state => ({ apiKey: null, spaceId: null, keyError: null, epoch: state.epoch + 1 }))
+    set(state => ({ apiKey: null, spaceId: null, epoch: state.epoch + 1 }))
   },
 }))
 

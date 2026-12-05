@@ -73,7 +73,7 @@ function hydrate(key, version = 1) {
 }
 
 test('中文 Key 在普通请求和导出前返回中文错误，不触发 Headers 异常或网络请求', async () => {
-  for (const method of ['health', 'exportDownload']) {
+  for (const method of ['memories', 'exportDownload']) {
     const c = client('合成空间')
     await assert.rejects(c.api[method](), { name: 'ApiError', status: 400, message })
     assert.equal(c.requests(), 0)
@@ -81,11 +81,16 @@ test('中文 Key 在普通请求和导出前返回中文错误，不触发 Heade
   }
 })
 
-test('ASCII Key 原样发送；未登录仍能请求健康状态', async () => {
-  for (const key of ['synthetic-key_123', null]) {
+test('业务请求保留 ASCII Key，公开就绪探针不发送凭据', async () => {
+  const authenticated = client('synthetic-key_123')
+  await authenticated.api.memories()
+  assert.equal(authenticated.authorization(), 'Bearer synthetic-key_123')
+
+  for (const key of ['synthetic-key_123', '合成空间', null]) {
     const c = client(key)
     await c.api.health()
-    assert.equal(c.authorization(), key ? `Bearer ${key}` : null)
+    assert.equal(c.lastRequest().url, '/readyz')
+    assert.equal(c.authorization(), null)
     assert.equal(c.requests(), 1)
     assert.equal(c.loggedOut(), false)
   }
@@ -96,7 +101,6 @@ test('登录拒绝中文、全角、换行及空 Key，不持久化无效凭证'
     const auth = hydrate(null)
     auth.useAuth.getState().login(key)
     assert.equal(auth.currentKey(), null)
-    assert.equal(auth.useAuth.getState().keyError, message)
     assert.equal(auth.saved(), null)
   }
 })
@@ -105,11 +109,9 @@ test('旧凭证缓存只清除不恢复，重新输入有效 Key 后仅在内存
   for (const version of [0, 1]) {
     const auth = hydrate('合成空间', version)
     assert.equal(auth.currentKey(), null)
-    assert.equal(auth.useAuth.getState().keyError, null)
     assert.equal(auth.saved(), null)
     auth.useAuth.getState().login(' synthetic-key ')
     assert.equal(auth.currentKey(), 'synthetic-key')
-    assert.equal(auth.useAuth.getState().keyError, null)
     assert.equal(auth.saved(), null)
   }
 })

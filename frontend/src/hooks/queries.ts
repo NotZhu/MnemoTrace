@@ -36,7 +36,16 @@ export const qk = {
 }
 
 export function useHealth() {
-  return useQuery({ queryKey: qk.health(), queryFn: api.health, staleTime: 30_000, retry: false })
+  return useQuery({ queryKey: qk.health(), queryFn: ({ signal }) => api.health(signal), staleTime: 30_000, retry: false })
+}
+
+export function useSpaces() {
+  const epoch = useAuth(state => state.epoch)
+  return useQuery({
+    queryKey: ['spaces', epoch],
+    queryFn: ({ signal }) => api.spaces(signal),
+    retry: false,
+  })
 }
 
 function memoriesScope(params: MemoriesQuery) {

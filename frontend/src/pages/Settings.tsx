@@ -238,7 +238,7 @@ function CodexSetupCard({ session, status }: {
   const command = codexSetupCommand(shell, apiUrl, spaceId ?? undefined)
 
   const testPrompt = t.settings.connectTestPrompt(sessionId)
-  const serviceReady = !health.isError && !!health.data?.ready
+  const serviceReady = !health.isError && health.data?.status === 'ready'
   const serviceStatus = health.isError
     ? t.settings.connectServiceUnavailable
     : health.isLoading

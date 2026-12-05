@@ -108,7 +108,6 @@ test('login and logout atomically publish a new in-memory session, including inv
   s.useAuth.getState().login('synthetic-A')
   assert.equal(s.isCurrentSession(first), false)
   s.useAuth.getState().login('invalid\nkey')
-  assert.ok(s.useAuth.getState().keyError)
   s.logout()
   s.logout()
   assert.deepEqual(observed, [
@@ -159,7 +158,7 @@ for (const stage of ['response', 'body']) {
     const s = setup(), paused = deferred(), entered = deferred()
     const response = { ok: true, status: 200, json: async () => {
       if (stage === 'body') { entered.resolve(); await paused.promise }
-      return { ok: true }
+      return { status: 'ready' }
     } }
     s.respond(async () => {
       if (stage === 'response') { entered.resolve(); await paused.promise }
@@ -169,7 +168,7 @@ for (const stage of ['response', 'body']) {
     await entered.promise
     s.login('synthetic-A'); s.logout(); s.login('synthetic-A'); s.login('synthetic-B')
     paused.resolve()
-    assert.equal((await pending).ok, true)
+    assert.equal((await pending).status, 'ready')
     assert.equal(s.currentKey(), 'synthetic-B')
   })
 }

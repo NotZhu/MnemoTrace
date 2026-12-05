@@ -212,12 +212,6 @@ export interface ExtractionFailure {
   episode_ids: string[]
 }
 
-export interface MemorySpace {
-  space_id: string
-  name: string
-  status: 'active'
-}
-
 export interface DialogueMessage {
   message_id: string
   role: 'user' | 'assistant'
@@ -244,19 +238,6 @@ export interface RecallResult {
   tokens_est: number // 精简检索上下文
   full_tokens?: number // 完整历史（full-context 基线）
   answer?: string // agent 基于这份记忆给出的答案（LLM 读取精简上下文）
-}
-
-export interface Health {
-  ok: boolean
-  ready: boolean
-  storage: 'postgres'
-  auth_mode: 'api_keys'
-  service?: string
-  version?: string
-  anonymous_allowed?: false
-  embedder?: string
-  llm_configured?: boolean
-  answerer_configured?: boolean
 }
 
 export interface Policy {

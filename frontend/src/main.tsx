@@ -57,7 +57,7 @@ useAuth.subscribe((state, previous) => {
   useQueryErrors.getState().clear()
 })
 
-// 生产环境中 base 为 '/ui/'（由 FastAPI 挂载）；为 router 去掉末尾斜杠。
+// 跟随 Vite base 配置计算路由前缀；根路径 '/' 规范化为空字符串。
 const basename = import.meta.env.BASE_URL.replace(/\/$/, '')
 
 createRoot(document.getElementById('root')!).render(
