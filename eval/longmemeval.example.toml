@@ -26,7 +26,7 @@ model = "gpt-4o-2024-08-06"
 max_output_tokens = 10
 
 [mnemotrace]
-base_url = "http://127.0.0.1:8100"
+base_url = "http://127.0.0.1:8000"
 key_env = "MNEMOTRACE_EVAL_API_KEY"
 version = "replace-with-image-or-commit"
 write_model = "replace-with-versioned-write-model"

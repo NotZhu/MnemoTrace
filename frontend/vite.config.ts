@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-const apiTarget = 'http://127.0.0.1:8100'
+const apiTarget = 'http://127.0.0.1:8000'
 
 // 开发环境由 Vite 代理 API，让控制台和 API 请求同源。
 export default defineConfig({

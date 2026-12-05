@@ -145,7 +145,7 @@ def _verify(
 def main() -> int:
     """运行 HTTP 闭环并删除本次创建的独立空间。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="http://127.0.0.1:8100")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument(
         "--timeout", type=int, default=240, help="每个任务的轮询上限（秒）"
     )

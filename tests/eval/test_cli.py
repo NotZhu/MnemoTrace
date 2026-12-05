@@ -199,7 +199,7 @@ def test_cli_keeps_spaces_for_the_whole_run(
         'question_ids = ["q1", "q2"]\n'
         '[reader]\nbase_url = "http://127.0.0.1:8001/v1"\nmodel = "reader"\n'
         '[judge]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "judge"\n'
-        '[mnemotrace]\nbase_url = "http://127.0.0.1:8100"\nversion = "fixture"\n'
+        '[mnemotrace]\nbase_url = "http://127.0.0.1:8000"\nversion = "fixture"\n'
         'write_model = "writer"\nembedding_model = "embedder"\n'
         'key_env = "EVAL_FIXTURE_MNEMOTRACE_KEY"\n',
         encoding="utf-8",
@@ -213,7 +213,7 @@ def test_cli_keeps_spaces_for_the_whole_run(
     monkeypatch.setenv(key_env, account_key)
 
     def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.port == 8100:
+        if request.url.port == 8000:
             path = request.url.path
             memory_calls.append(path)
             assert request.headers["Authorization"] == f"Bearer {account_key}"

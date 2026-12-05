@@ -4,7 +4,9 @@
 
 ## 部署构成
 
-[Compose](compose.yaml) 依次启动 PostgreSQL、运行 `migrate` 迁移任务，再启动 `api` 和 `worker`。`admin` 用于按需管理 API 密钥。四个应用进程使用 `MNEMOTRACE_POSTGRES_DSN`。API 默认通过 `127.0.0.1:8100` 提供服务，宿主机端口可通过 `MNEMOTRACE_HTTP_PORT` 修改。
+[Compose](compose.yaml) 依次启动 PostgreSQL、运行 `migrate` 迁移任务，再启动 `api` 和 `worker`。`admin` 用于按需管理 API 密钥。四个应用进程使用 `MNEMOTRACE_POSTGRES_DSN`。API 镜像同时构建并托管控制台，宿主机端口可通过 `MNEMOTRACE_HTTP_PORT` 修改。
+
+部署后打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)。未登录时，浏览器会跳转到 `/login`，使用实例签发的 API Key 登录。HTTP API 通过同一地址的 `/v1/` 访问。
 
 需要 Docker Compose 2.30.0 或以上版本，以支持模型配置文件的 `env_file.format: raw`。在宿主机运行验收脚本时还需要 `uv`。 [Compose 配置参考](https://docs.docker.com/reference/compose-file/services/#format)
 
@@ -39,6 +41,10 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 `MNEMOTRACE_EXTRACTION_TIMEZONE` 接受 IANA 时区名称，默认 `UTC`。API 用它校验新写入任务的发言时刻，worker 用它解释「今天」等相对日期。API 和所有 worker 须使用相同值。切换时区前暂停接收新写入，等已有写入任务进入终态，再同时更新 API 和所有 worker 的配置。
 
+## 控制台本地开发
+
+后端启动后，在 `frontend/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm dev --host 127.0.0.1`，打开 [Vite 开发入口](http://127.0.0.1:5173/)。Vite 将 `/v1/` 和 `/readyz` 转发到本机 `8000`。
+
 ## 自管 PostgreSQL 分权
 
 自管部署自行设置各进程的 `MNEMOTRACE_POSTGRES_DSN`。按下列顺序开通数据库。随附 Compose 连接其内置 PostgreSQL。
@@ -64,8 +70,8 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 ```sh
 docker compose --env-file .env -f deploy/compose.yaml ps -a
-curl -fsS http://127.0.0.1:8100/livez
-curl -fsS http://127.0.0.1:8100/readyz
+curl -fsS http://127.0.0.1:8000/livez
+curl -fsS http://127.0.0.1:8000/readyz
 ```
 
 - `migrate` 成功退出后，`db`、`api` 和 `worker` 应处于健康状态。
@@ -128,7 +134,7 @@ candidate_compose build db api &&
 
 ```sh
 candidate_compose up --wait &&
-  curl -fsS http://127.0.0.1:8100/readyz
+  curl -fsS http://127.0.0.1:8000/readyz
 ```
 
 就绪检查通过后，用已有密钥读取原空间并召回一条已知记忆，再恢复 Agent 流量。 [部署验收](#部署验收)

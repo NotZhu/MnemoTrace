@@ -173,7 +173,8 @@ endpoint.
    run prints `HTTP smoke test passed; test space removed.` If you changed the
    API port, pass the actual address with `--base-url`.
 
-The API listens on `http://127.0.0.1:8100` by default. For production
+Open the [MnemoTrace console](http://127.0.0.1:8000/) and sign in with the issued API key.
+The API is available under `/v1/` on the same address. For production
 deployment, backups, key rotation, and troubleshooting, see the
 [self-hosting guide](deploy/README.md).
 
@@ -184,7 +185,7 @@ evidence. It assumes `curl` and Python 3; replace the placeholders with the
 `token` and `space_id` from `bootstrap`.
 
 ```bash
-BASE_URL=http://127.0.0.1:8100
+BASE_URL=http://127.0.0.1:8000
 API_KEY='<token>'
 SPACE_ID='<space_id>'
 

@@ -61,7 +61,7 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
             base_url="http://127.0.0.1:8002/v1", model="judge", max_output_tokens=5
         ),
         mnemotrace=Memory(
-            base_url="http://127.0.0.1:8100",
+            base_url="http://127.0.0.1:8000",
             version="fixture",
             write_model="writer",
             embedding_model="embedder",

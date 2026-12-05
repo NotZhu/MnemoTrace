@@ -2,7 +2,7 @@ import { MnemoTraceClient, OperationWaitTimeout } from '../src/index'
 import type { FactListQuery, OperationHandle, OperationResponse, RecallRequest, TerminalOperation } from '../src/index'
 import type { operations } from '../src/generated/openapi'
 
-const client = new MnemoTraceClient({ baseUrl: 'http://127.0.0.1:8100', apiKey: 'synthetic-key' })
+const client = new MnemoTraceClient({ baseUrl: 'http://127.0.0.1:8000', apiKey: 'synthetic-key' })
 const request: RecallRequest = {
   query: '默认导出格式',
   filters: { labels: ['technology'], source: 'extracted' },

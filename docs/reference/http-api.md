@@ -6,7 +6,7 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 
 ## 地址、认证与契约
 
-- 本地默认地址为 `http://127.0.0.1:8100`。业务接口使用 `/v1`，`GET /livez`、`GET /readyz` 和 `GET /openapi.json` 可用于检查服务。 [部署验收](../../deploy/README.md#部署验收)
+- 本地默认地址为 `http://127.0.0.1:8000`。业务接口使用 `/v1`，`GET /livez`、`GET /readyz` 和 `GET /openapi.json` 可用于检查服务。 [部署验收](../../deploy/README.md#部署验收)
 - 业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从密钥识别账号并校验空间归属。
 - `GET /v1/me` 返回当前密钥所属账号的 `owner_id`，响应带有 `Cache-Control: no-store`。同一账号轮换密钥后仍返回同一账号标识。
 - 路径中的空间、会话、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
@@ -36,7 +36,7 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 
 ```bash
 : "${MNEMOTRACE_API_KEY:?请先设置 MNEMOTRACE_API_KEY}"
-BASE_URL="${MNEMOTRACE_BASE_URL:-http://127.0.0.1:8100}"
+BASE_URL="${MNEMOTRACE_BASE_URL:-http://127.0.0.1:8000}"
 BASE_URL="${BASE_URL%/}"
 
 api() {

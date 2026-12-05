@@ -59,7 +59,7 @@ class FakeEvalApi:
                 },
             )
         assert "SECRET-GOLD" not in request.content.decode()
-        assert port == 8100
+        assert port == 8000
         if path == "/v1/me":
             assert method == "GET"
             return httpx.Response(200, json={"owner_id": OWNER_ID})

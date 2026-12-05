@@ -35,7 +35,7 @@ if (!apiKey || !spaceId) {
 }
 
 const client = new MnemoTraceClient({
-  baseUrl: process.env.MNEMOTRACE_BASE_URL ?? 'http://127.0.0.1:8100',
+  baseUrl: process.env.MNEMOTRACE_BASE_URL ?? 'http://127.0.0.1:8000',
   apiKey,
 })
 

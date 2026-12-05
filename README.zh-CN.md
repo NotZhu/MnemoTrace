@@ -119,14 +119,14 @@ flowchart LR
 
    脚本写入合成消息，验证召回证据可以追溯到原文，并清理本次创建的验收空间。成功运行后会输出 `HTTP smoke test passed; test space removed.` 如果修改了 API 端口，用 `--base-url` 指定实际地址。
 
-API 默认监听 `http://127.0.0.1:8100`。生产部署、备份、密钥轮换和故障排查见[自托管部署与运维](deploy/README.md)。
+部署后可打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)，使用上一步签发的 API Key 登录。API 通过同一地址的 `/v1/` 访问。生产部署、备份、密钥轮换和故障排查见[自托管部署与运维](deploy/README.md)。
 
 ## 调用 API
 
 下面的示例创建会话、提交一批消息并召回证据。命令需要 `curl` 和 Python 3；把占位符换成 `bootstrap` 返回的 `token` 和 `space_id`。
 
 ```bash
-BASE_URL=http://127.0.0.1:8100
+BASE_URL=http://127.0.0.1:8000
 API_KEY='<token>'
 SPACE_ID='<space_id>'
 
