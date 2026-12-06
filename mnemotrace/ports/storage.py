@@ -37,6 +37,10 @@ class SpaceUnavailable(LookupError):
     """表示空间不存在或当前账号无权访问。"""
 
 
+class LastSpaceRequired(ValueError):
+    """表示删除将使当前账号失去最后一个空间。"""
+
+
 class SessionUnavailable(LookupError):
     """表示对话在绑定空间内不可用。"""
 

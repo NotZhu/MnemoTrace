@@ -6,6 +6,7 @@ import psycopg
 import pytest
 
 from mnemotrace.adapters.postgres import migrate
+from mnemotrace.adapters.postgres.identity import issue_key
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.salience import FactSalience
 
@@ -36,10 +37,11 @@ def test_migration_concurrency_repeat_and_checksum(
         assert sorted(applied) == [(), versions]
         assert migrate.migration_status(dsn) == dict.fromkeys(versions, True)
         with psycopg.connect(dsn) as conn:
-            conn.execute("""
-                INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-                VALUES ('a', 'owner', '空间', 1)
-                """)
+            key = issue_key(conn, "owner")
+            conn.execute(
+                "UPDATE mnemotrace.spaces SET name = '空间' WHERE space_id = %s",
+                (key.default_space_id,),
+            )
         assert migrate.apply_migrations(dsn) == ()
         with psycopg.connect(dsn) as conn:
             assert conn.execute(
@@ -66,10 +68,11 @@ def test_migration_batch_failure_is_atomic(
             "CREATE TABLE mnemotrace.incomplete (id int); SELECT 1 / 0",
         )
         with psycopg.connect(dsn) as conn:
-            conn.execute("""
-                INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-                VALUES ('a', 'owner', '空间', 1)
-                """)
+            key = issue_key(conn, "owner")
+            conn.execute(
+                "UPDATE mnemotrace.spaces SET name = '空间' WHERE space_id = %s",
+                (key.default_space_id,),
+            )
         monkeypatch.setattr(
             migrate, "_migrations", lambda: (*versions, addition, failure)
         )
@@ -117,6 +120,7 @@ def test_salience_above_baseline_requires_last_access(
             WHERE space_id = %s AND fact_id = %s
             """
         with psycopg.connect(dsn) as conn:
+            issue_key(conn, scope.owner_id)
             conn.execute(
                 "INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at) "
                 "VALUES (%s, %s, %s, %s)",

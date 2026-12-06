@@ -48,6 +48,7 @@ class Corpus:
 
     scope: Space
     sibling: Space
+    default_space_id: str
     headers: dict[str, str]
     foreign_headers: dict[str, str]
 
@@ -127,6 +128,7 @@ def corpus(database: PgDatabase) -> Corpus:
     return Corpus(
         scope,
         sibling,
+        key.default_space_id,
         {"Authorization": f"Bearer {key.token}"},
         {"Authorization": f"Bearer {foreign_key.token}"},
     )
@@ -1425,6 +1427,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             } == {
                 scope_id.value: True,
                 corpus.scope.id.value: False,
+                corpus.default_space_id: False,
             }
             assert evidence(await recall(track_usage=False)) == boosted
             assert (

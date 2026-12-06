@@ -4,10 +4,12 @@ import json
 from collections.abc import Sequence
 
 import httpx
+import psycopg
 import pytest
 
 from mnemotrace.adapters.inference import open_inference
 from mnemotrace.adapters.postgres import PostgresStorage
+from mnemotrace.adapters.postgres.identity import issue_key
 from mnemotrace.domain.entity import Entity
 from mnemotrace.ports.queries import FactFilter
 
@@ -25,6 +27,8 @@ def test_provider_vectors_are_queried_only_with_their_model_and_space(
     Args:
         database: 已迁移、仅供测试使用的数据库。
     """
+    with psycopg.connect(database.key_admin) as conn:
+        issue_key(conn, "another-owner")
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)

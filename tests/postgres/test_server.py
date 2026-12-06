@@ -1,5 +1,6 @@
 """在真实 PostgreSQL 上验证 HTTP、凭据和空间隔离。"""
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
@@ -16,23 +17,25 @@ from uuid import uuid4
 import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient
-from psycopg import AsyncTransaction
+from psycopg import AsyncConnection, AsyncTransaction
+from psycopg.rows import TupleRow
 
 from mnemotrace.adapters.postgres import migrate
 from mnemotrace.adapters.postgres.identity import (
     DEFAULT_OWNER_ID,
-    DefaultOwnerAlreadyConfigured,
-    bootstrap_default_owner,
+    IssuedApiKey,
     issue_key,
     revoke_key,
 )
+from mnemotrace.adapters.postgres.storage import PostgresStorage
 from mnemotrace.admin import main as admin_main
+from mnemotrace.domain.ids import SpaceId
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.app import create_app
 from mnemotrace.server.settings import Settings
 
 from .conftest import DatabaseFactory, PgDatabase
-from .sample import run, space
+from .sample import run
 
 pytestmark = pytest.mark.postgres
 
@@ -66,15 +69,18 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
             tampered = {"Authorization": f"Bearer {first_key.token[:-1]}{suffix}"}
             assert (await client.get("/v1/spaces", headers=tampered)).status_code == 401
             assert (await client.get("/v1/me", headers=tampered)).status_code == 401
-            for credentials, expected_owner in (
-                (headers, owner),
-                (rotated, owner),
-                (other, other_owner),
+            for credentials, issued in (
+                (headers, first_key),
+                (rotated, rotated_key),
+                (other, other_key),
             ):
                 account = await client.get("/v1/me", headers=credentials)
                 assert account.status_code == 200
                 assert account.headers["cache-control"] == "no-store"
-                assert account.json() == {"owner_id": expected_owner}
+                assert account.json() == {
+                    "owner_id": issued.owner_id,
+                    "default_space_id": issued.default_space_id,
+                }
             response = await client.post(
                 "/v1/spaces", headers=headers, json={"name": "  研究  "}
             )
@@ -99,20 +105,31 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
             )
             assert second.status_code == 201
 
-            response = await client.get("/v1/spaces?limit=1", headers=headers)
-            cursor = response.json()["next_cursor"]
-            expected = sorted((body["space_id"], second.json()["space_id"]))
-            assert [item["space_id"] for item in response.json()["items"]] == expected[
-                :1
-            ]
-            response = await client.get(
-                "/v1/spaces", params={"limit": 1, "cursor": cursor}, headers=headers
+            expected = sorted(
+                (
+                    first_key.default_space_id,
+                    body["space_id"],
+                    second.json()["space_id"],
+                )
             )
-            assert [item["space_id"] for item in response.json()["items"]] == expected[
-                1:
-            ]
-            assert response.json()["next_cursor"] is None
-            assert (await client.get("/v1/spaces", headers=other)).json()["items"] == []
+            params: dict[str, str | int] = {"limit": 1}
+            for index, space_id in enumerate(expected):
+                response = await client.get(
+                    "/v1/spaces", params=params, headers=headers
+                )
+                page = response.json()
+                assert [item["space_id"] for item in page["items"]] == [space_id]
+                if index + 1 == len(expected):
+                    assert page["next_cursor"] is None
+                else:
+                    assert page["next_cursor"]
+                    params["cursor"] = page["next_cursor"]
+            assert [
+                item["space_id"]
+                for item in (await client.get("/v1/spaces", headers=other)).json()[
+                    "items"
+                ]
+            ] == [other_key.default_space_id]
 
             created = await client.post(first + "/sessions", headers=headers)
             assert created.status_code == 201, created.text
@@ -191,14 +208,19 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
                     "items"
                 ]
             }
-            assert listed == {body["space_id"]: True, second.json()["space_id"]: False}
+            assert listed == {
+                body["space_id"]: True,
+                second.json()["space_id"]: False,
+                first_key.default_space_id: False,
+            }
 
             with psycopg.connect(database.admin) as conn:
                 assert revoke_key(conn, owner, first_key.info.key_id)
             assert (await client.get(first, headers=headers)).status_code == 401
             assert (await client.get("/v1/me", headers=headers)).status_code == 401
             assert (await client.get("/v1/me", headers=rotated)).json() == {
-                "owner_id": owner
+                "owner_id": owner,
+                "default_space_id": first_key.default_space_id,
             }
             assert (await client.get(first, headers=rotated)).status_code == 200
 
@@ -299,9 +321,10 @@ def test_server_rejects_invalid_and_streamed_oversize_body(
             )
             assert response.status_code == 413, response.text
             assert response.json()["code"] == "request_too_large"
-            assert (await client.get("/v1/spaces", headers=headers)).json()[
-                "items"
-            ] == []
+            spaces = await client.get("/v1/spaces", headers=headers)
+            assert [item["space_id"] for item in spaces.json()["items"]] == [
+                key.default_space_id
+            ]
 
     run(exercise())
 
@@ -337,7 +360,10 @@ def test_create_space_reports_lost_commit_acknowledgement(
             assert response.json()["code"] == "commit_outcome_unknown"
             spaces = await client.get("/v1/spaces", headers=headers)
             assert spaces.status_code == 200
-            assert [space["name"] for space in spaces.json()["items"]] == ["已提交空间"]
+            assert {space["name"] for space in spaces.json()["items"]} == {
+                "default",
+                "已提交空间",
+            }
 
     run(exercise())
 
@@ -378,20 +404,13 @@ def test_admin_key_lifecycle(
     """管理命令只在签发时输出明文，撤销按账号限定。"""
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", database.key_admin)
     owner_id = f" {uuid4().hex * 4} "
-    space_id = uuid4().hex
-    with psycopg.connect(database.admin) as conn:
-        conn.execute(
-            """
-            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-            VALUES (%s, %s, 'existing space', 1)
-            """,
-            (space_id, owner_id),
-        )
     owner = ["--owner-id", owner_id]
     assert admin_main(["issue", *owner]) == 0
     issued = json.loads(capsys.readouterr().out)
     valid_format = re.fullmatch(r"mnemo_[A-Za-z0-9]{32}", issued["token"]) is not None
     assert valid_format
+    assert issued["owner_id"] == owner_id
+    space_id = issued["default_space_id"]
     key_id = issued["key_id"]
 
     async def verify_space_access() -> None:
@@ -401,6 +420,7 @@ def test_admin_key_lifecycle(
             response = await client.get(path, headers=headers)
             assert response.status_code == 200
             assert response.json()["space_id"] == space_id
+            assert response.json()["name"] == "default"
 
             assert admin_main(["list", *owner]) == 0
             assert json.loads(capsys.readouterr().out) == [
@@ -509,7 +529,7 @@ def test_server_rejects_invalid_api_key_format_with_matching_digest(
             INSERT INTO mnemotrace.api_keys (key_id, owner_id, secret_hash)
             VALUES (%s, %s, %s)
             """,
-            (key_id, uuid4().hex, sha256(token.encode("ascii")).digest()),
+            (key_id, DEFAULT_OWNER_ID, sha256(token.encode("ascii")).digest()),
         )
 
     async def verify() -> None:
@@ -523,216 +543,244 @@ def test_server_rejects_invalid_api_key_format_with_matching_digest(
     run(verify())
 
 
-def test_bootstrap_space_and_key_rotation(
-    database_factory: DatabaseFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """首次配置创建普通空间，同账号换 key 后仍可访问。"""
-    with database_factory() as dsn:
-        migrate.apply_migrations(dsn)
-        monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", dsn)
-        assert admin_main(["bootstrap"]) == 0
-        first = json.loads(capsys.readouterr().out)
-        assert set(first) == {"key_id", "created_at", "revoked_at", "token", "space_id"}
-        assert first["revoked_at"] is None
-        with psycopg.connect(dsn) as conn:
-            assert conn.execute(
-                """
-                SELECT k.owner_id, s.owner_id
-                FROM mnemotrace.api_keys AS k CROSS JOIN mnemotrace.spaces AS s
-                WHERE k.key_id = %s AND s.space_id = %s
-                """,
-                (first["key_id"], first["space_id"]),
-            ).fetchone() == ("owner", "owner")
-
-        assert admin_main(["bootstrap"]) == 1
-        repeated = capsys.readouterr()
-        assert repeated.out == "" and "默认账号已配置" in repeated.err
-        assert admin_main(["list"]) == 0
-        assert json.loads(capsys.readouterr().out) == [
-            {field: first[field] for field in ("key_id", "created_at", "revoked_at")}
-        ]
-
-        assert admin_main(["issue"]) == 0
-        rotated = json.loads(capsys.readouterr().out)
-        assert admin_main(["issue", "--owner-id", "other"]) == 0
-        foreign = json.loads(capsys.readouterr().out)
-        assert admin_main(["revoke", first["key_id"]]) == 0
-        assert json.loads(capsys.readouterr().out)["revoked"]
-
-        async def verify() -> None:
-            async with _http(dsn) as client:
-                path = "/v1/spaces/" + first["space_id"]
-                headers = {"Authorization": f"Bearer {rotated['token']}"}
-                response = await client.get(path, headers=headers)
-                assert response.status_code == 200
-                assert response.json()["name"] == "default"
-                listing = await client.get("/v1/spaces", headers=headers)
-                assert listing.json()["items"] == [response.json()]
-                assert (
-                    await client.get(
-                        path, headers={"Authorization": f"Bearer {first['token']}"}
-                    )
-                ).status_code == 401
-                assert (
-                    await client.get(
-                        path, headers={"Authorization": f"Bearer {foreign['token']}"}
-                    )
-                ).status_code == 404
-
-        run(verify())
-
-
-@pytest.mark.parametrize("existing", ["revoked_key", "space"])
-def test_bootstrap_refuses_existing_default_owner(
-    database_factory: DatabaseFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    existing: str,
-) -> None:
-    """空间或已撤销的旧密钥都代表默认账号用过。"""
-    with database_factory() as dsn:
-        migrate.apply_migrations(dsn)
-        monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", dsn)
-        with psycopg.connect(dsn) as conn:
-            if existing == "revoked_key":
-                issued = issue_key(conn, DEFAULT_OWNER_ID)
-                assert revoke_key(conn, DEFAULT_OWNER_ID, issued.info.key_id)
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-                    VALUES ('existing-space', %s, 'existing space', 1)
-                    """,
-                    (DEFAULT_OWNER_ID,),
-                )
-        assert admin_main(["bootstrap"]) == 1
-        rejected = capsys.readouterr()
-        assert rejected.out == "" and "默认账号已配置" in rejected.err
-        with psycopg.connect(dsn) as conn:
-            assert conn.execute(
-                "SELECT count(*) FROM mnemotrace.api_keys"
-            ).fetchone() == (int(existing == "revoked_key"),)
-            assert conn.execute(
-                "SELECT count(*) FROM mnemotrace.spaces"
-            ).fetchone() == (int(existing == "space"),)
-
-
-def test_bootstrap_rolls_back_key_when_space_creation_fails(
-    database_factory: DatabaseFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """空间插入失败时，数据库回滚同事务内已签发的 key。"""
-    with database_factory() as dsn:
-        migrate.apply_migrations(dsn)
-        monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", dsn)
-        with psycopg.connect(dsn) as conn:
-            conn.execute("""
-                ALTER TABLE mnemotrace.spaces
-                ADD CONSTRAINT reject_bootstrap_space CHECK (name <> 'default')
-                """)
-        assert admin_main(["bootstrap"]) == 1
-        failed = capsys.readouterr()
-        assert failed.out == "" and "23514" in failed.err
-        with psycopg.connect(dsn) as conn:
-            assert conn.execute(
-                "SELECT count(*) FROM mnemotrace.api_keys"
-            ).fetchone() == (0,)
-            assert conn.execute(
-                "SELECT count(*) FROM mnemotrace.spaces"
-            ).fetchone() == (0,)
-            conn.execute(
-                "ALTER TABLE mnemotrace.spaces DROP CONSTRAINT reject_bootstrap_space"
-            )
-        assert admin_main(["bootstrap"]) == 0
-
-
-@pytest.mark.parametrize("first_command", ["bootstrap", "issue"])
-def test_bootstrap_waits_for_default_owner_transaction(
-    database_factory: DatabaseFactory, first_command: str
-) -> None:
-    """确认首次配置等待同账号事务提交，再重新检查账号状态。"""
-    with database_factory() as dsn:
-        migrate.apply_migrations(dsn)
-        first_space = space(DEFAULT_OWNER_ID)
-        waiter_name = "mnemo-bootstrap-waiter"
-
-        def bootstrap() -> None:
-            with psycopg.connect(dsn, application_name=waiter_name) as waiter:
-                bootstrap_default_owner(waiter, space(DEFAULT_OWNER_ID))
-
-        with (
-            ThreadPoolExecutor(max_workers=1) as executor,
-            psycopg.connect(dsn, autocommit=True) as observer,
-        ):
-            with psycopg.connect(dsn) as holder:
-                if first_command == "bootstrap":
-                    issued = bootstrap_default_owner(holder, first_space)
-                else:
-                    issued = issue_key(holder, DEFAULT_OWNER_ID)
-                pending = executor.submit(bootstrap)
-                deadline = monotonic() + 10
-                while monotonic() < deadline:
-                    waiting = observer.execute(
-                        """
-                        SELECT EXISTS (
-                            SELECT 1 FROM pg_stat_activity
-                            WHERE datname = current_database()
-                              AND application_name = %s
-                              AND wait_event_type = 'Lock' AND wait_event = 'advisory'
-                              AND %s = ANY(pg_blocking_pids(pid))
-                        )
-                        """,
-                        (waiter_name, holder.info.backend_pid),
-                    ).fetchone()
-                    if waiting == (True,):
-                        break
-                    assert not pending.done(), "首次配置未等待默认账号的事务锁"
-                    sleep(0.01)
-                else:
-                    pytest.fail("未观察到首次配置等待默认账号的事务锁")
-            with pytest.raises(DefaultOwnerAlreadyConfigured):
-                pending.result(timeout=10)
-
-        expected_spaces = (
-            [(first_space.id.value,)] if first_command == "bootstrap" else []
-        )
-        with psycopg.connect(dsn) as conn:
-            assert conn.execute(
-                "SELECT key_id FROM mnemotrace.api_keys"
-            ).fetchall() == [(issued.info.key_id,)]
-            assert (
-                conn.execute("SELECT space_id FROM mnemotrace.spaces").fetchall()
-                == expected_spaces
-            )
-
-
-def test_key_admin_can_issue_default_key_for_http_space(
+def test_first_issue_rolls_back_if_default_space_cannot_be_created(
     isolated_database: PgDatabase,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """自管密钥角色可签发默认凭据，空间通过运行角色的 HTTP 路径创建。"""
+    """首签创建空间失败时，账号、空间和 Key 一起回滚。"""
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", isolated_database.key_admin)
-    assert admin_main(["bootstrap"]) == 1
-    denied = capsys.readouterr()
-    assert denied.out == "" and "42501" in denied.err
-    assert admin_main(["list"]) == 0
-    assert json.loads(capsys.readouterr().out) == []
+    with psycopg.connect(isolated_database.admin) as conn:
+        conn.execute("""
+            ALTER TABLE mnemotrace.spaces
+            ADD CONSTRAINT reject_default_space CHECK (name <> 'default')
+            """)
+    assert admin_main(["issue"]) == 1
+    failed = capsys.readouterr()
+    assert failed.out == "" and "23514" in failed.err
+    with psycopg.connect(isolated_database.admin) as conn:
+        assert conn.execute("""
+            SELECT (SELECT count(*) FROM mnemotrace.accounts),
+                   (SELECT count(*) FROM mnemotrace.spaces),
+                   (SELECT count(*) FROM mnemotrace.api_keys)
+            """).fetchone() == (0, 0, 0)
+        conn.execute(
+            "ALTER TABLE mnemotrace.spaces DROP CONSTRAINT reject_default_space"
+        )
     assert admin_main(["issue"]) == 0
-    issued = json.loads(capsys.readouterr().out)
+    assert json.loads(capsys.readouterr().out)["owner_id"] == DEFAULT_OWNER_ID
 
-    async def verify() -> None:
-        async with _http(isolated_database.runtime) as client:
-            headers = {"Authorization": f"Bearer {issued['token']}"}
-            response = await client.post(
-                "/v1/spaces", headers=headers, json={"name": "自管空间"}
+
+@pytest.mark.parametrize("owner_id", [DEFAULT_OWNER_ID, "new-account"])
+def test_concurrent_first_issue_creates_one_default_space(
+    isolated_database: PgDatabase, owner_id: str
+) -> None:
+    """两个首签都成功，第二个事务等待第一个提交并复用默认空间。"""
+    waiter_name = "mnemo-first-issue-waiter"
+
+    def issue_second() -> IssuedApiKey:
+        with psycopg.connect(
+            isolated_database.key_admin, application_name=waiter_name
+        ) as conn:
+            return issue_key(conn, owner_id)
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as executor,
+        psycopg.connect(isolated_database.admin, autocommit=True) as observer,
+    ):
+        with (
+            psycopg.connect(isolated_database.key_admin) as holder,
+            holder.transaction(),
+        ):
+            first = issue_key(holder, owner_id)
+            pending = executor.submit(issue_second)
+            deadline = monotonic() + 10
+            while monotonic() < deadline:
+                waiting = observer.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND application_name = %s
+                          AND wait_event_type = 'Lock'
+                          AND %s = ANY(pg_blocking_pids(pid))
+                    )
+                    """,
+                    (waiter_name, holder.info.backend_pid),
+                ).fetchone()
+                if waiting == (True,):
+                    break
+                assert not pending.done(), "并发首签须等待账号初始化事务提交"
+                sleep(0.01)
+            else:
+                pytest.fail("未观察到并发首签等待账号初始化事务")
+        second = pending.result(timeout=10)
+        assert first.owner_id == second.owner_id == owner_id
+        assert first.default_space_id == second.default_space_id
+        assert first.info.key_id != second.info.key_id
+        assert observer.execute("""
+            SELECT a.owner_id, s.space_id, s.name FROM mnemotrace.accounts a
+            JOIN mnemotrace.spaces s USING (owner_id)
+            """).fetchall() == [(owner_id, first.default_space_id, "default")]
+        assert observer.execute(
+            "SELECT count(*) FROM mnemotrace.api_keys WHERE owner_id = %s",
+            (owner_id,),
+        ).fetchone() == (2,)
+
+
+def test_default_space_account_isolation_and_deletion_order(
+    database: PgDatabase,
+) -> None:
+    """Key 共用默认空间，删除时依创建时间和 ID 接替，清空时保留设置。"""
+    owner_id = uuid4().hex
+    prefix = uuid4().hex[:31]
+    later, earliest, tied, selected = (f"{prefix}{n}" for n in range(4))
+    with psycopg.connect(database.key_admin) as conn:
+        key = issue_key(conn, owner_id)
+        second_key = issue_key(conn, owner_id)
+        foreign_key = issue_key(conn, uuid4().hex)
+    with psycopg.connect(database.admin) as conn:
+        conn.execute(
+            """
+            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
+            VALUES (%s, %s, 'tie', 1), (%s, %s, 'early', 1),
+                   (%s, %s, 'later', 2), (%s, %s, 'selected', 3)
+            """,
+            (tied, owner_id, earliest, owner_id, later, owner_id, selected, owner_id),
+        )
+    with (
+        pytest.raises(psycopg.errors.ForeignKeyViolation),
+        psycopg.connect(database.admin) as conn,
+    ):
+        conn.execute(
+            "UPDATE mnemotrace.accounts SET default_space_id = %s WHERE owner_id = %s",
+            (foreign_key.default_space_id, owner_id),
+        )
+    with (
+        pytest.raises(psycopg.errors.ForeignKeyViolation),
+        psycopg.connect(database.admin) as conn,
+    ):
+        conn.execute(
+            "DELETE FROM mnemotrace.spaces WHERE space_id = %s",
+            (foreign_key.default_space_id,),
+        )
+
+    async def exercise() -> None:
+        headers = {"Authorization": f"Bearer {key.token}"}
+        second = {"Authorization": f"Bearer {second_key.token}"}
+        async with _http(database.runtime) as client:
+            assert (
+                await client.patch("/v1/me", json={"default_space_id": selected})
+            ).status_code == 401
+            for invalid in (
+                {},
+                {"default_space_id": None},
+                {"default_space_id": selected, "owner_id": owner_id},
+            ):
+                response = await client.patch("/v1/me", headers=headers, json=invalid)
+                assert response.status_code == 422
+            for inaccessible in (uuid4().hex, foreign_key.default_space_id):
+                response = await client.patch(
+                    "/v1/me", headers=headers, json={"default_space_id": inaccessible}
+                )
+                assert (response.status_code, response.json()["code"]) == (
+                    404,
+                    "space_not_found",
+                )
+            response = await client.patch(
+                "/v1/me", headers=headers, json={"default_space_id": selected}
             )
-            assert response.status_code == 201
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json() == {
+                "owner_id": owner_id,
+                "default_space_id": selected,
+            }
+            assert (
+                await client.get("/v1/me", headers=second)
+            ).json() == response.json()
+            with psycopg.connect(database.key_admin) as conn:
+                assert issue_key(conn, owner_id).default_space_id == selected
 
-    run(verify())
+            assert (
+                await client.delete(f"/v1/spaces/{selected}", headers=headers)
+            ).status_code == 204
+            assert (await client.get("/v1/me", headers=second)).json()[
+                "default_space_id"
+            ] == earliest
+            path = f"/v1/spaces/{earliest}"
+            assert (
+                await client.post(path + "/sessions", headers=headers)
+            ).status_code == 201
+            response = await client.post(
+                path + "/purge", headers={**headers, "Idempotency-Key": uuid4().hex}
+            )
+            assert response.status_code == 204
+            assert (await client.get(path + "/sessions", headers=headers)).json()[
+                "items"
+            ] == []
+            assert (await client.get("/v1/me", headers=second)).json()[
+                "default_space_id"
+            ] == earliest
+            for space_id in (key.default_space_id, later, earliest):
+                assert (
+                    await client.delete(f"/v1/spaces/{space_id}", headers=headers)
+                ).status_code == 204
+            assert (await client.get("/v1/me", headers=second)).json()[
+                "default_space_id"
+            ] == tied
+            response = await client.delete(f"/v1/spaces/{tied}", headers=headers)
+            assert (response.status_code, response.json()["code"]) == (
+                409,
+                "last_space_required",
+            )
+
+    run(exercise())
+
+
+def test_concurrent_space_deletions_keep_one_default(
+    database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两个删除请求都到达加锁点，只允许一个提交。"""
+    with psycopg.connect(database.key_admin) as conn:
+        key = issue_key(conn, uuid4().hex)
+    original = PostgresStorage._account_default
+
+    async def exercise() -> None:
+        both_deleting = asyncio.Barrier(2)
+
+        async def wait_for_both(
+            storage: PostgresStorage, conn: AsyncConnection[TupleRow], *, lock: bool
+        ) -> SpaceId:
+            if lock:
+                await asyncio.wait_for(both_deleting.wait(), timeout=5)
+            return await original(storage, conn, lock=lock)
+
+        headers = {"Authorization": f"Bearer {key.token}"}
+        async with _http(database.runtime) as client:
+            created = await client.post(
+                "/v1/spaces", headers=headers, json={"name": "second"}
+            )
+            assert created.status_code == 201
+            with monkeypatch.context() as deleting:
+                deleting.setattr(PostgresStorage, "_account_default", wait_for_both)
+                deleted = await asyncio.gather(
+                    client.delete(
+                        f"/v1/spaces/{key.default_space_id}", headers=headers
+                    ),
+                    client.delete(created.headers["location"], headers=headers),
+                )
+            assert sorted(item.status_code for item in deleted) == [204, 409]
+            assert (
+                next(item for item in deleted if item.status_code == 409).json()["code"]
+                == "last_space_required"
+            )
+            account = (await client.get("/v1/me", headers=headers)).json()
+            spaces = (await client.get("/v1/spaces", headers=headers)).json()["items"]
+            assert [space["space_id"] for space in spaces] == [
+                account["default_space_id"]
+            ]
+
+    run(exercise())
 
 
 @pytest.mark.parametrize(

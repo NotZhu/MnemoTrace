@@ -62,7 +62,7 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
      -v admin_role=mnemotrace_admin -f deploy/grant-roles.sql
    ```
 
-3. 将 API 和 worker 的连接串设为运行账号，将凭据管理 CLI 的连接串设为密钥管理账号。用 `python -m mnemotrace.admin issue` 为默认账号签发密钥，再用该密钥调用 `POST /v1/spaces` 创建空间。每次应用新迁移后按同一顺序核对授权并验收。 [授权脚本](grant-roles.sql) · [HTTP 接入指南](../docs/reference/http-api.md)
+3. 将 API 和 worker 的连接串设为运行账号，将凭据管理 CLI 的连接串设为密钥管理账号。用 `python -m mnemotrace.admin issue` 为默认账号签发密钥，首次签发同时初始化默认空间。每次应用新迁移后按同一顺序核对授权并验收。 [授权脚本](grant-roles.sql) · [HTTP 接入指南](../docs/reference/http-api.md)
 
 ## 部署验收
 
@@ -80,7 +80,7 @@ curl -fsS http://127.0.0.1:8000/readyz
 
 ## API 密钥管理
 
-内置 Compose 的 `admin bootstrap` 为默认账号 `owner` 签发首把密钥并创建名为 `default` 的空间，命令成功后返回 `token` 和 `space_id`。若该账号已有空间或密钥记录，命令会提示已配置。使用现有密钥调用 `GET /v1/spaces` 找到所需的空间。若首次运行时丢失了输出，先用 `admin issue` 签发新密钥，再查找空间并撤销遗失的密钥。 [HTTP 接入指南](../docs/reference/http-api.md)
+`admin issue` 为指定账号签发密钥。首次签发时会在同一事务中创建账号和名为 `default` 的空间。命令输出明文 `token` 以及 `owner_id` 和 `default_space_id`。同账号再次签发时，返回该账号当前的默认空间。若丢失了明文输出，重新签发并撤销遗失的密钥。 [HTTP 接入指南](../docs/reference/http-api.md)
 
 签发的 `token` 由 `mnemo_` 前缀和 32 个随机字符组成，共 38 字符。随机部分只使用 ASCII 大小写字母和数字。服务端保存整串凭据的 SHA-256 摘要，客户端保存完整 `token` 并用它构造 Bearer 请求头。
 

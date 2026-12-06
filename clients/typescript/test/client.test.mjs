@@ -50,6 +50,26 @@ test('publishes an equivalent CommonJS entry', () => {
   assert.equal(typeof require('mnemotrace-memory').MnemoTraceClient, 'function')
 })
 
+test('reads and sets the account default space with its bearer key', async () => {
+  const expected = { owner_id: 'synthetic-owner', default_space_id: SPACE_ID }
+  const methods = []
+  const sdk = client(async (url, init) => {
+    assert.equal(url, BASE + '/v1/me')
+    assert.equal(init.headers.get('Authorization'), 'Bearer synthetic-key')
+    methods.push(init.method ?? 'GET')
+    if (init.method === 'PATCH') {
+      assert.equal(init.headers.get('Content-Type'), 'application/json')
+      assert.deepEqual(JSON.parse(init.body), { default_space_id: SPACE_ID })
+    }
+    return json(expected)
+  })
+
+  assert.deepEqual(await sdk.getCurrentAccount(), expected)
+  assert.deepEqual(await sdk.setDefaultSpace(SPACE_ID), expected)
+  await assert.rejects(sdk.setDefaultSpace('invalid'), TypeError)
+  assert.deepEqual(methods, ['GET', 'PATCH'])
+})
+
 test('rejects invalid resource IDs in paths and filters before sending requests', async () => {
   const sdk = client(async () => assert.fail('Invalid ID reached fetch'))
   for (const invalid of ['old-id', '~YS9i', 'a/b', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32)]) {

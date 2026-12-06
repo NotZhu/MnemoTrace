@@ -340,9 +340,9 @@ def test_exhausted_profile_settlement_skips_a_busy_space(database: PgDatabase) -
 
 
 def test_profile_claim_uses_due_order_across_ready_and_exhausted_jobs(
-    isolated_database: PgDatabase,
+    owner_database: PgDatabase,
 ) -> None:
-    database = isolated_database
+    database = owner_database
     with psycopg.connect(database.admin) as conn:
         conn.execute("""
             INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
@@ -379,9 +379,9 @@ def test_profile_claim_uses_due_order_across_ready_and_exhausted_jobs(
 
 
 def test_profile_claim_continues_after_a_page_of_locked_candidates(
-    isolated_database: PgDatabase,
+    owner_database: PgDatabase,
 ) -> None:
-    database = isolated_database
+    database = owner_database
     expired_count = _CLAIM_PAGE_SIZE + 1
     ready_space = SpaceId(f"{expired_count + 1:06}")
     with psycopg.connect(database.admin) as conn:
@@ -440,9 +440,9 @@ def test_profile_claim_continues_after_a_page_of_locked_candidates(
 
 
 def test_profile_claim_scan_stays_bounded_as_ready_jobs_grow(
-    isolated_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+    owner_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    database = isolated_database
+    database = owner_database
     execute = AsyncConnection.execute
     scans: list[int] = []
 
@@ -996,8 +996,15 @@ def test_auto_refresh_ignores_ineligible_evidence_and_rolled_back_writes(
                 assert error["path"] == "/profile_auto_refresh"
             await scope.set_auto_refresh(True)
             listing = await scope.client.get("/v1/spaces", headers=scope.headers)
-            [listed] = listing.json()["items"]
-            assert listed["profile_auto_refresh"] is True
+            assert {
+                item["space_id"]: item["profile_auto_refresh"]
+                for item in listing.json()["items"]
+            } == {
+                scope.id.value: True,
+                (await scope.client.get("/v1/me", headers=scope.headers)).json()[
+                    "default_space_id"
+                ]: False,
+            }
             await _write_fact(scope, storage, "sensitive", sensitive=True)
             await _write_fact(scope, storage, "future", valid_at=4_000_000_000)
             assert _space_transition(database, scope.id) == 4_000_000_000
@@ -1286,10 +1293,10 @@ def test_worker_resumes_refresh_and_publishes_the_http_profile(
 
 
 def test_worker_refreshes_different_profiles_concurrently(
-    isolated_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+    owner_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def exercise() -> None:
-        database = isolated_database
+        database = owner_database
         both_entered, release = asyncio.Event(), asyncio.Event()
 
         async def hold_inference() -> None:
@@ -2086,6 +2093,7 @@ def test_due_profile_query_stays_bounded_as_disabled_spaces_grow(
     database: PgDatabase,
 ) -> None:
     with psycopg.connect(database.admin) as conn, conn.transaction(force_rollback=True):
+        issue_key(conn, "fixture")
         conn.execute("""
             INSERT INTO mnemotrace.spaces
                 (space_id, owner_id, name, created_at, profile_auto_refresh,

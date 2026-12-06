@@ -1,4 +1,5 @@
 import type {
+  AccountResponse,
   FactChangeListQuery,
   FactChangePage,
   FactListQuery,
@@ -56,7 +57,7 @@ export class OperationWaitTimeout extends MnemoTraceError {
 }
 
 interface RequestOptions {
-  method?: 'POST'
+  method?: 'POST' | 'PATCH'
   body?: string
   idempotencyKey?: string
   timeoutMs?: number
@@ -149,6 +150,26 @@ export class MnemoTraceClient {
     this.#baseUrl = url.href.replace(/\/+$/, '')
     this.#apiKey = apiKey
     this.#fetch = fetchImpl ?? globalThis.fetch.bind(globalThis)
+  }
+
+  async getCurrentAccount(): Promise<AccountResponse> {
+    return this.#requestAccount()
+  }
+
+  async setDefaultSpace(spaceId: string): Promise<AccountResponse> {
+    return this.#requestAccount({
+      method: 'PATCH',
+      body: JSON.stringify({ default_space_id: requireResourceId(spaceId) }),
+    })
+  }
+
+  async #requestAccount(options?: RequestOptions): Promise<AccountResponse> {
+    const { data, response } = await this.#request<AccountResponse>('/v1/me', options)
+    if (!data || typeof data.owner_id !== 'string' || !data.owner_id.trim()
+      || !isResourceId(data.default_space_id)) {
+      throw invalidResponse(response)
+    }
+    return data
   }
 
   async createSession(spaceId: string): Promise<SessionResponse> {

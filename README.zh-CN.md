@@ -107,10 +107,10 @@ flowchart LR
 
    ```sh
    docker compose --env-file .env -f deploy/compose.yaml up --build --wait
-   docker compose --env-file .env -f deploy/compose.yaml run --rm admin bootstrap
+   docker compose --env-file .env -f deploy/compose.yaml run --rm admin issue
    ```
 
-   `bootstrap` 创建名为 `default` 的空间，输出 `token` 和 `space_id`。数据库只保存密钥校验值，请把 `token` 存入凭据存储。
+   为账号首次运行 `issue` 时会创建名为 `default` 的空间，输出 `token` 和 `default_space_id`。数据库只保存密钥校验值，请把 `token` 存入凭据存储。
 3. 用合成数据验证部署。
 
    ```sh
@@ -123,7 +123,7 @@ flowchart LR
 
 ## 调用 API
 
-下面的示例创建会话、提交一批消息并召回证据。命令需要 `curl` 和 Python 3；把占位符换成 `bootstrap` 返回的 `token` 和 `space_id`。
+下面的示例创建会话、提交一批消息并召回证据。命令需要 `curl` 和 Python 3。把占位符换成 `admin issue` 返回的 `token` 和 `default_space_id`。
 
 ```bash
 BASE_URL=http://127.0.0.1:8000

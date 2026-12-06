@@ -8,6 +8,7 @@ import pytest
 from psycopg import errors
 
 from mnemotrace.adapters.postgres import PostgresStorage
+from mnemotrace.adapters.postgres.identity import issue_key
 from mnemotrace.adapters.postgres.pool import runtime_pool
 from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.adapters.postgres.session import PostgresSession
@@ -108,6 +109,9 @@ def test_save_facts_recovers_from_foreign_key_error(database: PgDatabase) -> Non
 
 def test_space_scope_message_replay_and_entity_identity(database: PgDatabase) -> None:
     """账号检查和所有关联查询使用同一个空间作用域。"""
+
+    with psycopg.connect(database.key_admin) as conn:
+        issue_key(conn, "other")
 
     async def exercise() -> None:
         async with pool(database.runtime, max_size=1) as connections:

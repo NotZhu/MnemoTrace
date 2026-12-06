@@ -15,6 +15,7 @@ from ...domain.ids import SpaceId
 from ...domain.space import Space
 from ...ports.storage import (
     CommitOutcomeUnknown,
+    LastSpaceRequired,
     SpaceReader,
     SpaceSession,
     SpaceUnavailable,
@@ -106,13 +107,32 @@ class PostgresStorage:
         if space.owner_id != self._owner_id:
             raise PermissionError("空间的所有者须与认证账号一致")
         try:
-            async with AsyncExitStack() as connection:
-                conn = await connection.enter_async_context(self._pool.connection())
-                async with _session_transaction(conn, write=True):
-                    await conn.execute(INSERT_SPACE, space_insert_values(space))
-                await _return_committed_connection(connection.pop_all())
+            async with self._account_write() as (conn, _):
+                await conn.execute(INSERT_SPACE, space_insert_values(space))
         except errors.UniqueViolation:
             raise ValueError("空间标识已存在") from None
+
+    async def default_space_id(self) -> SpaceId:
+        """读取绑定账号的默认空间。"""
+        async with self._pool.connection() as conn:
+            return await self._account_default(conn, lock=False)
+
+    async def set_default_space(self, space_id: SpaceId) -> None:
+        """将绑定账号拥有的指定空间设为默认。"""
+        async with self._account_write() as (conn, previous):
+            if space_id != previous:
+                cursor = await conn.execute(
+                    """
+                    UPDATE mnemotrace.accounts SET default_space_id = %s
+                    WHERE owner_id = %s AND EXISTS (
+                        SELECT 1 FROM mnemotrace.spaces
+                        WHERE owner_id = %s AND space_id = %s
+                    )
+                    """,
+                    (space_id.value, self._owner_id, self._owner_id, space_id.value),
+                )
+                if cursor.rowcount == 0:
+                    raise SpaceUnavailable("空间不可访问")
 
     async def list_spaces(self, *, after_id: str, limit: int) -> list[Space]:
         """读取当前账号拥有的空间，包括尚未写入记忆的空间。"""
@@ -185,9 +205,35 @@ class PostgresStorage:
             )
 
     async def delete_space(self, space_id: SpaceId) -> None:
-        """提交对绑定账号空间及其内容的完整删除。"""
-        async with self.maintenance_session(space_id) as writer:
+        """删除绑定账号的空间，并在同一事务内维护默认空间。"""
+        async with (
+            self._account_write() as (conn, default),
+            self._authorized_session(conn, space_id, write=True) as writer,
+        ):
+            if space_id == default:
+                replacement = await conn.execute(
+                    """
+                    SELECT space_id FROM mnemotrace.spaces
+                    WHERE owner_id = %s AND space_id <> %s
+                    ORDER BY created_at, space_id LIMIT 1
+                    """,
+                    (self._owner_id, space_id.value),
+                )
+                row = await replacement.fetchone()
+                if row is None:
+                    raise LastSpaceRequired("账号至少保留一个空间")
+                await conn.execute(
+                    "UPDATE mnemotrace.accounts SET default_space_id = %s WHERE owner_id = %s",
+                    (row[0], self._owner_id),
+                )
+            await self._set_maintenance_timeout(conn)
             await cast(PostgresSession, writer).delete_space()
+
+    async def _set_maintenance_timeout(self, conn: AsyncConnection[TupleRow]) -> None:
+        await conn.execute(
+            "SELECT set_config('statement_timeout', %s, true)",
+            (f"{self._maintenance_timeout}s",),
+        )
 
     @asynccontextmanager
     async def maintenance_session(
@@ -195,10 +241,7 @@ class PostgresStorage:
     ) -> AsyncIterator[SpaceSession]:
         """为擦除扩大单语句时限，归还连接前恢复池默认值。"""
         async with self.session(space_id, write=True) as writer:
-            await cast(PostgresSession, writer)._conn.execute(
-                "SELECT set_config('statement_timeout', %s, true)",
-                (f"{self._maintenance_timeout}s",),
-            )
+            await self._set_maintenance_timeout(cast(PostgresSession, writer)._conn)
             yield writer
 
     @overload
@@ -234,35 +277,65 @@ class PostgresStorage:
     async def _session(
         self, space_id: SpaceId, write: bool
     ) -> AsyncIterator[SpaceReader]:
+        async with (
+            self._transaction(write=write) as conn,
+            self._authorized_session(conn, space_id, write=write) as reader,
+        ):
+            yield reader
+
+    async def _account_default(
+        self, conn: AsyncConnection[TupleRow], *, lock: bool
+    ) -> SpaceId:
+        statement: sql.SQL | sql.Composed = sql.SQL(
+            "SELECT default_space_id FROM mnemotrace.accounts WHERE owner_id = %s"
+        )
+        if lock:
+            statement += sql.SQL(" FOR UPDATE")
+        cursor = await conn.execute(statement, (self._owner_id,))
+        row = await cursor.fetchone()
+        assert row is not None, "认证账号须已初始化"
+        return SpaceId(str(row[0]))
+
+    @asynccontextmanager
+    async def _account_write(
+        self,
+    ) -> AsyncIterator[tuple[AsyncConnection[TupleRow], SpaceId]]:
+        # 涉及多个空间的操作一致地先锁账号，再锁目标空间。
+        async with self._transaction(write=True) as conn:
+            yield conn, await self._account_default(conn, lock=True)
+
+    @asynccontextmanager
+    async def _transaction(
+        self, *, write: bool
+    ) -> AsyncIterator[AsyncConnection[TupleRow]]:
         async with AsyncExitStack() as connection:
             conn = await connection.enter_async_context(self._pool.connection())
             async with _session_transaction(conn, write=write):
-                statement: sql.SQL | sql.Composed = _AUTHORIZED_SPACE
-                if write:
-                    await conn.execute(
-                        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE"
-                    )
-                    statement = _AUTHORIZED_SPACE + sql.SQL(" FOR UPDATE")
-                else:
-                    await conn.execute(
-                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-                    )
-                authorized = await conn.execute(
-                    statement, (space_id.value, self._owner_id)
+                await conn.execute(
+                    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE"
+                    if write
+                    else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
                 )
-                row = await authorized.fetchone()
-                if row is None:
-                    raise SpaceUnavailable("空间不可访问")
-                reader_type = PostgresSession if write else PostgresReader
-                reader = reader_type(conn, space_id, session_summary_enabled=row[0])
-                try:
-                    yield reader
-                    if (
-                        write
-                        and conn.info.transaction_status == TransactionStatus.INERROR
-                    ):
-                        raise RuntimeError("写事务已中止，无法提交")
-                finally:
-                    reader._close()
+                yield conn
+                if write and conn.info.transaction_status == TransactionStatus.INERROR:
+                    raise RuntimeError("写事务已中止，无法提交")
             if write:
                 await _return_committed_connection(connection.pop_all())
+
+    @asynccontextmanager
+    async def _authorized_session(
+        self, conn: AsyncConnection[TupleRow], space_id: SpaceId, *, write: bool
+    ) -> AsyncIterator[PostgresReader]:
+        statement = (
+            _AUTHORIZED_SPACE + sql.SQL(" FOR UPDATE") if write else _AUTHORIZED_SPACE
+        )
+        authorized = await conn.execute(statement, (space_id.value, self._owner_id))
+        row = await authorized.fetchone()
+        if row is None:
+            raise SpaceUnavailable("空间不可访问")
+        reader_type = PostgresSession if write else PostgresReader
+        reader = reader_type(conn, space_id, session_summary_enabled=row[0])
+        try:
+            yield reader
+        finally:
+            reader._close()

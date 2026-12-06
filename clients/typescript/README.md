@@ -19,6 +19,10 @@ npm pack
 npm install "/path/to/mnemotrace-memory.tgz"
 ```
 
+## 账号与默认空间
+
+`getCurrentAccount()` 返回 API Key 所属账号的 `owner_id` 和 `default_space_id`。`setDefaultSpace(spaceId)` 将该账号下的指定空间设为默认，返回更新后的账号。 [账号接口](../../docs/reference/http-api.md#地址认证与契约)
+
 ## 写入、召回与追溯
 
 先启动已配置补全与嵌入模型的服务，为测试账号签发 API 密钥，并为示例创建专用空间。将返回的 `token` 和 `space_id` 分别设为环境变量 `MNEMOTRACE_API_KEY` 和 `MNEMOTRACE_SPACE_ID`。 [部署快速开始](../../README.zh-CN.md#快速开始) · [创建空间](../../docs/reference/http-api.md#创建空间)

@@ -210,7 +210,7 @@ async def test_openapi_routes_and_operation_ids(
         for path, methods in spec["paths"].items()
         if path.startswith("/v1/")
     } == {
-        "/v1/me": {"get": "getCurrentAccount"},
+        "/v1/me": {"get": "getCurrentAccount", "patch": "updateCurrentAccount"},
         "/v1/spaces": {"get": "listSpaces", "post": "createSpace"},
         "/v1/spaces/{space_id}": {
             "get": "getSpace",
@@ -258,9 +258,16 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     assert account["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/AccountResponse"
     }
-    assert set(schemas["AccountResponse"]["properties"]) == {"owner_id"}
-    assert schemas["AccountResponse"]["required"] == ["owner_id"]
     resource_pattern = "^[0-9a-f]{32}$"
+    assert schemas["AccountResponse"]["required"] == ["owner_id", "default_space_id"]
+    assert (
+        schemas["AccountResponse"]["properties"]["default_space_id"]["pattern"]
+        == resource_pattern
+    )
+    assert schemas["AccountPatch"]["required"] == ["default_space_id"]
+    assert schemas["AccountPatch"]["additionalProperties"] is False
+    assert "404" in spec["paths"]["/v1/me"]["patch"]["responses"]
+    assert "409" in spec["paths"]["/v1/spaces/{space_id}"]["delete"]["responses"]
     for path in spec["paths"].values():
         for operation in path.values():
             for parameter in operation.get("parameters", ()):

@@ -11,7 +11,7 @@
 ### Added
 
 - 写入回执、任务详情和任务列表返回 `attempts`，表示 worker 成功领取任务的次数。 [HTTP API 接入指南](docs/reference/http-api.md#等待任务完成)
-- 内置 Compose 可用 `admin bootstrap` 一次签发首把 API 密钥并创建默认空间。 [快速开始](README.zh-CN.md#快速开始)
+- `admin issue` 为新账号签发首把 API 密钥时创建 `default` 空间。同账号共享默认空间，支持通过 `/v1/me` 读取和设置。 [快速开始](README.zh-CN.md#快速开始)
 - 新增长期记忆评测套件，覆盖 LongMemEval-S、LoCoMo 和 PersonaMem v2，支持同次运行的全文输入和 BM25 基线、逐题记录、断点续跑与发布校验。 [评测指南](eval/README.md)
 
 ### Changed

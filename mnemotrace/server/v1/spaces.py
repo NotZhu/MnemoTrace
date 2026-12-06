@@ -125,7 +125,7 @@ async def purge_space(
     status_code=204,
     response_class=Response,
     dependencies=[Depends(require_empty_body)],
-    responses=problem_responses(404),
+    responses=problem_responses(404, 409),
 )
 async def delete_space(space_id: ResourceId, storage: AuthorizedStorage) -> Response:
     """同步删除绑定账号下的空间及其全部内容。"""

@@ -12,8 +12,8 @@
 | --- | --- | --- |
 | 移除一条抽取结果，保留对话 | `DELETE /v1/spaces/{space_id}/facts/{fact_id}` | 删除事实、关联向量、显著度、证据引用和相关审计；依赖该事实的画像条目退出可见结果。保留会话、原文和原写入任务。 |
 | 移除一段对话及其原文 | `DELETE /v1/spaces/{space_id}/sessions/{session_id}` | 删除会话、原文、写入任务和会话摘要；清理该会话的原文引用及引用这些原文的审计记录。仍有来源的抽取事实继续保留。 |
-| 清空空间，继续使用原空间 | `POST /v1/spaces/{space_id}/purge` | 清空会话、原文、事实、搜索数据、审计、任务和派生数据；保留空间 ID、名称、配置和嵌入空间登记。 |
-| 移除空间及其数据 | `DELETE /v1/spaces/{space_id}` | 删除空间内容、空间登记和嵌入空间登记；账号的 API 密钥仍可用于其他空间。 |
+| 清空空间，继续使用原空间 | `POST /v1/spaces/{space_id}/purge` | 清空会话、原文、事实、搜索数据、审计、任务和派生数据。保留空间 ID、名称、配置、嵌入空间登记和账号的默认空间设置。 |
+| 移除空间及其数据 | `DELETE /v1/spaces/{space_id}` | 删除空间内容、空间登记和嵌入空间登记。删除默认空间时，按创建时间、空间 ID 升序选出接替者。只剩一个空间时返回 `409 last_space_required`。 |
 
 ## 共同约定
 
@@ -64,7 +64,7 @@ api -X POST "$BASE_URL/v1/spaces/$SPACE_ID/purge" -H "Idempotency-Key: $PURGE_KE
 api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID"
 ```
 
-**注意：** 不可恢复；需要保留的数据先备份。
+需要保留的数据请先备份。账号只剩一个空间时，可使用清空空间操作。删除默认空间后，通过 `GET /v1/me` 查询接替的空间。
 
 ## 超时、重试与并发
 

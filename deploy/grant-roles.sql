@@ -1,11 +1,15 @@
 BEGIN;
 GRANT USAGE ON SCHEMA mnemotrace TO :"runtime_role", :"admin_role";
 
+GRANT SELECT, INSERT ON mnemotrace.accounts TO :"admin_role";
+GRANT INSERT (space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
+    session_summary_enabled) ON mnemotrace.spaces TO :"admin_role";
 GRANT SELECT (key_id, owner_id, created_at, revoked_at),
     INSERT (key_id, owner_id, secret_hash), UPDATE (revoked_at)
     ON mnemotrace.api_keys TO :"admin_role";
 
 GRANT SELECT ON mnemotrace.schema_migrations TO :"runtime_role";
+GRANT SELECT, UPDATE (default_space_id) ON mnemotrace.accounts TO :"runtime_role";
 GRANT SELECT (owner_id, secret_hash, revoked_at) ON mnemotrace.api_keys
     TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE (purge_generation, name, memory_decay, profile_auto_refresh,

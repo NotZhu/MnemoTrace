@@ -2,6 +2,7 @@ import type { components } from './generated/openapi'
 
 type Schemas = components['schemas']
 
+export type AccountResponse = Schemas['AccountResponse']
 export type SessionResponse = Schemas['SessionResponse']
 export type RememberMessage = Schemas['RememberMessage']
 export type RememberRequest = Schemas['RememberRequest']

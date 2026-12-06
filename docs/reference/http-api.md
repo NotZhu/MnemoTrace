@@ -8,7 +8,8 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 
 - 本地默认地址为 `http://127.0.0.1:8000`。业务接口使用 `/v1`，`GET /livez`、`GET /readyz` 和 `GET /openapi.json` 可用于检查服务。 [部署验收](../../deploy/README.md#部署验收)
 - 业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从密钥识别账号并校验空间归属。
-- `GET /v1/me` 返回当前密钥所属账号的 `owner_id`，响应带有 `Cache-Control: no-store`。同一账号轮换密钥后仍返回同一账号标识。
+- `GET /v1/me` 返回当前密钥所属账号的 `owner_id` 和 `default_space_id`，响应带有 `Cache-Control: no-store`。同一账号的所有密钥共用默认空间。
+- `PATCH /v1/me` 接受 `{"default_space_id":"<当前账号的空间 ID>"}` 并返回更新后的账号。空间不存在或不可访问时返回 `404 space_not_found`。
 - 路径中的空间、会话、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
 - 带 JSON 正文的接口使用 `Content-Type: application/json`；创建会话、删除资源、清空空间和请求画像刷新时发送空正文。
 - 时间使用带时区的 RFC 3339，最多六位小数。列表响应返回 `items` 和 `next_cursor`。
@@ -53,7 +54,7 @@ api_field() {
 
 ### 选择空间
 
-将 `SPACE_ID` 设为 `admin bootstrap` 返回的 `space_id`，或可访问的已有空间 ID。确认请求成功后，继续创建会话。
+将 `SPACE_ID` 设为 `admin issue` 或 `GET /v1/me` 返回的 `default_space_id`，也可使用当前账号的其他空间 ID。确认请求成功后，继续创建会话。
 
 ```bash
 SPACE_ID='替换为已有空间 ID'
@@ -206,12 +207,14 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 | 资源 | 方法与路径                                                         | 用途                           |
 | ------ | -------------------------------------------------------------------- | -------------------------------- |
+| 账号 | `GET /v1/me`                                                      | 读取账号与默认空间             |
+| 账号 | `PATCH /v1/me`                                                    | 设置默认空间                   |
 | 空间 | `POST /v1/spaces`                                                  | 创建空间                       |
 | 空间 | `GET /v1/spaces`                                                   | 列出空间                       |
 | 空间 | `GET /v1/spaces/{space_id}`                                        | 读取空间                       |
 | 空间 | `PATCH /v1/spaces/{space_id}`                                      | 更新名称或记忆策略             |
 | 空间 | `POST /v1/spaces/{space_id}/purge`                                 | 清空空间；需 `Idempotency-Key` |
-| 空间 | `DELETE /v1/spaces/{space_id}`                                     | 删除空间                       |
+| 空间 | `DELETE /v1/spaces/{space_id}`                                     | 删除空间，保留至少一个空间     |
 | 会话 | `POST /v1/spaces/{space_id}/sessions`                              | 创建会话；空正文               |
 | 会话 | `GET /v1/spaces/{space_id}/sessions`                               | 列出会话                       |
 | 会话 | `GET /v1/spaces/{space_id}/sessions/{session_id}`                  | 读取会话                       |
@@ -400,6 +403,7 @@ HTTP 错误使用 `application/problem+json`。客户端按 `status` 和 `code` 
 | 401       | `invalid_api_key`                                                                                    | 核对 Bearer 密钥是否有效。                                            |
 | 404       | `space_not_found`、`session_not_found`、`operation_not_found`、`fact_not_found`、`message_not_found` | 核对资源 ID、所属空间和账号权限。                                     |
 | 409       | `idempotency_conflict`                                                                               | 恢复原批次时复用原参数。新批次使用新键。                              |
+| 409       | `last_space_required`                                                                               | 账号只剩一个空间。需要移除内容时，使用清空空间操作。                  |
 | 413 / 415 | `request_too_large`、`unsupported_media_type`                                                        | 缩小请求体，或为 JSON 正文设置正确媒体类型。                          |
 | 422       | `invalid_request`、`invalid_cursor`                                                                  | 按错误字段修正请求，续页沿用原筛选条件。                              |
 | 500       | `internal_error`                                                                                     | 记录 `request_id`，检查服务日志。                                     |

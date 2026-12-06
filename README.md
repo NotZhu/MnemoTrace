@@ -155,11 +155,11 @@ endpoint.
 
    ```sh
    docker compose --env-file .env -f deploy/compose.yaml up --build --wait
-   docker compose --env-file .env -f deploy/compose.yaml run --rm admin bootstrap
+   docker compose --env-file .env -f deploy/compose.yaml run --rm admin issue
    ```
 
-   `bootstrap` creates a space named `default` and prints a `token` and
-   `space_id`. The database stores only a hash of the token, so keep it in a
+   The first `issue` for an account creates a space named `default` and prints a
+   `token` and `default_space_id`. The database stores only a hash of the token, so keep it in a
    credential store.
 
 3. Verify the deployment with synthetic data.
@@ -182,7 +182,7 @@ deployment, backups, key rotation, and troubleshooting, see the
 
 The example below creates a session, submits a message batch, and recalls
 evidence. It assumes `curl` and Python 3; replace the placeholders with the
-`token` and `space_id` from `bootstrap`.
+`token` and `default_space_id` from `admin issue`.
 
 ```bash
 BASE_URL=http://127.0.0.1:8000

@@ -14,6 +14,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from mnemotrace.adapters.postgres.identity import DEFAULT_OWNER_ID, issue_key
 from mnemotrace.adapters.postgres.migrate import apply_migrations
 
 type DatabaseFactory = Callable[[], AbstractContextManager[str]]
@@ -169,6 +170,8 @@ def _granted_database(
 @pytest.fixture(scope="session")
 def database(admin_dsn: str, database_factory: DatabaseFactory) -> Iterator[PgDatabase]:
     with _granted_database(admin_dsn, database_factory) as db:
+        with psycopg.connect(db.key_admin) as conn:
+            issue_key(conn, DEFAULT_OWNER_ID)
         yield db
 
 
@@ -179,6 +182,14 @@ def isolated_database(
     """为依赖账号初始状态的测试提供独立的空库和角色。"""
     with _granted_database(admin_dsn, database_factory) as db:
         yield db
+
+
+@pytest.fixture
+def owner_database(isolated_database: PgDatabase) -> PgDatabase:
+    """提供已通过标准签发流程创建默认账号的独立测试库。"""
+    with psycopg.connect(isolated_database.key_admin) as conn:
+        issue_key(conn, DEFAULT_OWNER_ID)
+    return isolated_database
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

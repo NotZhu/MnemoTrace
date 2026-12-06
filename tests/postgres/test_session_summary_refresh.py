@@ -633,10 +633,10 @@ def test_worker_consumes_persisted_summary_after_startup(
 
 
 def test_worker_summarizes_different_sessions_concurrently(
-    isolated_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+    owner_database: PgDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def exercise() -> None:
-        database = isolated_database
+        database = owner_database
         both_entered = asyncio.Event()
 
         class ParallelModel(_Model):

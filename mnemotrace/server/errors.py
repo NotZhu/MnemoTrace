@@ -12,13 +12,14 @@ from pydantic_core import ErrorDetails
 from starlette.exceptions import HTTPException
 
 from ..ports.inference import InferenceError
-from ..ports.storage import CommitOutcomeUnknown, SpaceUnavailable
+from ..ports.storage import CommitOutcomeUnknown, LastSpaceRequired, SpaceUnavailable
 from .response_headers import request_id
 
 _logger = logging.getLogger(__name__)
 _DETAILS = {
     "invalid_api_key": "Bearer API key 缺失、无效或已撤销。",
     "space_not_found": "空间不存在或不可访问。",
+    "last_space_required": "账号至少保留一个空间，可清空其内容。",
     "session_not_found": "会话不存在或不可访问。",
     "fact_not_found": "事实不存在或不可访问。",
     "message_not_found": "原文不存在或不可访问。",
@@ -172,6 +173,12 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SpaceUnavailable)
     async def handle_space(request: Request, exc: SpaceUnavailable) -> JSONResponse:
         return problem(request, 404, "space_not_found")
+
+    @app.exception_handler(LastSpaceRequired)
+    async def handle_last_space(
+        request: Request, exc: LastSpaceRequired
+    ) -> JSONResponse:
+        return problem(request, 409, "last_space_required")
 
     @app.exception_handler(CommitOutcomeUnknown)
     async def handle_commit(

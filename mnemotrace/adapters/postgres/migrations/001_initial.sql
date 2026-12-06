@@ -6,9 +6,14 @@ CREATE TYPE mnemotrace.epoch_range AS RANGE (
     subtype_diff = pg_catalog.float8mi
 );
 
+CREATE TABLE mnemotrace.accounts (
+    owner_id text COLLATE "C" PRIMARY KEY,
+    default_space_id text COLLATE "C" NOT NULL
+);
+
 CREATE TABLE mnemotrace.spaces (
     space_id text COLLATE "C" PRIMARY KEY,
-    owner_id text COLLATE "C" NOT NULL,
+    owner_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.accounts,
     name text NOT NULL,
     created_at mnemotrace.epoch_seconds NOT NULL,
     purge_generation bigint NOT NULL DEFAULT 0,
@@ -16,17 +21,21 @@ CREATE TABLE mnemotrace.spaces (
     memory_decay boolean NOT NULL DEFAULT false,
     profile_auto_refresh boolean NOT NULL DEFAULT false,
     profile_next_transition_at mnemotrace.epoch_seconds,
-    session_summary_enabled boolean NOT NULL DEFAULT false
+    session_summary_enabled boolean NOT NULL DEFAULT false,
+    UNIQUE (owner_id, space_id)
 );
 
-CREATE INDEX spaces_by_owner ON mnemotrace.spaces (owner_id, space_id);
+ALTER TABLE mnemotrace.accounts ADD CONSTRAINT accounts_default_space_fkey
+    FOREIGN KEY (owner_id, default_space_id)
+    REFERENCES mnemotrace.spaces (owner_id, space_id) DEFERRABLE INITIALLY DEFERRED;
+
 CREATE INDEX spaces_profile_next_transition
     ON mnemotrace.spaces (profile_next_transition_at, space_id)
     WHERE profile_auto_refresh AND profile_next_transition_at IS NOT NULL;
 
 CREATE TABLE mnemotrace.api_keys (
     key_id text COLLATE "C" PRIMARY KEY,
-    owner_id text COLLATE "C" NOT NULL,
+    owner_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.accounts,
     secret_hash bytea NOT NULL UNIQUE CHECK (octet_length(secret_hash) = 32),
     created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     revoked_at timestamptz
