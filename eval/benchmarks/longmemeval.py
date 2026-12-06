@@ -1,4 +1,4 @@
-"""LongMemEval-S 的数据、上游裁判提示与会话证据评分。"""
+"""LongMemEval_S 的数据、上游裁判提示与会话证据评分。"""
 
 import json
 import math
@@ -52,7 +52,7 @@ class _LongMemEval(Upstream):
 
 
 def load(paths: dict[str, Path]) -> DatasetContents:
-    """解析锁定的 LongMemEval-S 文件并核对弃答题数量。"""
+    """解析锁定的 LongMemEval_S 文件并核对弃答题数量。"""
     path = paths["longmemeval_s_cleaned.json"]
     rows = TypeAdapter(list[_LongMemEval]).validate_json(path.read_bytes())
     histories = {}

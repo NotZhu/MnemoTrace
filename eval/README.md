@@ -1,6 +1,6 @@
 # MnemoTrace 评测与复现指南
 
-本指南面向运行评测、复核结果或发布评测记录的维护者。评测覆盖 LongMemEval-S、LoCoMo 和 PersonaMem v2，报告问答正确率、适用的检索与证据覆盖指标、各阶段时延，以及回答和裁判模型的用量与估算费用。
+本指南面向运行评测、复核结果或发布评测记录的维护者。评测覆盖 LongMemEval_S、LoCoMo 和 PersonaMem v2，报告问答正确率、适用的检索与证据覆盖指标、各阶段时延，以及回答和裁判模型的用量与估算费用。
 
 正式评测在同一次运行中比较 MnemoTrace、全文输入和原文 BM25。运行清单记录题目清单、数据版本、评测协议、模型配置和源码指纹。公开发布前，用 `export` 生成公开包，再用 `validate --for-publication` 核验包内数据、全量覆盖、逐题评分、空间清理状态和源码版本。
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | MnemoTrace | `mnemotrace` | 将原始历史写入独立评测空间，按题干召回事实，并将来源映射到原始会话和发言。 |
 | 全文输入 | `full-context` | 将完整历史按原文顺序送入回答模型。预检检查历史、题目、提示模板和输出余量能否放入模型窗口。 |
-| 原文 BM25 | `bm25` | 按题干检索原始历史。LongMemEval-S 和 LoCoMo 按会话构造候选。PersonaMem v2 按发言组块，每块至多 512 token，同一份历史的题目复用索引。 |
+| 原文 BM25 | `bm25` | 按题干检索原始历史。LongMemEval_S 和 LoCoMo 按会话构造候选。PersonaMem v2 按发言组块，每块至多 512 token，同一份历史的题目复用索引。 |
 
 同一运行中的各组共用题目清单、回答模型、提示模板、tokenizer 和评分规则。两个召回组共用候选上限 `top_k` 和回答证据预算 `evidence_tokens`，默认分别为 20 和 4,096 token。排名指标使用原始候选，证据覆盖使用实际进入回答提示的文本。
 
@@ -38,7 +38,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 
 | 基准 | `benchmark` | 全量题数 | `data_dir` 下的输入 | 问答评分 |
 | --- | --- | ---: | --- | --- |
-| LongMemEval-S | `longmemeval-s` | 500 | `longmemeval_s_cleaned.json` | [上游裁判模板](benchmarks/longmemeval-judge.json)，由裁判模型返回 `yes` 或 `no`。 [数据来源](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) |
+| LongMemEval_S | `longmemeval-s` | 500 | `longmemeval_s_cleaned.json` | [上游裁判模板](benchmarks/longmemeval-judge.json)，由裁判模型返回 `yes` 或 `no`。 [数据来源](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) |
 | LoCoMo | `locomo` | 1,986 | `locomo10.json`，对应上游 `data/` 下的文件 | 本仓库的语义裁判提示，由裁判模型返回 `yes` 或 `no`。 [数据来源](https://github.com/snap-research/locomo) |
 | PersonaMem v2 | `personamem-v2` | 5,000 | `benchmark/text/benchmark.csv` 和数据锁中 `data/chat_history_32k/` 下的历史文件 | 按选项字母计分，裁判配置可省略。 [数据来源](https://huggingface.co/datasets/bowen-upenn/PersonaMem-v2) |
 
@@ -47,7 +47,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | 配置 | 填写要求 |
 | --- | --- |
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader_context_tokens` 记录回答模型上下文窗口。 |
-| `[judge]` | LongMemEval-S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
+| `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
 | `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
@@ -55,7 +55,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
 
-LongMemEval-S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口时，可在对应模型段设置 `disable_thinking = "deepseek"`。 [配置模板](longmemeval.example.toml)
+LongMemEval_S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口时，可在对应模型段设置 `disable_thinking = "deepseek"`。 [配置模板](longmemeval.example.toml)
 
 五题并发试跑使用 5 个独立历史、`history_concurrency = 5` 和评测实例的 `MNEMOTRACE_WORKER_CONCURRENCY=5`。用同一份题单分别新建历史并发为 1 和 5 的运行，固定写入消费者、答评并发和模型配置。记录命令总耗时，并核对各阶段时延、429、超时、三组完成率和待清理空间数。补全并发首轮使用服务端默认值 4。 [写入消费者配置](../deploy/README.md#配置)
 
@@ -63,24 +63,24 @@ LongMemEval-S 含有单条消息打包后超过 64 KiB 的历史。示例设置 
 
 ### 问答正确率
 
-- **LongMemEval-S**。500 道题进入总体和分题型正确率，30 道弃答题另行报告。六类题型均有有效评分时，报告六类题型正确率的等权平均。
+- **LongMemEval_S**。500 道题进入总体和分题型正确率，30 道弃答题另行报告。六类题型均有有效评分时，报告六类题型正确率的等权平均。
 - **LoCoMo**。主正确率覆盖 1,540 道非对抗题，446 道对抗题单独报告。问答结果的指标名称使用“语义裁判正确率”。LoCoMo 原论文的问答结果使用 F1。 [LoCoMo 原论文](https://aclanthology.org/2024.acl-long.747/)
 - **PersonaMem v2**。对同题同顺序的四个选项按回答字母计分。
 
-LongMemEval-S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写、外围空白和最多一个末尾英文句点。其余响应记录为评分失败，可续跑重评。
+LongMemEval_S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写、外围空白和最多一个末尾英文句点。其余响应记录为评分失败，可续跑重评。
 
 ### 排名指标与上下文证据覆盖
 
 | 基准 | 统计单位 | 计算规则 |
 | --- | --- | --- |
-| LongMemEval-S | 会话 | 470 道有证据题进入检索指标的适用范围。按候选顺序对会话 ID 去重，再计算前 K 个会话的任一命中、全部命中和 NDCG。 |
+| LongMemEval_S | 会话 | 470 道有证据题进入检索指标的适用范围。按候选顺序对会话 ID 去重，再计算前 K 个会话的任一命中、全部命中和 NDCG。 |
 | LoCoMo | 原始发言 | 把组合证据 ID 拆成独立发言 ID。Recall@K 检查前 K 个候选覆盖的原始发言，NDCG@K 按含金标发言的候选位置计算。仍无法映射的标注写入 `unmapped_evidence`，对应题目仅参加问答评分。 |
 
 排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`retrieve.jsonl` 使用 `payload.is_ranked` 和 `payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
 
-LongMemEval-S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
+LongMemEval_S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
 
-LongMemEval-S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。只保留部分文本的候选单列，逐题覆盖写入 `score.jsonl`。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
+LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。只保留部分文本的候选单列，逐题覆盖写入 `score.jsonl`。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
 
 ### 时延、费用与失败
 
