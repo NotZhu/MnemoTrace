@@ -12,6 +12,7 @@ import {
 import {
   api,
   ApiError,
+  restoreConsoleSession,
   type GraphQuery,
   type MemoriesQuery,
   type OperationStatus,
@@ -22,7 +23,7 @@ import {
 import { copy as t } from '../lib/copy'
 import { currentSession, isCurrentSession, useAuth } from '../store/auth'
 
-// 查询 key 按登录 key 做命名空间隔离，切换账号时缓存不会串味。
+// 查询按空间标识隔离，认证周期变化时清除旧缓存。
 const ns = () => useAuth.getState().spaceId ?? 'unselected'
 export const qk = {
   space: () => ['space', ns()] as const,
@@ -251,8 +252,8 @@ export function useDeleteSpace() {
         const account = await api.currentAccount()
         if (isCurrentSession(session)) useAuth.getState().selectSpace(account.default_space_id)
       } catch {
-        // 删除已经提交，重新登录可恢复默认空间。
-        if (isCurrentSession(session)) useAuth.getState().logout()
+        // 删除已经提交，重新读取会话以恢复有效的默认空间。
+        if (isCurrentSession(session)) void restoreConsoleSession()
       }
     },
   })

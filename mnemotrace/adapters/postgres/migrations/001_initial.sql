@@ -43,6 +43,53 @@ CREATE TABLE mnemotrace.api_keys (
 
 CREATE INDEX api_keys_by_owner ON mnemotrace.api_keys (owner_id, key_id);
 
+CREATE TABLE mnemotrace.console_sessions (
+    console_session_id text COLLATE "C" PRIMARY KEY,
+    token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    api_key_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.api_keys (key_id),
+    expires_at timestamptz NOT NULL
+);
+
+CREATE INDEX console_sessions_by_expiry
+    ON mnemotrace.console_sessions (expires_at, console_session_id);
+
+-- 运行角色可签发和查验会话，密钥 ID 仍由密钥管理角色读取。
+CREATE FUNCTION mnemotrace.issue_console_session(
+    session_id text, session_hash bytea, key_hash bytea
+) RETURNS TABLE (console_session_id text, owner_id text, default_space_id text)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+    WITH issued AS (
+        INSERT INTO mnemotrace.console_sessions AS session
+            (console_session_id, token_hash, api_key_id, expires_at)
+        SELECT session_id, session_hash, key_id, statement_timestamp() + interval '8 hours'
+        FROM mnemotrace.api_keys
+        WHERE secret_hash = key_hash AND revoked_at IS NULL
+        RETURNING session.console_session_id, session.api_key_id
+    )
+    SELECT issued.console_session_id, key.owner_id, account.default_space_id
+    FROM issued
+    JOIN mnemotrace.api_keys AS key ON key.key_id = issued.api_key_id
+    JOIN mnemotrace.accounts AS account ON account.owner_id = key.owner_id
+$$;
+
+CREATE FUNCTION mnemotrace.read_console_session(
+    session_hash bytea
+) RETURNS TABLE (console_session_id text, owner_id text, default_space_id text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT session.console_session_id, key.owner_id, account.default_space_id
+    FROM mnemotrace.console_sessions AS session
+    JOIN mnemotrace.api_keys AS key ON key.key_id = session.api_key_id
+    JOIN mnemotrace.accounts AS account ON account.owner_id = key.owner_id
+    WHERE session.token_hash = session_hash
+        AND session.expires_at > statement_timestamp()
+        AND key.revoked_at IS NULL
+$$;
+
+REVOKE EXECUTE ON FUNCTION mnemotrace.issue_console_session(text, bytea, bytea),
+    mnemotrace.read_console_session(bytea) FROM PUBLIC;
+
 CREATE TABLE mnemotrace.sessions (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces NOT NULL,
     session_id text COLLATE "C" NOT NULL,

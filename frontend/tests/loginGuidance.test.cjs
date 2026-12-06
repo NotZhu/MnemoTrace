@@ -39,25 +39,33 @@ function action(tree, label) {
 }
 
 const DEFAULT_SPACE_ID = 'd'.repeat(32)
-const account = { owner_id: 'synthetic-owner', default_space_id: DEFAULT_SPACE_ID }
+const account = {
+  console_session_id: 'c'.repeat(32), owner_id: 'synthetic-owner', default_space_id: DEFAULT_SPACE_ID,
+}
 
 function setup(state = 'ready') {
   const pageStates = { Login: [], SpacePicker: [], Layout: [], SpaceCreationForm: [] }
   const logins = [], requests = [], selected = []
   let cursor = 0, states
-  let key = null, spaceId = null, epoch = 0, cleanup, spaceQuery
+  let consoleSessionId = null, spaceId = null, epoch = 0, cleanup, spaceQuery
   let spaces = { isPending: true, isFetching: true }
   let creation = {}
   const loginField = { value: '', focus() {} }
-  const currentSession = () => ({ key, spaceId, epoch })
+  const currentSession = () => ({ consoleSessionId, spaceId, epoch })
   const isCurrentSession = (session) => session.epoch === epoch
   const useAuth = (selector = (auth) => auth) => selector({
-    login(candidate, defaultSpaceId) { logins.push(candidate); key = candidate; spaceId = defaultSpaceId; epoch++ },
-    logout() { key = null; spaceId = null; epoch++ },
+    setSession(session) {
+      logins.push(session)
+      consoleSessionId = session.console_session_id
+      spaceId = session.default_space_id
+      epoch++
+    },
+    clearSession() { consoleSessionId = null; spaceId = null; epoch++ },
     selectSpace(id) { selected.push(id); spaceId = id; epoch++ },
     spaceId, epoch,
   })
   useAuth.subscribe = () => {}
+  useAuth.getState = () => useAuth()
   const health = state === 'pending' ? { isPending: true } : state === 'error' ? { isError: true }
     : { data: { status: state } }
   const Outlet = () => null
@@ -71,7 +79,8 @@ function setup(state = 'ready') {
     Headers, AbortController, AbortSignal, URLSearchParams, document: { body: {} },
     fetch: (url, init) => {
       requests.push({ url, method: init.method ?? 'GET', body: init.body,
-        authorization: init.headers.get('Authorization'), signal: init.signal })
+        authorization: init.headers.get('Authorization'),
+        sessionId: init.headers.get('X-MnemoTrace-Console-Session'), signal: init.signal })
       return respond(url, init)
     },
     require(name) {
@@ -180,9 +189,10 @@ test('验证前保持在登录页，验证成功后直接进入账号默认空�
   assert(text(s.render()).includes('正在验证 API Key'))
   complete(Response.json(account))
   await pending
-  assert.deepEqual(s.logins, ['synthetic-authorized-key'])
+  assert.deepEqual(s.logins, [account])
+  assert.equal(s.requests[0].method, 'POST')
   assert.deepEqual(s.requests.map(({ url, authorization }) => [url, authorization]), [
-    ['/v1/me', 'Bearer synthetic-authorized-key'],
+    ['/v1/console/session', 'Bearer synthetic-authorized-key'],
   ])
   s.clear()
   assert.equal(s.keyValue(), '')
@@ -215,13 +225,17 @@ test('浏览器填入密钥但未触发 change 时，仍可提交输入框中的
   assert.equal(Boolean(s.submitButton().props.disabled), false)
   assert.deepEqual(s.requests, [])
   await s.submit()
-  assert.deepEqual(s.logins, ['synthetic-autofilled-key'])
+  assert.deepEqual(s.logins, [account])
   assert.equal(s.requests[0].authorization, 'Bearer synthetic-autofilled-key')
 })
 
 for (const [name, respond, message, invalidKey] of [
   ['密钥无效', async () => Response.json({ code: 'invalid_api_key', detail: 'denied' }, { status: 401 }),
     'API Key 无效或已撤销。', true],
+  ['来源不匹配', async () => Response.json({ code: 'invalid_console_origin', detail: '来源无效' }, { status: 403 }),
+    '登录地址不匹配，请使用配置的控制台地址。', false],
+  ['其他请求拒绝', async () => Response.json({ code: 'forbidden', detail: '请求被拒绝' }, { status: 403 }),
+    '暂时无法验证 API Key，请检查服务连接后重试。', false],
   ['服务未就绪', async () => Response.json({ code: 'database_not_ready', detail: 'unavailable' }, { status: 503 }),
     '暂时无法验证 API Key，请检查服务连接后重试。', false],
   ['网络中断', async () => { throw new TypeError('offline') },
@@ -240,6 +254,7 @@ for (const [name, respond, message, invalidKey] of [
     await s.submit()
     assert.deepEqual(s.logins, [])
     assert(text(s.render()).includes(message))
+    assert.equal(s.keyValue(), 'synthetic-key')
     assert.equal(s.input().props['aria-invalid'], invalidKey)
     assert.equal(s.input().props.disabled, false)
   })
@@ -287,9 +302,9 @@ test('空间下拉框从接口分页读取，按名称和创建时间展示并�
     ? Response.json({ items: [existing, last], next_cursor: 'page_2' })
     : Response.json({ items: [other], next_cursor: null }))
   await s.loadSpaces()
-  assert.deepEqual(s.requests.slice(1).map(({ url, authorization }) => [url, authorization]), [
-    ['/v1/spaces', 'Bearer synthetic-key'],
-    ['/v1/spaces?cursor=page_2', 'Bearer synthetic-key'],
+  assert.deepEqual(s.requests.slice(1).map(({ url, sessionId }) => [url, sessionId]), [
+    ['/v1/spaces', account.console_session_id],
+    ['/v1/spaces?cursor=page_2', account.console_session_id],
   ])
   const picker = s.picker()
   const options = nodes(picker).filter(node => node.type === 'option' && node.props.value)
@@ -365,7 +380,7 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
     },
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react',
-      './components/Layout', './store/auth', './pages/*', './ui'],
+      './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui'],
   }).outputFiles[0].text
   const Routes = () => null, Route = () => null, Navigate = () => null, NavLink = () => null, Dashboard = () => null
   let epoch = 1
@@ -375,7 +390,9 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
     require(name) {
       if (name === 'react') return { ...React, useEffect() {} }
       if (name === 'react-router-dom') return { Routes, Route, Navigate, NavLink }
-      if (name === './store/auth') return { useAuth: selector => selector({ apiKey: 'synthetic-key', epoch }) }
+      if (name === './store/auth') return { useAuth: selector => selector({ status: 'authenticated', epoch }) }
+      if (name === './lib/api') return { restoreConsoleSession() {} }
+      if (name === './components/ui') return { Button() {} }
       if (name === './pages/Dashboard') return Dashboard
       if (name === './ui') return { cx: (...parts) => parts.filter(Boolean).join(' ') }
       if (name === 'lucide-react' || name === './components/Layout' || name.startsWith('./pages/')) {

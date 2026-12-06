@@ -13,9 +13,10 @@ export function GlobalErrorBanner() {
 
   const retry = () => {
     // 查询已被移除时只清理失效提示；重试不改变页面或编辑组件生命周期。
-    const namespace = useAuth.getState().apiKey
+    const { spaceId, status } = useAuth.getState()
     const failed = queryClient.getQueryCache().getAll().filter((query) =>
-      namespace !== null && query.queryKey[1] === namespace && query.state.status === 'error')
+      status === 'authenticated' && (query.queryKey[0] === 'spaces' || query.queryKey[1] === spaceId)
+        && query.state.status === 'error')
     if (!failed.length) {
       useQueryErrors.getState().clear()
       return

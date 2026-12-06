@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { currentSession, isCurrentSession, useAuth, type AuthSession } from './auth'
+import { useAuth } from './auth'
 import { apiBaseUrl } from '../lib/api'
 import { DEFAULT_QUARTZ_SETTINGS } from '../vendor/quartz/types'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
@@ -99,65 +99,34 @@ export const usePreferences = create<PreferencesState>()(persist((set, get) => (
   },
   resetGraph() { set({ graph: { ...DEFAULT_QUARTZ_SETTINGS } }); flushPreferences() },
   setSpace(page, field, value) {
-    const session = currentSession()
-    const credential = session.key
-    if (!credential) return
-    const apply = (scope: string) => {
-      if (!isCurrentSession(session)) return
-      set(state => {
-        const current = state.spaces[scope] ?? DEFAULT_SPACE_PREFERENCES
-        const next = nextValue(value, current[page][field])
-        const updated = validateSpace({ ...current, [page]: { ...current[page], [field]: next } })
-        return { spaces: { ...state.spaces, [scope]: updated } }
-      })
-      flushPreferences()
-    }
     const scope = get().activeScope
-    if (scope) apply(scope)
-    else void preferenceScopeFor(credential, apiBaseUrl(), session.spaceId).then(apply)
+    if (!scope) return
+    set(state => {
+      const current = state.spaces[scope] ?? DEFAULT_SPACE_PREFERENCES
+      const next = nextValue(value, current[page][field])
+      const updated = validateSpace({ ...current, [page]: { ...current[page], [field]: next } })
+      return { spaces: { ...state.spaces, [scope]: updated } }
+    })
+    flushPreferences()
   },
 }), {
-  name: STORAGE_KEY, version: 2, storage,
+  name: STORAGE_KEY, version: 3, storage,
   partialize: state => ({ graph: state.graph, spaces: Object.fromEntries(Object.entries(state.spaces).filter(([id]) => STABLE_SCOPE.test(id))) }),
   merge: (saved, current) => ({ ...current, ...validateSaved(saved) }),
-  // 旧版本缓存整份重置并回写；保留 migrate 才能让 zustand 覆盖掉磁盘上的旧格式。
-  migrate: () => validateSaved(undefined),
+  migrate: (saved, version) => ({ graph: validateGraphSettings(version < 3 ? record(saved).graph : undefined), spaces: {} }),
 }))
 
-// 与现有查询缓存保持同一隔离边界；持久化内容只包含指纹和偏好，不包含凭据。
-const scopes = new Map<string, Promise<string>>()
-let volatileId = 0
-export function preferenceScopeFor(credential: string, server = apiBaseUrl(), spaceId: string | null = null): Promise<string> {
-  const identity = JSON.stringify(spaceId === null ? [server, credential] : [server, credential, spaceId])
-  let scope = scopes.get(identity)
-  if (!scope) {
-    scope = (async () => {
-      try {
-        const input = new TextEncoder().encode(identity)
-        let hash: Uint8Array
-        try {
-          hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
-        } catch {
-          // 普通 HTTP 等环境没有 subtle；相同输入和算法保留已有空间编号。
-          hash = sha256(input)
-        }
-        return `space-${Array.from(hash, value => value.toString(16).padStart(2, '0')).join('')}`
-      } catch { return `volatile-${++volatileId}` }
-    })()
-    scopes.set(identity, scope)
-  }
-  return scope
+export function preferenceScopeFor(ownerId: string, server: string, spaceId: string): string {
+  const hash = sha256(new TextEncoder().encode(JSON.stringify([server, ownerId, spaceId])))
+  return `space-${Array.from(hash, value => value.toString(16).padStart(2, '0')).join('')}`
 }
-function activateScope(session: AuthSession) {
-  usePreferences.setState({ activeScope: null })
-  const credential = session.key
-  if (credential) void preferenceScopeFor(credential, apiBaseUrl(), session.spaceId).then(activeScope => {
-    if (isCurrentSession(session)) usePreferences.setState({ activeScope })
-  })
+function activateScope({ ownerId, spaceId }: { ownerId: string | null; spaceId: string | null }) {
+  const activeScope = ownerId && spaceId ? preferenceScopeFor(ownerId, apiBaseUrl(), spaceId) : null
+  usePreferences.setState({ activeScope })
 }
-activateScope(currentSession())
+activateScope(useAuth.getState())
 useAuth.subscribe((state, previous) => {
-  if (state.epoch !== previous.epoch) activateScope(currentSession())
+  if (state.ownerId !== previous.ownerId || state.spaceId !== previous.spaceId) activateScope(state)
 })
 if (typeof window !== 'undefined') window.addEventListener('pagehide', flushPreferences)
 

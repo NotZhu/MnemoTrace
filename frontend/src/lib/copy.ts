@@ -74,6 +74,7 @@ export const copy = {
     verifying: '正在验证 API Key…',
     keyRequired: '请输入 API Key。',
     invalidKey: 'API Key 无效或已撤销。',
+    invalidOrigin: '登录地址不匹配，请使用配置的控制台地址。',
     verificationUnavailable: '暂时无法验证 API Key，请检查服务连接后重试。',
     footer: '记忆保存在你部署的服务器上。',
     keyPrompt: '请使用此实例签发的 API Key 登录。',

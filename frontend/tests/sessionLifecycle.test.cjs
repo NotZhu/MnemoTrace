@@ -7,7 +7,7 @@ const esbuild = require('esbuild')
 // 实际 API 与登录 store 共用一个 bundle；只替换网络和浏览器下载边界。
 const source = esbuild.buildSync({
   stdin: {
-    contents: "export { api, ApiError, StaleSessionError } from './lib/api'; export * from './store/auth'",
+    contents: "export { api, ApiError, StaleSessionError, restoreConsoleSession } from './lib/api'; export * from './store/auth'",
     resolveDir: path.resolve(__dirname, '../src'), loader: 'ts',
   },
   bundle: true, platform: 'node', format: 'cjs', write: false, external: ['react'],
@@ -26,6 +26,13 @@ function setup(options = {}) {
   const moduleData = { exports: {} }
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports, require, Headers, URLSearchParams, AbortController, AbortSignal,
+    window: options.tabStorage && {
+      location: { origin: 'https://synthetic.invalid' },
+      sessionStorage: {
+        getItem: key => options.tabStorage.get(key) ?? null,
+        setItem: (key, value) => options.tabStorage.set(key, value),
+      },
+    },
     fetch: (url, init) => { calls.requests.push({ url, init }); return handler(url, init) },
     URL: {
       createObjectURL(blob) { calls.urls.push(blob); options.onCreate?.(); return 'blob:synthetic' },
@@ -45,10 +52,12 @@ function setup(options = {}) {
   return {
     ...moduleData.exports, calls,
     respond: next => { handler = next },
-    login: key => {
-      moduleData.exports.useAuth.getState().login(key, 'synthetic-space')
+    login: (sessionId, spaceId = 'synthetic-space') => {
+      moduleData.exports.useAuth.getState().setSession({
+        console_session_id: sessionId, owner_id: 'synthetic-owner', default_space_id: spaceId,
+      })
     },
-    logout: () => moduleData.exports.useAuth.getState().logout(),
+    logout: () => moduleData.exports.useAuth.getState().clearSession('anonymous'),
   }
 }
 
@@ -65,24 +74,211 @@ test('string and message array use the same remember endpoint', async () => {
   assert.equal(batch.session_id, 's')
 })
 
-test('login and logout atomically publish a new in-memory session, including invalid and same-key login', () => {
+test('登录、清理和重新检查会话原子更新账号与空间', () => {
   const s = setup(), observed = []
   assert.equal(s.currentSession().epoch, 0)
-  s.useAuth.subscribe(state => observed.push({ key: state.apiKey, spaceId: state.spaceId, epoch: state.epoch }))
-  s.useAuth.getState().login('synthetic-A', 'a'.repeat(32))
+  s.useAuth.subscribe(state => observed.push({
+    id: state.consoleSessionId, spaceId: state.spaceId, epoch: state.epoch,
+  }))
+  s.login('synthetic-A', 'a'.repeat(32))
   const first = s.currentSession()
-  s.useAuth.getState().login('synthetic-A', 'b'.repeat(32))
+  s.login('synthetic-A', 'b'.repeat(32))
   assert.equal(s.isCurrentSession(first), false)
-  s.useAuth.getState().login('invalid\nkey', 'a'.repeat(32))
+  s.useAuth.getState().clearSession('checking')
   s.logout()
   s.logout()
   assert.deepEqual(observed, [
-    { key: 'synthetic-A', spaceId: 'a'.repeat(32), epoch: 1 },
-    { key: 'synthetic-A', spaceId: 'b'.repeat(32), epoch: 2 },
-    { key: null, spaceId: null, epoch: 3 }, { key: null, spaceId: null, epoch: 4 }, { key: null, spaceId: null, epoch: 5 },
+    { id: 'synthetic-A', spaceId: 'a'.repeat(32), epoch: 1 },
+    { id: 'synthetic-A', spaceId: 'b'.repeat(32), epoch: 2 },
+    { id: null, spaceId: null, epoch: 3 }, { id: null, spaceId: null, epoch: 4 }, { id: null, spaceId: null, epoch: 5 },
   ])
-  assert.equal(first.key, 'synthetic-A')
+  assert.equal(first.consoleSessionId, 'synthetic-A')
   assert.equal(first.epoch, 1)
+})
+
+const consoleAccount = {
+  console_session_id: 'a'.repeat(32), owner_id: 'synthetic-owner', default_space_id: 'b'.repeat(32),
+}
+
+const selectedSpace = {
+  space_id: 'c'.repeat(32), name: '合成空间', created_at: '2026-12-05T03:12:00Z',
+  memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
+}
+
+function reopenTab() {
+  const tabStorage = new Map()
+  const firstPage = setup({ tabStorage })
+  firstPage.useAuth.getState().setSession(consoleAccount)
+  firstPage.useAuth.getState().selectSpace(selectedSpace.space_id)
+  return setup({ tabStorage })
+}
+
+test('刷新先验证当前标签页选中的空间，再进入原空间', async () => {
+  const s = reopenTab()
+  const started = deferred(), spaceResult = deferred()
+  s.respond((url, init) => {
+    if (url === '/v1/console/session') return Response.json(consoleAccount)
+    assert.equal(url, `/v1/spaces/${selectedSpace.space_id}`)
+    assert.equal(init.headers.get('X-MnemoTrace-Console-Session'), consoleAccount.console_session_id)
+    started.resolve()
+    return spaceResult.promise
+  })
+  const checking = s.restoreConsoleSession()
+  await Promise.race([started.promise, checking])
+  assert.equal(s.useAuth.getState().status, 'checking')
+  spaceResult.resolve(Response.json(selectedSpace))
+  await checking
+  assert.equal(s.currentSession().spaceId, selectedSpace.space_id)
+})
+
+for (const status of [403, 404]) {
+  test(`刷新时空间返回 ${status} 则恢复默认空间并更新标签页的选择`, async () => {
+    const s = reopenTab()
+    s.respond(url => url === '/v1/console/session'
+      ? Response.json(consoleAccount)
+      : Response.json({ code: 'space_not_found', detail: '空间不可访问' }, { status }))
+    await s.restoreConsoleSession()
+    assert.equal(s.currentSession().spaceId, consoleAccount.default_space_id)
+    assert.equal(s.calls.requests.length, 2)
+    await s.restoreConsoleSession()
+    assert.equal(s.calls.requests.length, 3)
+  })
+}
+
+test('空间检查遇到暂时故障时保留选择，重试恢复原空间', async () => {
+  const s = reopenTab()
+  let unavailable = true
+  s.respond(url => {
+    if (url === '/v1/console/session') return Response.json(consoleAccount)
+    return unavailable ? Response.json({}, { status: 503 }) : Response.json(selectedSpace)
+  })
+  await s.restoreConsoleSession()
+  assert.equal(s.useAuth.getState().status, 'unavailable')
+  assert.equal(s.currentSession().spaceId, null)
+  unavailable = false
+  await s.restoreConsoleSession()
+  assert.equal(s.currentSession().spaceId, selectedSpace.space_id)
+})
+
+test('刷新不会读取另一个账号或另一个标签页的空间选择', async () => {
+  const anotherAccount = { ...consoleAccount, owner_id: 'other-owner', default_space_id: 'd'.repeat(32) }
+  for (const [s, account] of [[reopenTab(), anotherAccount], [setup({ tabStorage: new Map() }), consoleAccount]]) {
+    s.respond(url => {
+      assert.equal(url, '/v1/console/session')
+      return Response.json(account)
+    })
+    await s.restoreConsoleSession()
+    assert.equal(s.currentSession().spaceId, account.default_space_id)
+    assert.equal(s.calls.requests.length, 1)
+  }
+})
+
+test('启动时共用一次 Cookie 检查，暂时失败后可以重试，只有 401 进入登录状态', async () => {
+  const s = setup()
+  const pending = deferred()
+  s.respond(() => pending.promise)
+  const restore = s.restoreConsoleSession()
+  assert.equal(s.restoreConsoleSession(), restore)
+  assert.equal(s.useAuth.getState().status, 'checking')
+  assert.equal(s.calls.requests.length, 1)
+  pending.resolve(Response.json({}, { status: 503 }))
+  await restore
+  assert.equal(s.useAuth.getState().status, 'unavailable')
+  s.respond(async () => Response.json(consoleAccount))
+  await s.restoreConsoleSession()
+  assert.equal(s.useAuth.getState().status, 'authenticated')
+  assert.equal(s.currentSession().spaceId, consoleAccount.default_space_id)
+  assert.equal(s.calls.requests[1].init.credentials, 'same-origin')
+  assert.equal(s.calls.requests[1].init.headers.get('Authorization'), null)
+
+  s.respond(async () => Response.json({}, { status: 401 }))
+  await s.restoreConsoleSession()
+  assert.equal(s.useAuth.getState().status, 'anonymous')
+})
+
+test('另一标签页切换账号时恢复新会话，旧业务请求不重放', async () => {
+  const s = setup()
+  s.login('older', 'c'.repeat(32))
+  s.respond(async url => url === '/v1/console/session'
+    ? Response.json(consoleAccount)
+    : Response.json({ code: 'console_session_changed', detail: '会话已变化' }, { status: 409 }))
+  await assert.rejects(s.api.deleteSpace(), { name: 'StaleSessionError' })
+  await s.restoreConsoleSession()
+  assert.deepEqual(s.calls.requests.map(({ url, init }) => [url, init.method ?? 'GET']), [
+    ['/v1/spaces/' + 'c'.repeat(32), 'DELETE'], ['/v1/console/session', 'GET'],
+  ])
+  assert.equal(s.currentSession().consoleSessionId, consoleAccount.console_session_id)
+})
+
+test('正常退出只发一次带会话标识的 DELETE', async () => {
+  const s = setup()
+  s.login(consoleAccount.console_session_id, consoleAccount.default_space_id)
+  s.respond(async (_url, init) => init.method === 'DELETE'
+    ? new Response(null, { status: 204 })
+    : Response.json(consoleAccount))
+
+  await s.api.logoutConsoleSession()
+  assert.equal(s.calls.requests.length, 1)
+  const [{ url, init }] = s.calls.requests
+  assert.equal(url, '/v1/console/session')
+  assert.equal(init.method, 'DELETE')
+  assert.equal(init.headers.get('X-MnemoTrace-Console-Session'), consoleAccount.console_session_id)
+  assert.equal(s.useAuth.getState().status, 'anonymous')
+})
+
+test('退出被服务端明确拒绝时保留会话，不补发查询', async () => {
+  const s = setup()
+  s.login(consoleAccount.console_session_id, consoleAccount.default_space_id)
+  s.respond(async (_url, init) => init.method === 'DELETE'
+    ? Response.json({ code: 'invalid_console_origin', detail: '来源无效' }, { status: 403 })
+    : Response.json(consoleAccount))
+
+  await assert.rejects(s.api.logoutConsoleSession(), { status: 403 })
+  assert.deepEqual(s.calls.requests.map(({ init }) => init.method), ['DELETE'])
+  assert.equal(s.currentSession().consoleSessionId, consoleAccount.console_session_id)
+})
+
+test('退出时发现另一标签页已切换账号，只恢复新会话', async () => {
+  const s = setup()
+  const previousSessionId = 'd'.repeat(32)
+  s.login(previousSessionId, 'c'.repeat(32))
+  const replacement = deferred()
+  let exiting = false
+  s.respond(async (_url, init) => {
+    if (init.method === 'DELETE') {
+      exiting = true
+      assert.equal(init.headers.get('X-MnemoTrace-Console-Session'), previousSessionId)
+      return Response.json({ code: 'console_session_changed', detail: '会话已变化' }, { status: 409 })
+    }
+    if (exiting) return replacement.promise
+    return Response.json({ ...consoleAccount, console_session_id: previousSessionId })
+  })
+  await s.api.logoutConsoleSession()
+  const restoring = s.restoreConsoleSession()
+  replacement.resolve(Response.json(consoleAccount))
+  await restoring
+  assert.deepEqual(s.calls.requests.map(({ init }) => init.method ?? 'GET'), ['DELETE', 'GET'])
+  assert.equal(s.currentSession().consoleSessionId, consoleAccount.console_session_id)
+})
+
+test('退出响应丢失时检查提交结果，仅在会话仍有效时允许重试', async () => {
+  for (const committed of [true, false]) {
+    const s = setup()
+    s.login(consoleAccount.console_session_id, consoleAccount.default_space_id)
+    let sent = false
+    s.respond(async (_url, init) => {
+      if (init.method === 'DELETE') {
+        sent = true
+        throw new Error('synthetic response loss')
+      }
+      if (sent && committed) return Response.json({}, { status: 401 })
+      return Response.json(consoleAccount)
+    })
+    if (committed) await s.api.logoutConsoleSession()
+    else await assert.rejects(s.api.logoutConsoleSession(), /synthetic response loss/)
+    assert.deepEqual(s.calls.requests.map(({ init }) => init.method ?? 'GET'), ['DELETE', 'GET'])
+    assert.equal(s.useAuth.getState().status, committed ? 'anonymous' : 'authenticated')
+  }
 })
 
 for (const method of ['memories', 'sessions']) {
@@ -129,7 +325,7 @@ test('会话列表和原文请求使用空间级路径及服务器游标', async
     `/v1/spaces/${space}/sessions?cursor=page_2&limit=30`,
     `/v1/spaces/${space}/sessions/${session}/messages?cursor=message_page_2&limit=30`,
   ])
-  assert.ok(s.calls.requests.every(({ init }) => init.headers.get('Authorization') === 'Bearer synthetic-A'))
+  assert.ok(s.calls.requests.every(({ init }) => init.headers.get('X-MnemoTrace-Console-Session') === 'synthetic-A'))
   await assert.rejects(s.api.sessionMessages('invalid/path'), { status: 422 })
   assert.equal(s.calls.requests.length, 3)
   await assert.rejects(s.api.sessionMessages('d'.repeat(32)), { status: 502 })
@@ -178,7 +374,7 @@ for (const stage of ['response', 'body']) {
     s.login('synthetic-A'); s.logout(); s.login('synthetic-A'); s.login('synthetic-B')
     paused.resolve()
     assert.equal((await pending).status, 'ready')
-    assert.equal(s.currentKey(), 'synthetic-B')
+    assert.equal(s.currentSession().consoleSessionId, 'synthetic-B')
   })
 }
 
@@ -190,7 +386,7 @@ test('old public health 401 cannot log out a newer same-key login', async () => 
   s.login('synthetic-A')
   response.resolve({ ok: false, status: 401 })
   await assert.rejects(pending, error => error.status === 401)
-  assert.equal(s.currentKey(), 'synthetic-A')
+  assert.equal(s.currentSession().consoleSessionId, 'synthetic-A')
 })
 
 test('current JSON 401 logs out once and keeps the unauthorized error contract', async () => {
@@ -199,7 +395,7 @@ test('current JSON 401 logs out once and keeps the unauthorized error contract',
   const epoch = s.currentSession().epoch
   s.respond(async () => ({ ok: false, status: 401 }))
   await assert.rejects(s.api.memories(), error => error.status === 401 && !(error instanceof s.StaleSessionError))
-  assert.equal(s.currentKey(), null)
+  assert.equal(s.currentSession().consoleSessionId, null)
   assert.equal(s.currentSession().epoch, epoch + 1)
 })
 

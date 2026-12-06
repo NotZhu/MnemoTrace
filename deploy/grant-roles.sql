@@ -12,6 +12,11 @@ GRANT SELECT ON mnemotrace.schema_migrations TO :"runtime_role";
 GRANT SELECT, UPDATE (default_space_id) ON mnemotrace.accounts TO :"runtime_role";
 GRANT SELECT (owner_id, secret_hash, revoked_at) ON mnemotrace.api_keys
     TO :"runtime_role";
+-- 清理过期会话使用 FOR UPDATE SKIP LOCKED，只授予行锁要求的最小列权限。
+GRANT SELECT (console_session_id, token_hash, expires_at), DELETE, UPDATE (console_session_id)
+    ON mnemotrace.console_sessions TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION mnemotrace.issue_console_session(text, bytea, bytea),
+    mnemotrace.read_console_session(bytea) TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE (purge_generation, name, memory_decay, profile_auto_refresh,
     profile_next_transition_at, session_summary_enabled, fact_revision)
     ON mnemotrace.spaces

@@ -14,8 +14,8 @@ type QueryIdentity = Pick<Query, 'queryKey' | 'queryHash'>
 const queryEpochs = new WeakMap<QueryIdentity, number>()
 
 function isCurrentQuery(query: QueryIdentity) {
-  const { key, spaceId, epoch } = currentSession()
-  return key !== null && (query.queryKey[0] === 'spaces' || query.queryKey[1] === spaceId)
+  const { consoleSessionId, spaceId, epoch } = currentSession()
+  return consoleSessionId !== null && (query.queryKey[0] === 'spaces' || query.queryKey[1] === spaceId)
     && queryEpochs.get(query) === epoch
     && queryClient.getQueryCache().get(query.queryHash) === query
 }
@@ -50,7 +50,7 @@ queryClient.getQueryCache().subscribe((event) => {
 
 useAuth.subscribe((state, previous) => {
   if (state.epoch === previous.epoch) return
-  // 同 Key 再次登录也要移除旧周期的查询、缓存与重试入口。
+  // 会话或空间变化时移除旧周期的查询、缓存与重试入口。
   const privateQueries = { predicate: (query: Query) => query.queryKey[0] !== 'health' }
   void queryClient.cancelQueries(privateQueries)
   queryClient.removeQueries(privateQueries)

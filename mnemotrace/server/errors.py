@@ -18,6 +18,9 @@ from .response_headers import request_id
 _logger = logging.getLogger(__name__)
 _DETAILS = {
     "invalid_api_key": "Bearer API key 缺失、无效或已撤销。",
+    "invalid_console_session": "控制台会话缺失、已过期或已撤销。",
+    "invalid_console_origin": "控制台写请求来源无效。",
+    "console_session_changed": "控制台会话已变化，请重新检查登录状态。",
     "space_not_found": "空间不存在或不可访问。",
     "last_space_required": "账号至少保留一个空间，可清空其内容。",
     "session_not_found": "会话不存在或不可访问。",

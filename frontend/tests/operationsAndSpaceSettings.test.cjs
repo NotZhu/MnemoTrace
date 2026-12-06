@@ -45,7 +45,9 @@ function setupApi() {
     },
   })
   const spaceId = 'a'.repeat(32)
-  mod.exports.useAuth.getState().login('synthetic-key', spaceId)
+  mod.exports.useAuth.getState().setSession({
+    console_session_id: 'a'.repeat(32), owner_id: 'synthetic-owner', default_space_id: spaceId,
+  })
   return {
     ...mod.exports,
     spaceId,
@@ -78,7 +80,7 @@ test('删除当前空间后重新读取账号默认空间，拒绝删除时保�
     ['DELETE', '/v1/spaces/' + s.spaceId],
     ['GET', '/v1/me'],
   ])
-  assert.equal(s.requests.at(-1).headers.get('Authorization'), 'Bearer synthetic-key')
+  assert.equal(s.requests.at(-1).headers.get('X-MnemoTrace-Console-Session'), 'a'.repeat(32))
 })
 
 test('空间统计读取当前空间，拒绝缺字段或不能准确显示的数字', async () => {
@@ -87,7 +89,7 @@ test('空间统计读取当前空间，拒绝缺字段或不能准确显示的�
   s.respond(async () => Response.json(valid))
   assert.deepEqual(await s.api.spaceStats(), valid)
   assert.equal(s.requests[0].url, '/v1/spaces/' + s.spaceId + '/stats')
-  assert.equal(s.requests[0].headers.get('Authorization'), 'Bearer synthetic-key')
+  assert.equal(s.requests[0].headers.get('X-MnemoTrace-Console-Session'), 'a'.repeat(32))
   for (const invalid of [undefined, null, -1, '12', Number.MAX_SAFE_INTEGER + 1]) {
     s.respond(async () => Response.json({ ...valid, message_count: invalid }))
     await assert.rejects(s.api.spaceStats(), { status: 502 })

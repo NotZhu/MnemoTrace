@@ -56,7 +56,7 @@ function setup(savedErrors = null) {
       return require(name)
     },
     fetch: async (url, init) => {
-      const request = { url, authorization: new Headers(init.headers).get('Authorization') }
+      const request = { url, sessionId: new Headers(init.headers).get('X-MnemoTrace-Console-Session') }
       requests.push(request)
       return handler(request)
     },
@@ -65,7 +65,9 @@ function setup(savedErrors = null) {
   return {
     ...runtime, requests, localStorage, sessionStorage,
     respond: next => { handler = next },
-    login: space => runtime.useAuth.getState().login(space, space),
+    login: space => runtime.useAuth.getState().setSession({
+      console_session_id: space, owner_id: space, default_space_id: space,
+    }),
     query: space => runtime.queryClient.fetchQuery({ queryKey: keyFor(space), queryFn: () => runtime.api.memories(), retry: false }),
     retry: () => runtime.GlobalErrorBanner().props.children.props.action.props.onClick(),
     cleanup: () => runtime.queryClient.clear(),
@@ -88,7 +90,7 @@ test('失败查询包含凭证的标识仅留在内存，不写入 localStorage 
 test('刷新时移除旧查询错误中的凭证，不恢复旧重试入口', () => {
   const s = setup(JSON.stringify([{ key: JSON.stringify(keyFor(spaceA)), message: 'synthetic error' }]))
   try {
-    assert.equal(s.useAuth.getState().apiKey, null)
+    assert.equal(s.useAuth.getState().consoleSessionId, null)
     assert.equal(s.useQueryErrors.getState().failures.length, 0)
     assert.equal(s.sessionStorage.getItem('mnemotrace.query-errors'), null)
   } finally { s.cleanup() }
@@ -139,7 +141,7 @@ test('退出时取消进行中的查询，旧请求迟到后不恢复缓存或�
     let finish
     s.respond(() => new Promise(resolve => { finish = resolve }))
     const pending = s.query(spaceA).catch(() => {})
-    s.useAuth.getState().logout()
+    s.useAuth.getState().clearSession('anonymous')
     assert.equal(s.queryClient.isFetching(), 0)
     s.login(spaceB)
     finish(response({ user: spaceA, facts: ['synthetic-a-private'] }))
@@ -160,7 +162,7 @@ test('旧账号迟到的 401 不会退出新账号', async () => {
     s.login(spaceB)
     finish({ ok: false, status: 401 })
     await assert.rejects(pending, error => error.status === 409)
-    assert.equal(s.useAuth.getState().apiKey, spaceB)
+    assert.equal(s.useAuth.getState().consoleSessionId, spaceB)
   } finally { s.cleanup() }
 })
 
@@ -175,14 +177,14 @@ test('读取响应正文期间切换账号，旧响应也不会作为成功结�
     s.login(spaceB)
     finish({ user: spaceA, facts: ['synthetic-a-private'] })
     await assert.rejects(pending, error => error.status === 409)
-    assert.equal(s.useAuth.getState().apiKey, spaceB)
+    assert.equal(s.useAuth.getState().consoleSessionId, spaceB)
   } finally { s.cleanup() }
 })
 
 test('原文溯源查询按账号隔离，切换账号后重新请求且退出后禁用', async () => {
   const s = setup()
   try {
-    s.respond(async request => response({ episodes: [{ content: request.authorization }] }))
+    s.respond(async request => response({ episodes: [{ content: request.sessionId }] }))
     s.login(spaceA)
     const first = s.useSourceEpisodes(true)
     await s.queryClient.fetchQuery(first)
@@ -191,9 +193,9 @@ test('原文溯源查询按账号隔离，切换账号后重新请求且退出�
     assert.notEqual(first.queryKey[1], second.queryKey[1])
     assert.equal(s.queryClient.getQueryData(first.queryKey), undefined)
     const result = await s.queryClient.fetchQuery(second)
-    assert.equal(result.episodes[0].content, `Bearer ${spaceB}`)
+    assert.equal(result.episodes[0].content, spaceB)
     assert.equal(s.requests.length, 2)
-    s.useAuth.getState().logout()
+    s.useAuth.getState().clearSession('anonymous')
     assert.equal(s.useSourceEpisodes(true).enabled, false)
   } finally { s.cleanup() }
 })
@@ -208,7 +210,7 @@ test('登录过程中公共健康请求可以正常完成，不受私有查询�
     finish(response({ status: 'ready' }))
     assert.equal((await pending).status, 'ready')
     assert.equal(s.queryClient.getQueryData(['health']).status, 'ready')
-    assert.equal(s.useAuth.getState().apiKey, spaceA)
+    assert.equal(s.useAuth.getState().consoleSessionId, spaceA)
   } finally { s.cleanup() }
 })
 
@@ -288,6 +290,6 @@ test('分页版本变化交给局部重新加载，同时清除此前网络错�
     } }) }))
     await assert.rejects(s.query(spaceA), error => error.name === 'MemoryRevisionChangedError' && !(error instanceof s.StaleSessionError))
     assert.equal(s.useQueryErrors.getState().failures.length, 0)
-    assert.equal(s.useAuth.getState().apiKey, spaceA)
+    assert.equal(s.useAuth.getState().consoleSessionId, spaceA)
   } finally { s.cleanup() }
 })

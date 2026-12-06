@@ -1,56 +1,60 @@
 import { create } from 'zustand'
-import { isValidApiKey } from '../lib/apiKey'
+import type { components } from '../../../clients/typescript/src/generated/openapi'
 import { useQueryErrors } from './queryErrors'
 
-// 凭证仅存在当前页面内存中；刷新后重新登录。清除此前版本留下的缓存，不读取或迁移旧凭证。
+// 清除旧版落盘的凭证。浏览器会话由服务端 Cookie 管理。
 try {
   if (typeof window !== 'undefined') window.localStorage.removeItem('mnemotrace.auth')
-} catch { /* 浏览器限制存储访问时，仍可使用内存登录。 */ }
+} catch { /* 浏览器限制存储访问时，仍可检查 Cookie。 */ }
 
-interface AuthState {
-  apiKey: string | null
+export type ConsoleAccount = components['schemas']['ConsoleSessionResponse']
+
+type AuthStatus = 'checking' | 'unavailable' | 'anonymous' | 'authenticated'
+
+export type AuthSession = Readonly<{
+  consoleSessionId: string | null
+  ownerId: string | null
   spaceId: string | null
-  selectSpace: (spaceId: string) => void
   epoch: number
-  login: (key: string, defaultSpaceId: string) => void
-  logout: () => void
+}>
+
+interface AuthState extends AuthSession {
+  status: AuthStatus
+  selectSpace: (spaceId: string) => void
+  setSession: (account: ConsoleAccount, spaceId?: string) => void
+  clearSession: (status: Exclude<AuthStatus, 'authenticated'>) => void
 }
 
 export const useAuth = create<AuthState>((set) => ({
-  apiKey: null,
+  status: 'checking',
+  consoleSessionId: null,
+  ownerId: null,
   spaceId: null,
-  selectSpace: (spaceId) => set(state => state.spaceId === spaceId ? state : { spaceId, epoch: state.epoch + 1 }),
   epoch: 0,
-  login: (key, defaultSpaceId) => {
+  selectSpace: (spaceId) => set(state => state.status !== 'authenticated' || state.spaceId === spaceId
+    ? state : { spaceId, epoch: state.epoch + 1 }),
+  setSession: (account, spaceId = account.default_space_id) => {
     useQueryErrors.getState().clear()
-    const trimmed = key.trim()
-    const valid = isValidApiKey(trimmed)
     set(state => ({
-      apiKey: valid ? trimmed : null,
-      spaceId: valid ? defaultSpaceId : null,
+      status: 'authenticated',
+      consoleSessionId: account.console_session_id,
+      ownerId: account.owner_id,
+      spaceId,
       epoch: state.epoch + 1,
     }))
   },
-  logout: () => {
+  clearSession: (status) => {
     useQueryErrors.getState().clear()
-    set(state => ({ apiKey: null, spaceId: null, epoch: state.epoch + 1 }))
+    set(state => ({ status, consoleSessionId: null, ownerId: null, spaceId: null, epoch: state.epoch + 1 }))
   },
 }))
 
-/** Read the key outside React (for the fetch client). */
-export function currentKey(): string | null {
-  return useAuth.getState().apiKey
-}
-
-export type AuthSession = Readonly<{ key: string | null; spaceId: string | null; epoch: number }>
-
 export function currentSession(): AuthSession {
-  const { apiKey: key, spaceId, epoch } = useAuth.getState()
-  return { key, spaceId, epoch }
+  const { consoleSessionId, ownerId, spaceId, epoch } = useAuth.getState()
+  return { consoleSessionId, ownerId, spaceId, epoch }
 }
 
 export function isCurrentSession(session: AuthSession): boolean {
-  const current = currentSession()
-  // 同一 Key 再次登录也属于新周期，旧任务不能重新生效。
-  return session.epoch === current.epoch && session.key === current.key && session.spaceId === current.spaceId
+  // epoch 随登录、登出、恢复和空间切换递增，迟到的请求不能再影响界面。
+  return session.epoch === useAuth.getState().epoch
 }

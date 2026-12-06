@@ -70,6 +70,23 @@ async def openapi_response(client: AsyncClient) -> Response:
     return response
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://console.example",
+        "https://console.example/",
+        "https://console.example:443",
+        "https://user@console.example",
+        "https://console.example?setting=value",
+        "https://console.example:65536",
+    ],
+)
+def test_console_origin_requires_canonical_origin(origin: str) -> None:
+    """拒绝不安全或无法与浏览器 Origin 精确比较的配置。"""
+    with pytest.raises(ValueError, match="MNEMOTRACE_CONSOLE_ORIGIN"):
+        Settings(RuntimeSettings("dbname=unused"), console_origin=origin)
+
+
 def _assert_problem(response: Response, status: int, code: str) -> None:
     assert response.status_code == status
     assert response.headers["content-type"] == "application/problem+json"
@@ -191,14 +208,18 @@ async def test_openapi_routes_and_operation_ids(
     spec = openapi_response.json()
     assert spec["openapi"].startswith("3.1.")
     assert spec["components"]["securitySchemes"]["ApiKey"]["scheme"] == "bearer"
+    assert spec["components"]["securitySchemes"]["ConsoleSession"]["in"] == "cookie"
     for path, methods in spec["paths"].items():
-        for operation in methods.values():
+        for method, operation in methods.items():
             for status in ("400", "413", "500"):
                 assert operation["responses"][status]["content"].keys() == {
                     "application/problem+json"
                 }
-            if path.startswith("/v1/"):
-                assert operation["security"] == [{"ApiKey": []}]
+            if path == "/v1/console/session":
+                scheme = "ApiKey" if method == "post" else "ConsoleSession"
+                assert operation["security"] == [{scheme: []}]
+            elif path.startswith("/v1/"):
+                assert operation["security"] == [{"ApiKey": []}, {"ConsoleSession": []}]
                 assert operation["responses"]["401"]["content"].keys() == {
                     "application/problem+json"
                 }
@@ -210,6 +231,11 @@ async def test_openapi_routes_and_operation_ids(
         for path, methods in spec["paths"].items()
         if path.startswith("/v1/")
     } == {
+        "/v1/console/session": {
+            "get": "getConsoleSession",
+            "post": "createConsoleSession",
+            "delete": "deleteConsoleSession",
+        },
         "/v1/me": {"get": "getCurrentAccount", "patch": "updateCurrentAccount"},
         "/v1/spaces": {"get": "listSpaces", "post": "createSpace"},
         "/v1/spaces/{space_id}": {

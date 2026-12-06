@@ -42,13 +42,19 @@ class IssuedApiKey:
     token: str = field(repr=False)
 
 
+def api_key_digest(token: str) -> bytes | None:
+    """校验 API Key 格式并返回可用于查询的摘要。"""
+    if _TOKEN.fullmatch(token) is None:
+        return None
+    return sha256(token.encode("ascii")).digest()
+
+
 async def authenticate(
     pool: AsyncConnectionPool[AsyncConnection[TupleRow]], token: str
 ) -> str | None:
     """验证凭据并返回服务端记录的账号，凭据不可用时返回 None。"""
-    if _TOKEN.fullmatch(token) is None:
+    if (digest := api_key_digest(token)) is None:
         return None
-    digest = sha256(token.encode("ascii")).digest()
     async with pool.connection() as conn:
         cursor = await conn.execute(
             """

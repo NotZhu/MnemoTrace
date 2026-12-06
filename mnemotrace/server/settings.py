@@ -3,11 +3,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self
+from urllib.parse import urlsplit
 
 from ..runtime_settings import RuntimeSettings
 
 _DEFAULT_MAX_BODY_BYTES = 64 * 1024
 _DEFAULT_QUEUE_LIMIT = 100
+_DEFAULT_CONSOLE_ORIGIN = "http://127.0.0.1:8000"
 READINESS_TIMEOUT_SECONDS = 3
 
 
@@ -25,12 +27,35 @@ class Settings:
     runtime: RuntimeSettings
     max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES
     queue_limit: int = _DEFAULT_QUEUE_LIMIT
+    console_origin: str = _DEFAULT_CONSOLE_ORIGIN
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
             raise ValueError("MNEMOTRACE_MAX_BODY_BYTES 须为正整数")
         if self.queue_limit < 1:
             raise ValueError("MNEMOTRACE_QUEUE_LIMIT 须为正整数")
+        try:
+            origin = urlsplit(self.console_origin)
+            scheme, host, port = origin.scheme, origin.hostname, origin.port
+            authority = f"[{host}]" if host is not None and ":" in host else host
+            if port not in (None, 443 if scheme == "https" else 80):
+                authority = f"{authority}:{port}"
+            if (
+                host is None
+                or not host.isascii()
+                or any(c.isspace() or c in "\\%\x7f" or ord(c) < 32 for c in host)
+                or port == 0
+                or self.console_origin != f"{scheme}://{authority}"
+                or not (
+                    scheme == "https"
+                    or (scheme == "http" and host in {"127.0.0.1", "localhost", "::1"})
+                )
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                "MNEMOTRACE_CONSOLE_ORIGIN 须为 HTTPS origin 或回环 HTTP origin"
+            ) from None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -42,5 +67,8 @@ class Settings:
             ),
             queue_limit=_int_setting(
                 env, "MNEMOTRACE_QUEUE_LIMIT", _DEFAULT_QUEUE_LIMIT
+            ),
+            console_origin=env.get(
+                "MNEMOTRACE_CONSOLE_ORIGIN", _DEFAULT_CONSOLE_ORIGIN
             ),
         )

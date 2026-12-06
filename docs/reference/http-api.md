@@ -7,12 +7,18 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 ## 地址、认证与契约
 
 - 本地默认地址为 `http://127.0.0.1:8000`。业务接口使用 `/v1`，`GET /livez`、`GET /readyz` 和 `GET /openapi.json` 可用于检查服务。 [部署验收](../../deploy/README.md#部署验收)
-- 业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从密钥识别账号并校验空间归属。
-- `GET /v1/me` 返回当前密钥所属账号的 `owner_id` 和 `default_space_id`，响应带有 `Cache-Control: no-store`。同一账号的所有密钥共用默认空间。
+- SDK 和命令行的业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从凭据识别账号并校验空间归属。
+- `GET /v1/me` 返回当前账号的 `owner_id` 和 `default_space_id`，响应带有 `Cache-Control: no-store`。同一账号的所有密钥共用默认空间。
 - `PATCH /v1/me` 接受 `{"default_space_id":"<当前账号的空间 ID>"}` 并返回更新后的账号。空间不存在或不可访问时返回 `404 space_not_found`。
 - 路径中的空间、会话、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
 - 带 JSON 正文的接口使用 `Content-Type: application/json`；创建会话、删除资源、清空空间和请求画像刷新时发送空正文。
 - 时间使用带时区的 RFC 3339，最多六位小数。列表响应返回 `items` 和 `next_cursor`。
+
+### 浏览器控制台会话
+
+- `POST /v1/console/session` 使用 Bearer 密钥登录并设置会话 Cookie，`GET` 使用 Cookie 恢复会话。两者成功时返回 `200`、账号信息和公开的 `console_session_id`。无效密钥或会话返回 `401`。
+- 控制台的业务请求和 `DELETE /v1/console/session` 使用 Cookie，并在 `X-MnemoTrace-Console-Session` 请求头发送当前公开会话 ID。会话已切换时返回 `409 console_session_changed`，页面重新查询会话。退出成功和重复退出均返回 `204`。
+- 登录和退出使用空正文。登录、退出和通过 Cookie 鉴权的写请求要求 `Origin` 与部署配置的控制台地址一致。显式发送 Bearer 凭据的业务请求继续按 Bearer 方式认证。 [控制台部署配置](../../deploy/README.md#控制台登录)
 
 ### 请求限制与默认值
 

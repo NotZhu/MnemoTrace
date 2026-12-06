@@ -1,4 +1,4 @@
-import { currentSession, isCurrentSession, useAuth } from '../store/auth'
+import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { isValidApiKey } from './apiKey'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
@@ -15,6 +15,8 @@ import type {
 
 // 默认从控制台同源请求 API，开发环境由 Vite 代理。可用 VITE_API_BASE 覆盖。
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
+const CONSOLE_SESSION = '/v1/console/session'
+const CONSOLE_SESSION_HEADER = 'X-MnemoTrace-Console-Session'
 
 type Account = components['schemas']['AccountResponse']
 export type Space = components['schemas']['SpaceResponse']
@@ -65,10 +67,6 @@ export class StaleSessionError extends ApiError {
 
 function requestSession(publicRequest = false) {
   const session = currentSession()
-  if (!publicRequest && session.key !== null && !isValidApiKey(session.key)) {
-    useAuth.getState().logout()
-    throw new ApiError(400, t.errors.invalidApiKey)
-  }
   const check = () => {
     if (!publicRequest && !isCurrentSession(session)) throw new StaleSessionError()
   }
@@ -87,14 +85,34 @@ function requestSession(publicRequest = false) {
   return { session, check, wait }
 }
 
+function selectedSpaceStorageKey(ownerId: string): string {
+  return `mnemotrace.selected-space:${JSON.stringify([apiBaseUrl(), ownerId])}`
+}
+
+function readSelectedSpace(ownerId: string): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const spaceId = window.sessionStorage.getItem(selectedSpaceStorageKey(ownerId))
+    return isValidResourceId(spaceId) ? spaceId : null
+  } catch {
+    return null
+  }
+}
+
 let scopeRequests = new AbortController()
 useAuth.subscribe((state, previous) => {
   if (state.epoch === previous.epoch) return
   scopeRequests.abort()
   scopeRequests = new AbortController()
+  if (typeof window !== 'undefined' && state.ownerId && isValidResourceId(state.spaceId)
+    && (state.ownerId !== previous.ownerId || state.spaceId !== previous.spaceId)) {
+    try {
+      window.sessionStorage.setItem(selectedSpaceStorageKey(state.ownerId), state.spaceId)
+    } catch { /* 浏览器禁用存储时，本次选择仍保留在页面内存中。 */ }
+  }
 })
 
-type RequestAccess = 'session' | 'public' | { candidateKey: string }
+type RequestAccess = 'session' | 'public' | 'restore' | { candidateKey: string }
 
 async function request<T>(
   path: string,
@@ -103,8 +121,10 @@ async function request<T>(
 ): Promise<T> {
   const publicRequest = access === 'public'
   const guard = requestSession(publicRequest)
-  const { spaceId } = guard.session
-  if (access === 'session' && path.startsWith('/v1/') && path !== '/v1/me' && !path.startsWith('/v1/spaces')) {
+  const { spaceId, consoleSessionId } = guard.session
+  if (access === 'session' && !consoleSessionId) throw new ApiError(401, t.errors.unauthorized)
+  if (access === 'session' && path.startsWith('/v1/') && path !== '/v1/me'
+    && path !== CONSOLE_SESSION && !path.startsWith('/v1/spaces')) {
     if (!spaceId) throw new ApiError(422, '请先选择记忆空间')
     if (typeof init.body === 'string') {
       init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), space_id: spaceId }) }
@@ -118,16 +138,21 @@ async function request<T>(
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const key = access === 'session' ? guard.session.key : publicRequest ? null : access.candidateKey
-  if (key) headers.set('Authorization', `Bearer ${key}`)
+  if (access === 'session' && consoleSessionId) headers.set(CONSOLE_SESSION_HEADER, consoleSessionId)
+  if (typeof access === 'object') headers.set('Authorization', `Bearer ${access.candidateKey}`)
 
-  const res = await guard.wait(fetch(`${BASE}${path}`, { ...init, headers, signal }))
+  if (BASE && typeof window !== 'undefined' && new URL(BASE, window.location.origin).origin !== window.location.origin) {
+    throw new ApiError(400, '控制台 API 需要通过同源地址访问')
+  }
+  const res = await guard.wait(fetch(`${BASE}${path}`, {
+    ...init, headers, signal, credentials: publicRequest ? 'omit' : 'same-origin',
+    mode: 'same-origin',
+  }))
   // 旧请求的迟到响应不能退出新账号，也不能驱动新账号的写后回调。
   guard.check()
 
   if (res.status === 401) {
-    // key 已过期/错误 — 丢弃它，让应用回到登录页。
-    if (access === 'session') useAuth.getState().logout()
+    if (access === 'session') useAuth.getState().clearSession('anonymous')
     throw new ApiError(401, t.errors.unauthorized)
   }
   if (!res.ok) {
@@ -150,6 +175,10 @@ async function request<T>(
       /* 非 JSON 的错误响应体 */
     }
     guard.check()
+    if (access === 'session' && res.status === 409 && code === 'console_session_changed') {
+      void restoreConsoleSession()
+      throw new StaleSessionError()
+    }
     if (res.status === 409 && code === 'memory_revision_changed') throw new MemoryRevisionChangedError(detail)
     if (failure?.stored_raw) detail += ' 原文已保存，恢复模型后请重试整合，无需重新提交原文。'
     throw new ApiError(res.status, detail, failure)
@@ -277,24 +306,90 @@ export function newMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
-async function requestAccount(access: RequestAccess, signal?: AbortSignal): Promise<Account> {
-  const account = await request<Account>('/v1/me', { signal }, access)
+function validateAccount(account: Account): void {
   if (typeof account?.owner_id !== 'string' || !account.owner_id.trim()
     || !isValidResourceId(account.default_space_id)) {
     throw new ApiError(502, t.errors.invalidResponse)
   }
+}
+
+async function requestConsoleSession(access: RequestAccess, init?: RequestInit): Promise<ConsoleAccount> {
+  const account = await request<ConsoleAccount>(CONSOLE_SESSION, init, access)
+  validateAccount(account)
+  if (!isValidResourceId(account.console_session_id)) throw new ApiError(502, t.errors.invalidResponse)
   return account
 }
 
+async function requestSpace(spaceId: string, init: RequestInit = {}, access: RequestAccess = 'session'): Promise<Space> {
+  const space = await request<Space>(`/v1/spaces/${spaceId}`, init, access)
+  if (!isSpaceDetail(space) || space.space_id !== spaceId) throw new ApiError(502, t.errors.invalidResponse)
+  return space
+}
+
+async function restoreSelectedSpace(account: ConsoleAccount): Promise<string> {
+  const remembered = readSelectedSpace(account.owner_id)
+  if (!remembered || remembered === account.default_space_id) return account.default_space_id
+  try {
+    await requestSpace(remembered, {
+      headers: { [CONSOLE_SESSION_HEADER]: account.console_session_id },
+    }, 'restore')
+    return remembered
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return account.default_space_id
+    throw error
+  }
+}
+
+let sessionCheck: Promise<void> | null = null
+
+export function restoreConsoleSession(): Promise<void> {
+  if (sessionCheck) return sessionCheck
+  useAuth.getState().clearSession('checking')
+  const session = currentSession()
+  sessionCheck = requestConsoleSession('restore').then(async account => {
+    if (!isCurrentSession(session)) return
+    const spaceId = await restoreSelectedSpace(account)
+    if (isCurrentSession(session)) useAuth.getState().setSession(account, spaceId)
+  }).catch((failure: unknown) => {
+    if (!isCurrentSession(session)) return
+    const invalid = failure instanceof ApiError && failure.status === 401
+    useAuth.getState().clearSession(invalid ? 'anonymous' : 'unavailable')
+  }).finally(() => { sessionCheck = null })
+  return sessionCheck
+}
+
+async function logoutConsoleSession(): Promise<void> {
+  const session = currentSession()
+  try {
+    await request<void>(CONSOLE_SESSION, { method: 'DELETE' })
+    if (isCurrentSession(session)) useAuth.getState().clearSession('anonymous')
+  } catch (failure) {
+    if (!isCurrentSession(session)) return
+    if (failure instanceof ApiError && failure.status < 500) throw failure
+    // 提交结果未知时，查询当前 Cookie 对应的会话，再决定是否提示重试。
+    const account = await requestConsoleSession('restore').catch((checkFailure: unknown) => {
+      if (!isCurrentSession(session) || (checkFailure instanceof ApiError && checkFailure.status === 401)) return null
+      throw checkFailure
+    })
+    if (!isCurrentSession(session)) return
+    if (account?.console_session_id === session.consoleSessionId) throw failure
+    if (account) useAuth.getState().setSession(account)
+    else useAuth.getState().clearSession('anonymous')
+  }
+}
+
 export const api = {
-  async verifyApiKey(candidateKey: string, signal?: AbortSignal): Promise<Account> {
+  async loginConsoleSession(candidateKey: string, signal?: AbortSignal): Promise<ConsoleAccount> {
     if (!isValidApiKey(candidateKey)) {
       throw new ApiError(400, t.errors.invalidApiKey, { code: 'invalid_api_key_format' })
     }
-    return requestAccount({ candidateKey }, signal)
+    return requestConsoleSession({ candidateKey }, { method: 'POST', signal })
   },
-  currentAccount(): Promise<Account> {
-    return requestAccount('session')
+  logoutConsoleSession,
+  async currentAccount(): Promise<Account> {
+    const account = await request<Account>('/v1/me')
+    validateAccount(account)
+    return account
   },
   async spaces(signal?: AbortSignal): Promise<Space[]> {
     const guard = requestSession()
@@ -327,10 +422,7 @@ export const api = {
     return space
   },
   async space(signal?: AbortSignal): Promise<Space> {
-    const spaceId = requireSelectedSpaceId()
-    const space = await request<Space>(`/v1/spaces/${spaceId}`, { signal })
-    if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
-    return space
+    return requestSpace(requireSelectedSpaceId(), { signal })
   },
   async spaceStats(signal?: AbortSignal): Promise<SpaceStats> {
     const spaceId = requireSelectedSpaceId()

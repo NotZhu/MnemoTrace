@@ -21,7 +21,15 @@ from .health import router as health_router
 from .middleware import RequestBoundary
 from .recall_usage import RecallUsageQueue
 from .settings import READINESS_TIMEOUT_SECONDS, Settings
-from .v1 import identity, memories, operations, profiles, sessions, spaces
+from .v1 import (
+    console_session,
+    identity,
+    memories,
+    operations,
+    profiles,
+    sessions,
+    spaces,
+)
 
 
 def create_app(
@@ -85,6 +93,7 @@ def create_app(
     app.state.write_configured = False
     app.state.queue_limit = settings.queue_limit
     app.state.extraction_timezone = settings.runtime.extraction_timezone
+    app.state.console_origin = settings.console_origin
     app.state.check_readiness = partial(
         check_migration_readiness,
         pool,
@@ -94,12 +103,11 @@ def create_app(
     install_error_handlers(app)
     app.add_middleware(RequestBoundary, max_body_bytes=settings.max_body_bytes)
     app.include_router(health_router)
-    app.include_router(identity.router, prefix="/v1")
-    app.include_router(spaces.router, prefix="/v1")
-    app.include_router(sessions.router, prefix="/v1")
-    app.include_router(memories.router, prefix="/v1")
-    app.include_router(operations.router, prefix="/v1")
-    app.include_router(profiles.router, prefix="/v1")
+    app.include_router(console_session.router, prefix="/v1")
+    for module in (identity, spaces, sessions, memories, operations, profiles):
+        app.include_router(
+            module.router, prefix="/v1", responses=problem_responses(403, 409)
+        )
     if console_dir is not None:
         install_console(app, console_dir)
     return app

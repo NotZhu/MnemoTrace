@@ -13,7 +13,7 @@ import { LoginParticles } from './LoginParticles'
 import './Login.css'
 
 export default function Login() {
-  const login = useAuth((s) => s.login)
+  const setSession = useAuth((s) => s.setSession)
   const health = useHealth()
   const keyInput = useRef<HTMLInputElement>(null)
   const verification = useRef<AbortController | null>(null)
@@ -41,9 +41,10 @@ export default function Login() {
     setIsVerifying(true)
     setError(null)
     try {
-      const account = await api.verifyApiKey(candidateKey, controller.signal)
+      const account = await api.loginConsoleSession(candidateKey, controller.signal)
       if (!controller.signal.aborted && isCurrentSession(session)) {
-        login(candidateKey, account.default_space_id)
+        if (keyInput.current) keyInput.current.value = ''
+        setSession(account)
       }
     } catch (failure) {
       if (controller.signal.aborted || !isCurrentSession(session)) return
@@ -51,6 +52,8 @@ export default function Login() {
         setError({ message: failure.message, invalidKey: true })
       } else if (failure instanceof ApiError && failure.status === 401) {
         setError({ message: t.login.invalidKey, invalidKey: true })
+      } else if (failure instanceof ApiError && failure.status === 403 && failure.detail?.code === 'invalid_console_origin') {
+        setError({ message: t.login.invalidOrigin, invalidKey: false })
       } else {
         setError({ message: t.login.verificationUnavailable, invalidKey: false })
       }

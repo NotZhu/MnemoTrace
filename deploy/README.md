@@ -41,9 +41,17 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 `MNEMOTRACE_EXTRACTION_TIMEZONE` 接受 IANA 时区名称，默认 `UTC`。API 用它校验新写入任务的发言时刻，worker 用它解释「今天」等相对日期。API 和所有 worker 须使用相同值。切换时区前暂停接收新写入，等已有写入任务进入终态，再同时更新 API 和所有 worker 的配置。
 
+## 控制台登录
+
+登录后刷新控制台会保留当前页面，并恢复当前标签页选中的空间。没有空间选择，或原空间已删除、当前账号无法访问时，控制台加载账号默认空间。浏览器使用会话 Cookie，服务端会话自登录起有效 8 小时，刷新不延长有效期。退出会撤销当前会话，撤销签发密钥会使其已签发的所有控制台会话失效。
+
+`MNEMOTRACE_CONSOLE_ORIGIN` 填写浏览器中控制台的完整来源，包含协议、域名和非默认端口。Compose 默认使用 `http://127.0.0.1` 和 `MNEMOTRACE_HTTP_PORT`。通过反向代理提供控制台时，将此项设为公开 HTTPS 来源，例如 `https://memory.example.com`，并从同一来源代理页面和 `/v1/`。本机回环 HTTP 使用独立的开发 Cookie。
+
+控制台会话表和鉴权函数由 `001_initial.sql` 创建。开发实例使用空 PostgreSQL 数据库按当前基线初始化。已应用旧基线的开发实例需要重建数据库并重新签发 API Key。
+
 ## 控制台本地开发
 
-后端启动后，在 `frontend/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm dev --host 127.0.0.1`，打开 [Vite 开发入口](http://127.0.0.1:5173/)。Vite 将 `/v1/` 和 `/readyz` 转发到本机 `8000`。
+以 `MNEMOTRACE_CONSOLE_ORIGIN=http://127.0.0.1:5173` 启动后端。在 `frontend/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm dev --host 127.0.0.1`，打开 [Vite 开发入口](http://127.0.0.1:5173/)。Vite 将 `/v1/` 和 `/readyz` 转发到本机 `8000`。
 
 ## 自管 PostgreSQL 分权
 

@@ -33,14 +33,19 @@ function loadAuth(saved, { unavailable = false } = {}) {
   return { ...reload(), reload, local, session, writes }
 }
 
-test('清除当前存储名下的旧凭证，不恢复登录且不影响主题与空间偏好', () => {
+const account = {
+  console_session_id: 'a'.repeat(32), owner_id: 'synthetic-owner', default_space_id: 'b'.repeat(32),
+}
+
+test('清除旧凭证并等待 Cookie 检查，保留主题与空间偏好', () => {
   for (const version of [0, 1]) {
     const auth = loadAuth({
       'mnemotrace.auth': JSON.stringify({ state: { apiKey: 'synthetic-private-key' }, version }),
       'mnemotrace.theme': 'synthetic-theme',
       'mnemotrace.preferences': 'synthetic-preferences',
     })
-    assert.equal(auth.currentKey(), null)
+    assert.equal(auth.useAuth.getState().status, 'checking')
+    assert.equal(auth.currentSession().consoleSessionId, null)
     assert.equal(auth.local.has('mnemotrace.auth'), false)
     assert.equal(auth.local.get('mnemotrace.theme'), 'synthetic-theme')
     assert.equal(auth.local.get('mnemotrace.preferences'), 'synthetic-preferences')
@@ -48,33 +53,31 @@ test('清除当前存储名下的旧凭证，不恢复登录且不影响主题�
   }
 })
 
-test('普通与演示 Key 仅在当前页面内存登录，刷新不恢复凭证', () => {
-  for (const key of ['test', '1', 'mnemotrace-test', 'synthetic-private-key']) {
-    const auth = loadAuth()
-    auth.useAuth.getState().login(` ${key} `, 'a'.repeat(32))
-    assert.equal(auth.currentKey(), key)
-    assert.equal(auth.writes.length, 0)
-    assert.equal(auth.local.has('mnemotrace.auth'), false)
-    assert.equal(auth.session.size, 0)
-    assert.equal(auth.reload().currentKey(), null)
-  }
+test('会话元数据仅留在内存，刷新后先检查 Cookie', () => {
+  const auth = loadAuth()
+  auth.useAuth.getState().setSession(account)
+  assert.equal(auth.currentSession().consoleSessionId, account.console_session_id)
+  assert.equal(auth.writes.length, 0)
+  assert.equal(auth.local.has('mnemotrace.auth'), false)
+  assert.equal(auth.session.size, 0)
+  assert.equal(auth.reload().useAuth.getState().status, 'checking')
 })
 
 test('退出清除内存凭证，重新登录不写入浏览器存储', () => {
   const auth = loadAuth()
-  auth.useAuth.getState().login('synthetic-private-key', 'a'.repeat(32))
-  auth.useAuth.getState().logout()
-  assert.equal(auth.currentKey(), null)
-  auth.useAuth.getState().login(' mnemotrace-test ', 'a'.repeat(32))
-  assert.equal(auth.currentKey(), 'mnemotrace-test')
+  auth.useAuth.getState().setSession(account)
+  auth.useAuth.getState().clearSession('anonymous')
+  assert.equal(auth.currentSession().consoleSessionId, null)
+  auth.useAuth.getState().setSession(account)
+  assert.equal(auth.currentSession().consoleSessionId, account.console_session_id)
   assert.equal(auth.writes.length, 0)
 })
 
 test('浏览器禁止存储时仍可登录和退出', () => {
   const auth = loadAuth(undefined, { unavailable: true })
-  assert.equal(auth.currentKey(), null)
-  auth.useAuth.getState().login('synthetic-private-key', 'a'.repeat(32))
-  assert.equal(auth.currentKey(), 'synthetic-private-key')
-  auth.useAuth.getState().logout()
-  assert.equal(auth.currentKey(), null)
+  assert.equal(auth.currentSession().consoleSessionId, null)
+  auth.useAuth.getState().setSession(account)
+  assert.equal(auth.currentSession().consoleSessionId, account.console_session_id)
+  auth.useAuth.getState().clearSession('anonymous')
+  assert.equal(auth.currentSession().consoleSessionId, null)
 })
