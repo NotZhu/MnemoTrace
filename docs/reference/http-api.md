@@ -212,6 +212,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 空间 | `POST /v1/spaces`                                                  | 创建空间                       |
 | 空间 | `GET /v1/spaces`                                                   | 列出空间                       |
 | 空间 | `GET /v1/spaces/{space_id}`                                        | 读取空间                       |
+| 空间 | `GET /v1/spaces/{space_id}/stats`                                  | 读取空间总览统计               |
 | 空间 | `PATCH /v1/spaces/{space_id}`                                      | 更新名称或记忆策略             |
 | 空间 | `POST /v1/spaces/{space_id}/purge`                                 | 清空空间；需 `Idempotency-Key` |
 | 空间 | `DELETE /v1/spaces/{space_id}`                                     | 删除空间，保留至少一个空间     |
@@ -239,6 +240,19 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 删除事实、擦除会话、清空空间或删除空间时，按[数据生命周期指南](../guides/data-lifecycle.md#选择操作)选择接口、判断重试方式并核对结果。
 
 ## 空间配置与派生数据
+
+### 空间总览统计
+
+`GET /v1/spaces/{space_id}/stats` 返回当前账号可访问空间的四项计数。四项从同一数据库快照读取，空空间的计数为 `0`。
+
+| 字段 | 统计范围 |
+| --- | --- |
+| `current_fact_count` | 请求时点有效的事实，沿用事实列表的 `state=current`。 |
+| `historical_fact_count` | 截至请求时点已结束有效期的事实，沿用 `state=history`。 |
+| `session_count` | 已登记的会话，包括尚无原文的会话。 |
+| `message_count` | 已保存的会话原文条数。 |
+
+事实计数沿用事实列表的默认可见范围，排除敏感事实。空间不存在或不可访问时返回 `404 space_not_found`。
 
 ### 空间配置
 

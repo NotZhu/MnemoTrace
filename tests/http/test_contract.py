@@ -148,7 +148,7 @@ async def test_health_and_bearer_auth(client: AsyncClient) -> None:
         {"Authorization": "Basic sample"},
         {"Authorization": "Bearer invalid"},
     ):
-        for path in ("/v1/me", "/v1/spaces"):
+        for path in ("/v1/me", "/v1/spaces", f"/v1/spaces/{'a' * 32}/stats"):
             response = await client.get(path, headers=headers)
             _assert_problem(response, 401, "invalid_api_key")
             assert response.headers["www-authenticate"] == "Bearer"
@@ -217,6 +217,7 @@ async def test_openapi_routes_and_operation_ids(
             "patch": "updateSpace",
             "delete": "deleteSpace",
         },
+        "/v1/spaces/{space_id}/stats": {"get": "getSpaceStats"},
         "/v1/spaces/{space_id}/purge": {"post": "purgeSpace"},
         "/v1/spaces/{space_id}/profile": {"get": "getProfile"},
         "/v1/spaces/{space_id}/profile/refresh": {"post": "refreshProfile"},
@@ -253,6 +254,17 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     """公开契约描述分页、写入与擦除参数，以及响应结构。"""
     spec = openapi_response.json()
     schemas = spec["components"]["schemas"]
+    stats = spec["paths"]["/v1/spaces/{space_id}/stats"]["get"]["responses"]
+    assert stats["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SpaceStatsResponse"
+    }
+    assert "404" in stats
+    assert set(schemas["SpaceStatsResponse"]["required"]) == {
+        "current_fact_count",
+        "historical_fact_count",
+        "session_count",
+        "message_count",
+    }
     account = spec["paths"]["/v1/me"]["get"]["responses"]["200"]
     assert account["headers"]["Cache-Control"]["schema"]["type"] == "string"
     assert account["content"]["application/json"]["schema"] == {

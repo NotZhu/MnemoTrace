@@ -65,8 +65,7 @@ function setup({ episodes = false, count = 601, holdInitial = false } = {}) {
     rows.unshift({ id, predicate: 'decision', categories: ['food', 'music'] })
     return { id }
   }
-  Object.assign(api, { setFactSensitive: commit, deleteFact: commit,
-    remember: commit, forget: commit, setFocus: commit, resolveConflict: commit, setPolicy: commit })
+  Object.assign(api, { setFactSensitive: commit, deleteFact: commit, remember: commit })
   const h = mod.exports
   let params = episodes ? { facts_limit: 0, episodes_limit: 20 } : { facts_limit: 60, episodes_limit: 0, kind: 'outcomes' }
   observer = new rq.InfiniteQueryObserver(client, h.memoryPagesOptions(namespace, params))
@@ -378,8 +377,7 @@ test('a login cycle change during the cancellation barrier leaves the new cache 
   } finally { release?.(); s.close() }
 })
 
-for (const entry of ['useRemember', 'useSetFactSensitive', 'useDeleteFact',
-  'useForget', 'useSetFocus', 'useSetPolicy']) {
+for (const entry of ['useRemember', 'useSetFactSensitive', 'useDeleteFact']) {
   test(`${entry} refreshes an uncached first page through the shared barrier`, async () => {
     const s = setup({ holdInitial: true })
     try {

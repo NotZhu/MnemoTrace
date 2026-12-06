@@ -12,7 +12,7 @@ from ...domain.ids import EntityId, FactId, MessageId, SessionId, SpaceId
 from ...domain.message import Message
 from ...domain.profile import Profile
 from ...domain.salience import FactSalience
-from ...domain.space import Space
+from ...domain.space import Space, SpaceStats
 from ...domain.values import Predicate
 from ...ports.queries import FactFilter, FactQuery, validate_min_score
 from ...ports.storage import FactChange, GraphEdge, GraphEdgeBatch, SessionRegistration
@@ -170,6 +170,40 @@ class PostgresReader:
             space = await cursor.fetchone()
             assert space is not None
             return space
+
+    async def get_space_stats(self, *, reference_time: float) -> SpaceStats:
+        """按事实列表的默认可见范围统计绑定空间。"""
+        current = fact_conditions(self.space_id, FactFilter(), reference_time)
+        history = fact_conditions(
+            self.space_id, FactFilter(state="history"), reference_time
+        )
+        visible = fact_conditions(
+            self.space_id,
+            FactFilter(state="all", exclude_sensitive=True),
+            reference_time,
+        )
+        async with self._conn.cursor(row_factory=args_row(SpaceStats)) as cursor:
+            # 分别聚合三个表，避免会话、原文和事实互相放大计数。
+            await cursor.execute(
+                sql.SQL("""
+                    SELECT count(*) FILTER (WHERE {current}),
+                           count(*) FILTER (WHERE {history}),
+                           (SELECT count(*) FROM mnemotrace.sessions
+                            WHERE space_id = %(space_id)s),
+                           (SELECT count(*) FROM mnemotrace.messages
+                            WHERE space_id = %(space_id)s)
+                    FROM mnemotrace.facts AS f
+                    WHERE {visible}
+                    """).format(
+                    current=current.where(),
+                    history=history.where(),
+                    visible=visible.where(),
+                ),
+                {**current.params, **history.params, **visible.params},
+            )
+            stats = await cursor.fetchone()
+            assert stats is not None
+            return stats
 
     async def get_erasure_token(self) -> str:
         """读取当前事务可见的擦除标记。

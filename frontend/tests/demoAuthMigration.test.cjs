@@ -51,7 +51,7 @@ test('清除当前存储名下的旧凭证，不恢复登录且不影响主题�
 test('普通与演示 Key 仅在当前页面内存登录，刷新不恢复凭证', () => {
   for (const key of ['test', '1', 'mnemotrace-test', 'synthetic-private-key']) {
     const auth = loadAuth()
-    auth.useAuth.getState().login(` ${key} `)
+    auth.useAuth.getState().login(` ${key} `, 'a'.repeat(32))
     assert.equal(auth.currentKey(), key)
     assert.equal(auth.writes.length, 0)
     assert.equal(auth.local.has('mnemotrace.auth'), false)
@@ -62,10 +62,10 @@ test('普通与演示 Key 仅在当前页面内存登录，刷新不恢复凭证
 
 test('退出清除内存凭证，重新登录不写入浏览器存储', () => {
   const auth = loadAuth()
-  auth.useAuth.getState().login('synthetic-private-key')
+  auth.useAuth.getState().login('synthetic-private-key', 'a'.repeat(32))
   auth.useAuth.getState().logout()
   assert.equal(auth.currentKey(), null)
-  auth.useAuth.getState().login(' mnemotrace-test ')
+  auth.useAuth.getState().login(' mnemotrace-test ', 'a'.repeat(32))
   assert.equal(auth.currentKey(), 'mnemotrace-test')
   assert.equal(auth.writes.length, 0)
 })
@@ -73,7 +73,7 @@ test('退出清除内存凭证，重新登录不写入浏览器存储', () => {
 test('浏览器禁止存储时仍可登录和退出', () => {
   const auth = loadAuth(undefined, { unavailable: true })
   assert.equal(auth.currentKey(), null)
-  auth.useAuth.getState().login('synthetic-private-key')
+  auth.useAuth.getState().login('synthetic-private-key', 'a'.repeat(32))
   assert.equal(auth.currentKey(), 'synthetic-private-key')
   auth.useAuth.getState().logout()
   assert.equal(auth.currentKey(), null)

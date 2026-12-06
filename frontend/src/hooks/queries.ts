@@ -1,38 +1,46 @@
 export { useMemoryPages } from './memoryPages'
-import { hashKey, useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import {
+  hashKey,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query'
 
 import {
   api,
+  ApiError,
   type GraphQuery,
   type MemoriesQuery,
+  type OperationStatus,
   type RecallOptions,
   type RememberOptions,
-  type SessionsQuery,
+  type SpacePatch,
 } from '../lib/api'
+import { copy as t } from '../lib/copy'
 import { currentSession, isCurrentSession, useAuth } from '../store/auth'
-import type { Focus, Policy } from '../types'
 
 // 查询 key 按登录 key 做命名空间隔离，切换账号时缓存不会串味。
 const ns = () => useAuth.getState().spaceId ?? 'unselected'
 export const qk = {
+  space: () => ['space', ns()] as const,
+  spaceStats: () => ['space-stats', ns()] as const,
   memoriesRoot: () => ['memories', ns()] as const,
   memories: (params: MemoriesQuery = {}) => ['memories', ns(), params] as const,
   sessionsRoot: () => ['sessions', ns()] as const,
-  sessions: (params: SessionsQuery = {}) => ['sessions', ns(), params] as const,
-  agentStatus: (sessionId?: string) => ['agent-status', ns(), sessionId ?? null] as const,
-  sessionReport: (sessionId: string) => ['session-report', ns(), sessionId] as const,
+  sessionMessages: (sessionId: string) => ['sessions', ns(), sessionId, 'messages'] as const,
+  operationsRoot: () => ['operations', ns()] as const,
+  operations: (params: { status?: OperationStatus; session_id?: string } = {}) => ['operations', ns(), params] as const,
+  operation: (operationId: string) => ['operation', ns(), operationId] as const,
+  operationFactChanges: (operationId: string, includeSensitive = false) =>
+    ['operation-fact-changes', ns(), operationId, includeSensitive] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
-  focus: () => ['focus', ns()] as const,
-  policy: () => ['policy', ns()] as const,
   profile: () => ['profile', ns()] as const,
   sourceEpisodes: () => ['source-episodes', ns()] as const,
   health: () => ['health'] as const,
-  // 与其他 key 一样按命名空间隔离（见上面的 ns()）— 审计是按记忆空间进行的，
-  // 不加命名空间的 key 在切换后会显示上一个空间的检查结果，连同它的一键批量删除。
-  // 前缀 key：失效 ['audit', ns()] 即可匹配 Health 页保存的任意 limit。
-  auditRoot: () => ['audit', ns()] as const,
-  audit: (limit: number) => ['audit', ns(), limit] as const,
 }
 
 export function useHealth() {
@@ -70,36 +78,27 @@ export function useMemories(params: MemoriesQuery = {}, options: { keepPreviousD
   })
 }
 
-export function useSessions(params: SessionsQuery = {}, options: { keepPreviousData?: boolean } = {}) {
-  const namespace = useAuth((s) => s.spaceId)
-  return useQuery({
-    queryKey: qk.sessions(params), queryFn: () => api.sessions(params), enabled: !!namespace, retry: false,
-    // 搜索换词时保留本空间的列表，切换账号时不能显示其他空间的会话。
-    placeholderData: options.keepPreviousData ? (previousData, previousQuery) =>
-      previousQuery?.queryKey[1] === namespace ? previousData : undefined : undefined,
+export function useSessions() {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useInfiniteQuery({
+    queryKey: qk.sessionsRoot(),
+    enabled: !!spaceId,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => api.sessions({ cursor: pageParam, limit: 30 }, signal),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
   })
 }
 
-export function useAgentStatus(sessionId?: string) {
-  const enabled = !!useAuth((s) => s.spaceId)
-  return useQuery({
-    queryKey: qk.agentStatus(sessionId),
-    queryFn: ({ signal }) => api.agentStatus(sessionId, signal),
-    gcTime: sessionId ? 0 : undefined,
-    enabled,
+export function useSessionMessages(sessionId: string) {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useInfiniteQuery({
+    queryKey: qk.sessionMessages(sessionId),
+    enabled: !!spaceId,
     retry: false,
-    staleTime: 15_000,
-  })
-}
-
-export function useSessionReport(sessionId: string | null | undefined, includeSensitive = false, offset = 0) {
-  const enabled = !!useAuth((s) => s.spaceId) && !!sessionId
-  return useQuery({
-    queryKey: [...qk.sessionReport(sessionId ?? ''), includeSensitive, offset],
-    queryFn: ({ signal }) => api.sessionReport(sessionId!, includeSensitive, offset, signal),
-    gcTime: 0,
-    enabled,
-    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => api.sessionMessages(sessionId, { cursor: pageParam, limit: 30 }, signal),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
   })
 }
 
@@ -121,11 +120,6 @@ export function useGraph(params: GraphQuery = {}, options: { keepPreviousData?: 
   })
 }
 
-export function useFocus() {
-  const enabled = !!useAuth((s) => s.spaceId)
-  return useQuery({ queryKey: qk.focus(), queryFn: api.focus, enabled, retry: false })
-}
-
 function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
   const session = currentSession()
   if (session.spaceId === null || roots.some(key => key[1] !== session.spaceId)) return
@@ -136,13 +130,11 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
   })
 }
 
-/** 使一次写入可能影响的所有查询失效（facts、profile、graph）。 */
+/** 使写入可能影响的空间查询失效。 */
 function useInvalidateMemory() {
   const qc = useQueryClient()
   return () => refreshAfterWrite(qc, [
-    qk.memoriesRoot(), qk.sessionsRoot(), qk.graphRoot(), qk.focus(), qk.profile(),
-    // 审计结果也派生自事实，必须重新核对批量操作前显示的数量。
-    qk.auditRoot(),
+    qk.memoriesRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
   ])
 }
 
@@ -154,13 +146,6 @@ export function useSourceEpisodes(enabled: boolean) {
     queryFn: () => api.memories({ facts_limit: 0, episodes_limit: 200, include_sensitive: true }),
     enabled: enabled && !!namespace,
     retry: false,
-  })
-}
-
-export function useAudit(limit = 60) {
-  return useQuery({
-    queryKey: qk.audit(limit),
-    queryFn: () => api.audit(limit),
   })
 }
 
@@ -211,25 +196,118 @@ export function useDeleteFact() {
   return useMutation({ mutationFn: (id: string) => api.deleteFact(id), onSuccess: invalidate })
 }
 
-export function useSetFocus() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({ mutationFn: (focus: Partial<Focus>) => api.setFocus(focus), onSuccess: invalidate })
-}
-
-export function useForget() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({ mutationFn: () => api.forget(), onSuccess: invalidate })
-}
-
-export function usePolicy() {
+export function useCurrentSpace() {
   const enabled = !!useAuth((s) => s.spaceId)
-  return useQuery({ queryKey: qk.policy(), queryFn: api.policy, enabled, retry: false })
+  return useQuery({
+    queryKey: qk.space(),
+    queryFn: ({ signal }) => api.space(signal),
+    enabled,
+    retry: false,
+  })
 }
 
-export function useSetPolicy() {
+export function useSpaceStats() {
+  const enabled = !!useAuth((s) => s.spaceId)
+  return useQuery({
+    queryKey: qk.spaceStats(),
+    queryFn: ({ signal }) => api.spaceStats(signal),
+    enabled,
+    retry: false,
+    staleTime: 0,
+  })
+}
+
+export function useUpdateSpace() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (patch: Partial<Policy>) => api.setPolicy(patch),
-    onSuccess: () => refreshAfterWrite(qc, [qk.policy(), qk.memoriesRoot()]),
+    mutationFn: (patch: SpacePatch) => api.updateSpace(patch),
+    onSuccess: (updated) => {
+      const session = currentSession()
+      if (session.spaceId !== updated.space_id) return
+      qc.setQueryData(['space', updated.space_id], updated)
+      void qc.invalidateQueries({ queryKey: ['spaces'] })
+    },
+  })
+}
+
+export function usePurgeSpace() {
+  const invalidate = useInvalidateMemory()
+  return useMutation({
+    mutationFn: (idempotencyKey: string) => api.purgeSpace(idempotencyKey),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteSpace() {
+  return useMutation({
+    mutationFn: async () => {
+      const session = currentSession()
+      await api.deleteSpace()
+      return session
+    },
+    onSuccess: async (session) => {
+      if (!isCurrentSession(session)) return
+      try {
+        const account = await api.currentAccount()
+        if (isCurrentSession(session)) useAuth.getState().selectSpace(account.default_space_id)
+      } catch {
+        // 删除已经提交，重新登录可恢复默认空间。
+        if (isCurrentSession(session)) useAuth.getState().logout()
+      }
+    },
+  })
+}
+
+export function useOperationList(params: { status?: OperationStatus; session_id?: string } = {}) {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useInfiniteQuery({
+    queryKey: qk.operations(params),
+    enabled: !!spaceId,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => api.operations({ ...params, cursor: pageParam, limit: 30 }, signal),
+    getNextPageParam: (lastPage, allPages) => {
+      const next = lastPage.next_cursor
+      if (!next) return undefined
+      if (allPages.slice(0, -1).some(page => page.next_cursor === next)) {
+        throw new ApiError(502, t.errors.invalidResponse)
+      }
+      return next
+    },
+    refetchInterval: (query) => query.state.data?.pages.some(page =>
+      page.items.some(item => item.status === 'queued' || item.status === 'running'),
+    ) ? 2_000 : false,
+  })
+}
+
+export function useOperationDetail(operationId: string | null) {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useQuery({
+    queryKey: qk.operation(operationId ?? ''),
+    queryFn: ({ signal }) => api.operation(operationId!, signal),
+    enabled: !!spaceId && !!operationId,
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.data && ['queued', 'running'].includes(query.state.data.status) ? 2_000 : false,
+  })
+}
+
+export function useOperationFactChanges(operationId: string | null, includeSensitive = false) {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useInfiniteQuery({
+    queryKey: qk.operationFactChanges(operationId ?? '', includeSensitive),
+    enabled: !!spaceId && !!operationId,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) =>
+      api.operationFactChanges(operationId!, { cursor: pageParam, limit: 20, include_sensitive: includeSensitive }, signal),
+    getNextPageParam: (lastPage, allPages) => {
+      const next = lastPage.next_cursor
+      if (!next) return undefined
+      if (allPages.slice(0, -1).some(page => page.next_cursor === next)) {
+        throw new ApiError(502, t.errors.invalidResponse)
+      }
+      return next
+    },
   })
 }

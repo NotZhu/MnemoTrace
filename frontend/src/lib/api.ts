@@ -2,21 +2,14 @@ import { currentSession, isCurrentSession, useAuth } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { isValidApiKey } from './apiKey'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
-import type { AuditReport,
-  AgentStatus,
+import type {
   OperationResult,
   DialogueMessage,
-  Focus,
   Category,
   GraphResponse,
   MemoryDump,
-  Policy,
-  PolicyResponse,
-  ProcessingStatus,
   RecallResult,
   RememberResult,
-  SessionReport,
-  SessionsIndex,
   ProfileResult,
 } from '../types'
 
@@ -24,12 +17,23 @@ import type { AuditReport,
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 
 type Account = components['schemas']['AccountResponse']
-type Space = components['schemas']['SpaceResponse']
+export type Space = components['schemas']['SpaceResponse']
+export type SpaceStats = components['schemas']['SpaceStatsResponse']
+export type SpacePatch = components['schemas']['SpacePatch']
 type SpacePage = components['schemas']['SpacePage']
+type SessionPage = components['schemas']['SessionPage']
+type MessagePage = components['schemas']['MessagePage']
 type Readiness = operations['ready_readyz_get']['responses'][200]['content']['application/json']
+export type OperationStatus = components['schemas']['OperationStatus']
+export type RememberStage = components['schemas']['RememberStage']
+export type OperationSummary = components['schemas']['OperationSummary']
+export type OperationDetail = components['schemas']['OperationResponse']
+export type OperationPage = components['schemas']['OperationPage']
+export type FactChange = components['schemas']['FactChangeResponse']
+export type OperationFactChangePage = components['schemas']['OperationFactChangePage']
 
 export function apiBaseUrl(): string {
-  if (typeof window === 'undefined') return BASE || 'http://127.0.0.1:8100'
+  if (typeof window === 'undefined') return BASE || 'http://127.0.0.1:8000'
   if (!BASE) return window.location.origin
   return new URL(BASE, window.location.origin).toString().replace(/\/$/, '')
 }
@@ -100,7 +104,7 @@ async function request<T>(
   const publicRequest = access === 'public'
   const guard = requestSession(publicRequest)
   const { spaceId } = guard.session
-  if (access === 'session' && path.startsWith('/v1/') && !path.startsWith('/v1/spaces')) {
+  if (access === 'session' && path.startsWith('/v1/') && path !== '/v1/me' && !path.startsWith('/v1/spaces')) {
     if (!spaceId) throw new ApiError(422, '请先选择记忆空间')
     if (typeof init.body === 'string') {
       init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), space_id: spaceId }) }
@@ -111,7 +115,9 @@ async function request<T>(
   const signal = publicRequest ? init.signal
     : init.signal ? AbortSignal.any([init.signal, scopeRequests.signal]) : scopeRequests.signal
   const headers = new Headers(init.headers)
-  headers.set('Content-Type', 'application/json')
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
   const key = access === 'session' ? guard.session.key : publicRequest ? null : access.candidateKey
   if (key) headers.set('Authorization', `Bearer ${key}`)
 
@@ -166,9 +172,59 @@ const qs = (params: object) => {
   return s ? `?${s}` : ''
 }
 
+const RESOURCE_ID = /^[a-f0-9]{32}$/
+const CURSOR_TOKEN = /^[A-Za-z0-9_-]+$/
+const IDEMPOTENCY_KEY = /^[!-~]{1,128}$/
+const OPERATION_STATUSES = new Set<OperationStatus>(['queued', 'running', 'succeeded', 'failed'])
+
+function isValidResourceId(id: string | null | undefined): id is string {
+  return typeof id === 'string' && RESOURCE_ID.test(id)
+}
+
+function isValidCursor(cursor: unknown): cursor is string | null {
+  return cursor === null || (typeof cursor === 'string' && CURSOR_TOKEN.test(cursor))
+}
+
 function isSpaceOption(space: Space): boolean {
-  return typeof space?.space_id === 'string' && /^[a-f0-9]{32}$/.test(space.space_id)
+  return isValidResourceId(space?.space_id)
     && typeof space.name === 'string' && space.name.trim().length > 0
+}
+
+function isSpaceDetail(space: Space): boolean {
+  return isSpaceOption(space)
+    && typeof space.memory_decay === 'boolean'
+    && typeof space.profile_auto_refresh === 'boolean'
+    && typeof space.session_summary_enabled === 'boolean'
+    && typeof space.created_at === 'string'
+    && Number.isFinite(Date.parse(space.created_at))
+}
+
+function isOperationItem(item: OperationSummary): boolean {
+  return isValidResourceId(item?.operation_id)
+    && isValidResourceId(item.session_id)
+    && OPERATION_STATUSES.has(item.status)
+    && typeof item.attempts === 'number' && Number.isInteger(item.attempts) && item.attempts >= 0
+    && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
+    && typeof item.updated_at === 'string' && Number.isFinite(Date.parse(item.updated_at))
+}
+
+function requireSelectedSpaceId(): string {
+  const { spaceId } = requestSession().session
+  if (!isValidResourceId(spaceId)) throw new ApiError(422, '请先选择记忆空间')
+  return spaceId
+}
+
+export interface OperationsQuery {
+  status?: OperationStatus
+  session_id?: string
+  cursor?: string | null
+  limit?: number
+}
+
+export interface OperationFactChangesQuery {
+  cursor?: string | null
+  limit?: number
+  include_sensitive?: boolean
 }
 
 export type OutcomeKind = 'decision' | 'finding' | 'lesson' | 'open_question'
@@ -204,10 +260,9 @@ export interface GraphQuery {
   limit?: number
 }
 
-export interface SessionsQuery {
+interface SessionPageQuery {
   limit?: number
-  offset?: number
-  q?: string
+  cursor?: string | null
 }
 
 export interface RememberOptions {
@@ -222,15 +277,24 @@ export function newMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+async function requestAccount(access: RequestAccess, signal?: AbortSignal): Promise<Account> {
+  const account = await request<Account>('/v1/me', { signal }, access)
+  if (typeof account?.owner_id !== 'string' || !account.owner_id.trim()
+    || !isValidResourceId(account.default_space_id)) {
+    throw new ApiError(502, t.errors.invalidResponse)
+  }
+  return account
+}
+
 export const api = {
-  async verifyApiKey(candidateKey: string, signal?: AbortSignal): Promise<void> {
+  async verifyApiKey(candidateKey: string, signal?: AbortSignal): Promise<Account> {
     if (!isValidApiKey(candidateKey)) {
       throw new ApiError(400, t.errors.invalidApiKey, { code: 'invalid_api_key_format' })
     }
-    const account = await request<Account>('/v1/me', { signal }, { candidateKey })
-    if (typeof account?.owner_id !== 'string' || !account.owner_id.trim()) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
+    return requestAccount({ candidateKey }, signal)
+  },
+  currentAccount(): Promise<Account> {
+    return requestAccount('session')
   },
   async spaces(signal?: AbortSignal): Promise<Space[]> {
     const guard = requestSession()
@@ -262,8 +326,101 @@ export const api = {
     if (!isSpaceOption(space)) throw new ApiError(502, t.errors.invalidResponse)
     return space
   },
-  processingStatus: (sessionId?: string, signal?: AbortSignal, afterId?: string) =>
-    request<ProcessingStatus>(`/v1/processing${qs({session_id: sessionId, after_id: afterId})}`, { signal }),
+  async space(signal?: AbortSignal): Promise<Space> {
+    const spaceId = requireSelectedSpaceId()
+    const space = await request<Space>(`/v1/spaces/${spaceId}`, { signal })
+    if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
+    return space
+  },
+  async spaceStats(signal?: AbortSignal): Promise<SpaceStats> {
+    const spaceId = requireSelectedSpaceId()
+    const stats = await request<SpaceStats>(`/v1/spaces/${spaceId}/stats`, { signal })
+    if (!stats || ![
+      stats.current_fact_count, stats.historical_fact_count, stats.session_count, stats.message_count,
+    ].every(count => Number.isSafeInteger(count) && count >= 0)) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return stats
+  },
+  async updateSpace(patch: SpacePatch): Promise<Space> {
+    const spaceId = requireSelectedSpaceId()
+    const space = await request<Space>(`/v1/spaces/${spaceId}`, { method: 'PATCH', body: json(patch) })
+    if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
+    return space
+  },
+  async purgeSpace(idempotencyKey: string): Promise<void> {
+    const spaceId = requireSelectedSpaceId()
+    if (!IDEMPOTENCY_KEY.test(idempotencyKey)) throw new ApiError(400, t.errors.invalidResponse)
+    await request<void>(`/v1/spaces/${spaceId}/purge`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  },
+  async deleteSpace(): Promise<void> {
+    const spaceId = requireSelectedSpaceId()
+    await request<void>(`/v1/spaces/${spaceId}`, { method: 'DELETE' })
+  },
+  async operations(params: OperationsQuery = {}, signal?: AbortSignal): Promise<OperationPage> {
+    const spaceId = requireSelectedSpaceId()
+    if (params.session_id !== undefined && !isValidResourceId(params.session_id)) {
+      throw new ApiError(422, t.operations.invalidSessionFilter)
+    }
+    const page = await request<OperationPage>(`/v1/spaces/${spaceId}/operations${qs(params)}`, { signal })
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor) || page.items.some(item => !isOperationItem(item))) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
+  async operation(operationId: string, signal?: AbortSignal): Promise<OperationDetail> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(operationId)) throw new ApiError(422, t.errors.invalidResponse)
+    const detail = await request<OperationDetail>(`/v1/spaces/${spaceId}/operations/${operationId}`, { signal })
+    if (!isOperationItem(detail) || detail.operation_id !== operationId) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return detail
+  },
+  async operationFactChanges(
+    operationId: string,
+    params: OperationFactChangesQuery = {},
+    signal?: AbortSignal,
+  ): Promise<OperationFactChangePage> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(operationId)) throw new ApiError(422, t.errors.invalidResponse)
+    const page = await request<OperationFactChangePage>(
+      `/v1/spaces/${spaceId}/operations/${operationId}/fact-changes${qs(params)}`,
+      { signal },
+    )
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor) || !OPERATION_STATUSES.has(page.status)) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
+  async sessions(params: SessionPageQuery = {}, signal?: AbortSignal): Promise<SessionPage> {
+    const spaceId = requireSelectedSpaceId()
+    const page = await request<SessionPage>(`/v1/spaces/${spaceId}/sessions${qs(params)}`, { signal })
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
+      || (page.next_cursor !== null && page.next_cursor === params.cursor)
+      || page.items.some(item => !isValidResourceId(item?.session_id)
+        || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)))) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
+  async sessionMessages(sessionId: string, params: SessionPageQuery = {}, signal?: AbortSignal): Promise<MessagePage> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(sessionId)) throw new ApiError(422, t.errors.invalidResponse)
+    const page = await request<MessagePage>(`/v1/spaces/${spaceId}/sessions/${sessionId}/messages${qs(params)}`, { signal })
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
+      || (page.next_cursor !== null && page.next_cursor === params.cursor)
+      || page.items.some(item => !isValidResourceId(item?.message_id)
+        || item.session_id !== sessionId || (item.role !== 'user' && item.role !== 'assistant')
+        || typeof item.content !== 'string'
+        || typeof item.recorded_at !== 'string' || !Number.isFinite(Date.parse(item.recorded_at)))) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
   retryOperation: (id: string, signal?: AbortSignal) => request<OperationResult>(`/v1/operations/${encodeURIComponent(id)}/retry`, {
     method: 'POST', body: json({}), signal,
   }),
@@ -271,14 +428,7 @@ export const api = {
 
   memories: (params: MemoriesQuery = {}, options: Pick<RequestInit, 'signal'> = {}) =>
     request<MemoryDump>(`/v1/memories${qs(params)}`, options),
-  audit: (limit = 60) => request<AuditReport>(`/v1/audit?limit=${limit}`),
-  sessions: (params: SessionsQuery = {}) => request<SessionsIndex>(`/v1/sessions${qs(params)}`),
-  agentStatus: (sessionId?: string, signal?: AbortSignal) =>
-    request<AgentStatus>(`/v1/agent/status${qs({ session_id: sessionId })}`, { signal }),
-  sessionReport: (sessionId: string, includeSensitive = false, offset?: number, signal?: AbortSignal) =>
-    request<SessionReport>(`/v1/sessions/report${qs({ session_id: sessionId, include_sensitive: includeSensitive, offset })}`, { signal }),
   graph: (params: GraphQuery = {}) => request<GraphResponse>(`/v1/graph${qs(params)}`),
-  focus: () => request<Focus>('/v1/focus'),
 
   remember: (value: string | DialogueMessage[], options: RememberOptions = {}) =>
     request<RememberResult>('/v1/remember', {
@@ -315,47 +465,6 @@ export const api = {
   deleteFact: (id: string) =>
     request<{ ok: boolean }>(`/v1/facts/${id}`, { method: 'DELETE' }),
 
-  setFocus: (focus: Partial<Focus>) =>
-    request<{ ok: boolean; focus: Focus }>('/v1/focus', { method: 'PUT', body: json(focus) }),
-
   profile: () => request<ProfileResult>('/v1/profile'),
   refreshProfile: () => request<OperationResult>('/v1/profile/refresh', { method: 'POST', body: '{}' }),
-
-  policy: () => request<PolicyResponse>('/v1/policy'),
-
-  setPolicy: (patch: Partial<Policy>) =>
-    request<{ ok: boolean } & PolicyResponse>('/v1/policy', { method: 'PUT', body: json(patch) }),
-
-  forget: () =>
-    request<{ ok: boolean; message: string }>('/v1/forget', { method: 'POST', body: json({ confirm: true }) }),
-
-
-
-  /** 触发浏览器下载记忆导出（默认安全；保留 Bearer 请求头）。 */
-  async exportDownload(filenameHint = 'me', includeSensitive = false): Promise<void> {
-    const guard = requestSession()
-    const { key, spaceId } = guard.session
-    if (!spaceId) throw new ApiError(422, '请先选择记忆空间')
-    const qs = new URLSearchParams({ include_sensitive: String(includeSensitive), space_id: spaceId })
-    const res = await guard.wait(fetch(`${BASE}/v1/export?${qs}`, {
-      signal: scopeRequests.signal,
-      headers: key ? { Authorization: `Bearer ${key}` } : undefined,
-    }))
-    guard.check()
-    if (!res.ok) throw new ApiError(res.status, t.errors.exportFailed(res.status))
-    const blob = await guard.wait(res.blob())
-    guard.check()
-    const url = URL.createObjectURL(blob)
-    let a: HTMLAnchorElement | undefined
-    try {
-      a = document.createElement('a')
-      a.href = url
-      a.download = `mnemotrace_${filenameHint}_export.json`
-      document.body.appendChild(a)
-      guard.check()
-      a.click()
-    } finally {
-      try { a?.remove() } finally { URL.revokeObjectURL(url) }
-    }
-  },
 }

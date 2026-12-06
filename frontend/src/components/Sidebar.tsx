@@ -3,15 +3,12 @@ import {
   BrainCircuit,
   Clock,
   Database,
-  HeartPulse,
   LayoutDashboard,
+  ListTodo,
   MessagesSquare,
-  NotebookPen,
   Search,
   Share2,
-  ShieldCheck,
   SlidersHorizontal,
-  Target,
   UserRound,
   X,
 } from 'lucide-react'
@@ -20,19 +17,16 @@ import { copy as t } from '../lib/copy'
 import type { Copy } from '../lib/copy'
 import { cx } from './ui'
 
-const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard; end?: boolean }> = [
-  { to: '/', key: 'dashboard', icon: LayoutDashboard, end: true },
-  { to: '/journal', key: 'journal', icon: NotebookPen },
-  { to: '/profile', key: 'profile', icon: UserRound },
-  { to: '/ask', key: 'ask', icon: Search },
-  { to: '/facts', key: 'facts', icon: Database },
-  { to: '/health', key: 'health', icon: HeartPulse },
-  { to: '/timeline', key: 'timeline', icon: Clock },
-  { to: '/graph', key: 'graph', icon: Share2 },
-  { to: '/focus', key: 'focus', icon: Target },
+const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard }> = [
+  { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard },
   { to: '/conversations', key: 'conversations', icon: MessagesSquare },
-  { to: '/settings', key: 'settings', icon: SlidersHorizontal },
-  { to: '/privacy', key: 'privacy', icon: ShieldCheck },
+  { to: '/facts', key: 'facts', icon: Database },
+  { to: '/timeline', key: 'timeline', icon: Clock },
+  { to: '/ask', key: 'ask', icon: Search },
+  { to: '/operations', key: 'operations', icon: ListTodo },
+  { to: '/profile', key: 'profile', icon: UserRound },
+  { to: '/graph', key: 'graph', icon: Share2 },
+  { to: '/settings', key: 'spaceSettings', icon: SlidersHorizontal },
 ]
 
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -45,19 +39,18 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           open ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex items-center justify-between px-5 pb-5 pt-8">
+        <div className="flex items-center justify-between px-5 pb-6 pt-10">
           <Brand />
           <button onClick={onClose} className="rounded-lg p-1.5 text-ghost lg:hidden">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3">
+        <nav className="mt-2 flex-1 space-y-1 overflow-y-auto px-3">
           {NAV.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
-              end={item.end}
               onClick={onClose}
               className={({ isActive }) =>
                 cx(

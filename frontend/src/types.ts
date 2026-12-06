@@ -50,77 +50,6 @@ export interface MemoryCounts {
   facts_outcomes: number
 }
 
-export interface MemoryStatsCounts {
-  episodes: number
-  episodes_consolidated: number
-  extraction_failures?: number
-  episodes_pending: number
-  episodes_ephemeral: number
-  facts_hot: number
-  facts_cold: number
-  cold_pages_out: number
-  cold_pages_in: number
-  facts_live: number
-  facts_superseded: number
-  facts_sensitive: number
-  digests: number
-  entities: number
-  relations: number
-  graph_orphan_entities: number
-  graph_stale_relations: number
-}
-
-/** 由服务器根据带来源标记的会话记录推导的摄入统计。 */
-export interface AgentStatus {
-  ok: boolean
-  space_id: string
-  session_id: string | null
-  mode: 'content_free_agent_status'
-  focus: Focus
-  session_counts: {
-    episodes: number
-    extraction_failures?: number
-    episodes_pending: number
-  }
-  counts: MemoryStatsCounts
-  consolidation_backlog: boolean
-  storage: string
-  embedder: string
-  llm_configured: boolean
-  recommended_next_actions: string[]
-  tools: {
-    read_context: string
-    write_memory: string
-    get_operation: string
-    inspect_facts: string
-    set_fact_sensitive: string
-    delete_fact: string
-    focus: string
-  }
-}
-
-export interface SessionIndexItem {
-  session_id: string
-  episodes: number
-  episodes_consolidated: number
-  extraction_failures?: number
-  episodes_pending: number
-  facts_added: number
-  facts_sensitive: number
-  digests: number
-  first_event_at: number | null
-  first_event_at_h: string | null
-  last_event_at: number | null
-  last_event_at_h: string | null
-}
-
-export interface SessionsIndex {
-  ok: boolean
-  space_id: string
-  sessions: SessionIndexItem[]
-  sessions_page: Page<SessionIndexItem>
-}
-
 export interface MemoryDump {
   data_revision: string
   evaluated_at: number
@@ -131,37 +60,6 @@ export interface MemoryDump {
   episodes: MemoryEpisode[]
   facts_page?: Page<MemoryFact>
   episodes_page?: Page<MemoryEpisode>
-}
-
-export interface SessionReportFact {
-  id: string
-  text: string
-  valid_at: string
-  invalid_at: string | null
-  status: FactStatus
-  // 脱敏占位条目不返回分类和对象类型。
-  categories?: Category[]
-  sensitive: boolean
-  redacted: boolean
-  provenance: string[]
-  subject?: string
-  predicate?: string
-  object?: string
-}
-
-export interface SessionReport {
-  ok: boolean
-  space_id: string
-  session_id: string
-  include_sensitive: boolean
-  episodes: number
-  episodes_consolidated: number
-  extraction_failures?: number
-  episodes_pending: number
-  facts_added: number
-  facts_redacted: number
-  facts: SessionReportFact[]
-  facts_page: Page<SessionReportFact>
 }
 
 export interface Page<T> {
@@ -200,11 +98,6 @@ export interface GraphResponse extends GraphData {
   has_more: boolean
 }
 
-export interface Focus {
-  track: string[]
-  mute: string[]
-}
-
 export interface ExtractionFailure {
   code: 'llm_not_configured' | 'processing_incomplete' | 'extraction_failed' | 'extraction_invalid_response' | 'extraction_truncated'
   message: string
@@ -240,17 +133,6 @@ export interface RecallResult {
   answer?: string // agent 基于这份记忆给出的答案（LLM 读取精简上下文）
 }
 
-export interface Policy {
-  extract_instruction: string
-  extract_system: string
-  profile_system: string
-}
-
-export interface PolicyResponse {
-  policy: Policy // 用户覆盖项（"" = 使用默认值）
-  defaults: Policy // 内置提示词
-}
-
 // --- L2 结构化画像（feature ③）---
 
 export interface ProfileEntry {
@@ -270,24 +152,6 @@ export interface ProfileResult {
   refresh_error: string | null
 }
 
-export interface AuditFinding {
-  kind: 'missing_edge' | 'edge_mismatch' | 'orphan_entity'
-  why: string
-  action: string
-  fact_id?: string
-  edge_id?: string
-  entity_id?: string
-}
-
-export interface AuditReport {
-  space_id: string
-  checked: { facts: number; entities: number }
-  total_findings: number
-  by_kind: Record<string, number>
-  findings: AuditFinding[]
-  truncated: boolean
-}
-
 export interface OperationResult {
   operation_id: string
   kind: 'extract' | 'profile'
@@ -298,9 +162,4 @@ export interface OperationResult {
   attempts: number
   next_attempt_at: number | null
   error_code: string | null
-}
-
-export interface ProcessingStatus {
-  operations: OperationResult[]
-  next_after_id: string | null
 }

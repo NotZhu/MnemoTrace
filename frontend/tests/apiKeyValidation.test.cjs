@@ -4,7 +4,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const esbuild = require('esbuild')
 
-const message = 'API Key 只能使用英文、数字和半角符号，不能包含中文、全角字符或换行。请重新输入。'
+const message = 'API Key 格式无效，请粘贴完整的有效密钥。'
 const bundle = (file, options = {}) => esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, file)],
   bundle: true, platform: 'node', format: 'cjs', write: false,
@@ -72,8 +72,8 @@ function hydrate(key, version = 1) {
   return { ...moduleData.exports, saved: () => JSON.parse(saved) }
 }
 
-test('中文 Key 在普通请求和导出前返回中文错误，不触发 Headers 异常或网络请求', async () => {
-  for (const method of ['memories', 'exportDownload']) {
+test('中文 Key 在业务请求前返回中文错误，不触发 Headers 异常或网络请求', async () => {
+  for (const method of ['memories', 'sessions']) {
     const c = client('合成空间')
     await assert.rejects(c.api[method](), { name: 'ApiError', status: 400, message })
     assert.equal(c.requests(), 0)
@@ -99,7 +99,7 @@ test('业务请求保留 ASCII Key，公开就绪探针不发送凭据', async (
 test('登录拒绝中文、全角、换行及空 Key，不持久化无效凭证', () => {
   for (const key of ['合成空间', 'ｓｙｎｔｈｅｔｉｃ', 'synthetic\nkey', 'synthetic\tkey', '']) {
     const auth = hydrate(null)
-    auth.useAuth.getState().login(key)
+    auth.useAuth.getState().login(key, 'a'.repeat(32))
     assert.equal(auth.currentKey(), null)
     assert.equal(auth.saved(), null)
   }
@@ -110,7 +110,7 @@ test('旧凭证缓存只清除不恢复，重新输入有效 Key 后仅在内存
     const auth = hydrate('合成空间', version)
     assert.equal(auth.currentKey(), null)
     assert.equal(auth.saved(), null)
-    auth.useAuth.getState().login(' synthetic-key ')
+    auth.useAuth.getState().login(' synthetic-key ', 'a'.repeat(32))
     assert.equal(auth.currentKey(), 'synthetic-key')
     assert.equal(auth.saved(), null)
   }

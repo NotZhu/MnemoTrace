@@ -6,7 +6,7 @@ const esbuild = require('esbuild')
 const React = require('react')
 
 const source = esbuild.buildSync({ stdin: {
-  contents: "export {FilterSelect} from './FilterSelect'; export {ExportRangeSelect} from './ExportRangeSelect'",
+  contents: "export {FilterSelect} from './FilterSelect'",
   resolveDir: path.resolve(__dirname, '../src/components'), loader: 'tsx',
 },
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic', external: ['react', 'react/jsx-runtime'],
@@ -15,7 +15,7 @@ function nodes(tree) {
   if (!tree || typeof tree !== 'object') return []
   return [tree, ...(Array.isArray(tree) ? tree : [].concat(tree.props?.children ?? [])).flatMap(nodes)]
 }
-function setup(component = 'FilterSelect', initialValue = 'live') {
+function setup(initialValue = 'live') {
   const states = [], changes = [], effects = [], listeners = new Map()
   let cursor = 0, effectCursor = 0, pending = [], value = initialValue, disabled = false
   const moduleData = { exports: {} }
@@ -39,8 +39,7 @@ function setup(component = 'FilterSelect', initialValue = 'live') {
     options: [{ value: 'live', label: '当前有效' }, { value: 'superseded', label: '历史事实' }, { value: 'all', label: '全部状态' }],
     onChange(next) { value = next; changes.push(next) },
     }
-    const element = moduleData.exports[component](props)
-    const tree = component === 'FilterSelect' ? element : element.type(element.props)
+    const tree = moduleData.exports.FilterSelect(props)
     const callbacks = pending; pending = []; callbacks.forEach(callback => callback())
     return tree
   }
@@ -90,11 +89,10 @@ test('鼠标与键盘选择更新筛选，取消、失焦和悬停不意外切�
   assert.equal(s.changes.length, 3)
 })
 
-test('导出范围保留说明关联，禁用时关闭菜单并阻止选择，再启用可正常使用', () => {
-  const s = setup('ExportRangeSelect', 'compact')
-  assert.equal(s.trigger().props['aria-describedby'], 'privacy-export-mode-hint')
+test('禁用时关闭菜单并阻止选择，再启用可正常使用', () => {
+  const s = setup()
   s.trigger().props.onClick()
-  assert(s.list().props.className.includes('w-40'))
+  assert(s.list().props.className.includes('w-44'))
   s.disable(true)
   assert.equal(s.trigger().props.disabled, true)
   assert.equal(s.trigger().props['aria-expanded'], false)
@@ -104,7 +102,7 @@ test('导出范围保留说明关联，禁用时关闭菜单并阻止选择，�
   s.disable(false)
   assert.equal(s.list(), undefined)
   s.key('ArrowDown'); s.key('End'); s.key('Enter')
-  assert.deepEqual(s.changes, ['with-originals'])
+  assert.deepEqual(s.changes, ['all'])
   s.trigger().props.onClick(); s.key('Tab')
   assert.equal(s.list(), undefined)
 })

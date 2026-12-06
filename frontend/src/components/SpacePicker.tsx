@@ -1,33 +1,54 @@
 import { useState } from 'react'
 import { useSpaces } from '../hooks/queries'
 import { useAuth } from '../store/auth'
+import { copy as t } from '../lib/copy'
 import { SpaceCreationForm } from './SpaceCreationForm'
+import { Button } from './ui'
+
+const spaceNameOrder = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true })
 
 export function SpacePicker() {
-  const { spaceId, selectSpace } = useAuth()
+  const spaceId = useAuth(state => state.spaceId)
+  const selectSpace = useAuth(state => state.selectSpace)
   const [showCreate, setShowCreate] = useState(false)
   const spaces = useSpaces()
+  const orderedSpaces = [...(spaces.data ?? [])].sort((left, right) =>
+    spaceNameOrder.compare(left.name, right.name) || Date.parse(left.created_at) - Date.parse(right.created_at),
+  )
 
   const spacePrompt = spaces.isError ? '读取空间失败'
     : spaces.isPending ? '读取空间中'
-      : spaces.data?.length ? '选择记忆空间'
+      : orderedSpaces.length ? '选择记忆空间'
         : '暂无记忆空间'
+  const selectedId = orderedSpaces.find(space => space.space_id === spaceId)?.space_id ?? ''
 
   return (
-    <div className="relative flex min-w-0 items-center gap-2">
-      <select aria-label="记忆空间" className="input min-w-0 max-w-48" value={spaceId ?? ''}
-        aria-busy={spaces.isFetching}
-        disabled={!spaces.data?.length}
-        onChange={(event) => selectSpace(event.target.value || null)}>
-        <option value="">{spacePrompt}</option>
-        {spaces.data?.map(space => <option key={space.space_id} value={space.space_id}>{space.name}</option>)}
-      </select>
-      <button type="button" className="shrink-0 whitespace-nowrap rounded-lg border border-line px-2 py-1 text-sm"
-        aria-expanded={showCreate} onClick={() => setShowCreate(value => !value)}>新建空间</button>
-      {spaces.isError && <button type="button" onClick={() => void spaces.refetch()}>重试读取空间</button>}
+    <div className="space-y-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <select
+          aria-label={t.spaceSettings.switchSpace}
+          className="input min-w-0 max-w-xs"
+          value={selectedId}
+          aria-busy={spaces.isFetching}
+          disabled={!orderedSpaces.length}
+          onChange={(event) => {
+            const id = event.target.value
+            if (id) selectSpace(id)
+          }}
+        >
+          <option value="" disabled>{spacePrompt}</option>
+          {orderedSpaces.map(space => <option key={space.space_id} value={space.space_id}>{space.name}</option>)}
+        </select>
+        {!showCreate && (
+          <Button type="button" variant="ghost" onClick={() => setShowCreate(true)}>新建空间</Button>
+        )}
+        {spaces.isError && (
+          <Button type="button" variant="ghost" onClick={() => void spaces.refetch()}>重试读取空间</Button>
+        )}
+      </div>
       {showCreate && (
-        <div className="absolute left-0 top-full mt-2 w-60 rounded-lg border border-line bg-ink p-3">
-          <SpaceCreationForm onCreated={selectSpace} />
+        <div className="max-w-md border-t border-line/75 pt-4">
+          <SpaceCreationForm onCreated={selectSpace} onBack={() => setShowCreate(false)} />
         </div>
       )}
     </div>

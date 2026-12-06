@@ -8,6 +8,16 @@ from .ids import SpaceId
 
 
 @dataclass(frozen=True)
+class SpaceStats:
+    """同一空间快照中的事实、会话和原文计数。"""
+
+    current_fact_count: int
+    historical_fact_count: int
+    session_count: int
+    message_count: int
+
+
+@dataclass(frozen=True)
 class Space:
     """标识一个所有者名下的空间及其创建时刻。"""
 

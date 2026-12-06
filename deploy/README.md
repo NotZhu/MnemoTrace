@@ -6,7 +6,7 @@
 
 [Compose](compose.yaml) 依次启动 PostgreSQL、运行 `migrate` 迁移任务，再启动 `api` 和 `worker`。`admin` 用于按需管理 API 密钥。四个应用进程使用 `MNEMOTRACE_POSTGRES_DSN`。API 镜像同时构建并托管控制台，宿主机端口可通过 `MNEMOTRACE_HTTP_PORT` 修改。
 
-部署后打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)。未登录时，浏览器会跳转到 `/login`，使用实例签发的 API Key 登录。HTTP API 通过同一地址的 `/v1/` 访问。
+部署后打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)。使用实例签发的 API Key 登录后，控制台直接打开账号默认空间的总览。进入「空间设置」可切换空间，或展开表单新建空间。HTTP API 通过同一地址的 `/v1/` 访问。
 
 需要 Docker Compose 2.30.0 或以上版本，以支持模型配置文件的 `env_file.format: raw`。在宿主机运行验收脚本时还需要 `uv`。 [Compose 配置参考](https://docs.docker.com/reference/compose-file/services/#format)
 

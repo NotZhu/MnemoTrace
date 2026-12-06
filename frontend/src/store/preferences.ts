@@ -13,7 +13,6 @@ import type { Category } from '../types'
 export const DEFAULT_SPACE_PREFERENCES = {
   graph: { liveOnly: true, hideSensitive: false },
   facts: { status: 'live' as 'live' | 'superseded' | 'all', categories: [] as Category[], hideSensitive: false },
-  journal: { showSuperseded: false, categories: [] as Category[] },
   ask: { digests: 20, redactSensitive: false },
 }
 type SpacePreferences = typeof DEFAULT_SPACE_PREFERENCES
@@ -44,8 +43,7 @@ export function validateGraphSettings(value: unknown): QuartzGraphSettings {
   return result
 }
 function validateSpace(value: unknown): SpacePreferences {
-  const input = record(value), graph = record(input.graph), facts = record(input.facts)
-  const journal = record(input.journal), ask = record(input.ask)
+  const input = record(value), graph = record(input.graph), facts = record(input.facts), ask = record(input.ask)
   return {
     graph: { liveOnly: boolean(graph.liveOnly, true), hideSensitive: boolean(graph.hideSensitive, false) },
     facts: {
@@ -54,7 +52,6 @@ function validateSpace(value: unknown): SpacePreferences {
       categories: savedCategories(facts.categories),
       hideSensitive: boolean(facts.hideSensitive, false),
     },
-    journal: { showSuperseded: boolean(journal.showSuperseded, false), categories: savedCategories(journal.categories) },
     ask: { digests: Number.isInteger(ask.digests) ? number(ask.digests, 0, 50, 20) : 20,
       redactSensitive: boolean(ask.redactSensitive, false) },
   }

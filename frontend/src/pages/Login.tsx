@@ -41,8 +41,10 @@ export default function Login() {
     setIsVerifying(true)
     setError(null)
     try {
-      await api.verifyApiKey(candidateKey, controller.signal)
-      if (!controller.signal.aborted && isCurrentSession(session)) login(candidateKey)
+      const account = await api.verifyApiKey(candidateKey, controller.signal)
+      if (!controller.signal.aborted && isCurrentSession(session)) {
+        login(candidateKey, account.default_space_id)
+      }
     } catch (failure) {
       if (controller.signal.aborted || !isCurrentSession(session)) return
       if (failure instanceof ApiError && failure.detail?.code === 'invalid_api_key_format') {
@@ -94,8 +96,12 @@ export default function Login() {
               <input
                 id="login-api-key"
                 ref={keyInput}
-                type={showKey ? 'text' : 'password'}
-                autoComplete="new-password"
+                type="text"
+                data-masked={!showKey ? 'true' : undefined}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 required
                 disabled={isVerifying}
                 aria-describedby={error ? 'login-key-notice login-key-error' : 'login-key-notice'}
@@ -123,6 +129,7 @@ export default function Login() {
                   const input = keyInput.current
                   if (!input) return
                   input.value = ''
+                  setShowKey(false)
                   setError(null)
                   input.focus()
                 }}

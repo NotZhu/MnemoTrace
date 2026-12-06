@@ -10,9 +10,9 @@ try {
 interface AuthState {
   apiKey: string | null
   spaceId: string | null
-  selectSpace: (spaceId: string | null) => void
+  selectSpace: (spaceId: string) => void
   epoch: number
-  login: (key: string) => void
+  login: (key: string, defaultSpaceId: string) => void
   logout: () => void
 }
 
@@ -21,12 +21,13 @@ export const useAuth = create<AuthState>((set) => ({
   spaceId: null,
   selectSpace: (spaceId) => set(state => state.spaceId === spaceId ? state : { spaceId, epoch: state.epoch + 1 }),
   epoch: 0,
-  login: (key) => {
+  login: (key, defaultSpaceId) => {
     useQueryErrors.getState().clear()
     const trimmed = key.trim()
+    const valid = isValidApiKey(trimmed)
     set(state => ({
-      apiKey: isValidApiKey(trimmed) ? trimmed : null,
-      spaceId: null,
+      apiKey: valid ? trimmed : null,
+      spaceId: valid ? defaultSpaceId : null,
       epoch: state.epoch + 1,
     }))
   },

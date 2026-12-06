@@ -1,14 +1,13 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent } from 'react'
 import { useMutation } from '@tanstack/react-query'
 
 import { api } from '../lib/api'
 import { currentSession, isCurrentSession } from '../store/auth'
 import { Button } from './ui'
 
-export function SpaceCreationForm({ onCreated, onBack, fallbackAction }: {
+export function SpaceCreationForm({ onCreated, onBack }: {
   onCreated: (spaceId: string) => void
-  onBack?: () => void
-  fallbackAction?: ReactNode
+  onBack: () => void
 }) {
   const nameId = useId()
   const [name, setName] = useState('')
@@ -44,11 +43,9 @@ export function SpaceCreationForm({ onCreated, onBack, fallbackAction }: {
       </div>
       {create.isError && <p role="alert" className="text-sm text-brand-rose">{create.error.message}</p>}
       <div className="flex flex-wrap items-center gap-2 pt-2">
-        {onBack ? (
-          <Button type="button" variant="ghost" className="mr-auto" disabled={create.isPending} onClick={onBack}>
-            取消创建
-          </Button>
-        ) : fallbackAction}
+        <Button type="button" variant="ghost" disabled={create.isPending} onClick={onBack}>
+          取消创建
+        </Button>
         <Button type="submit" loading={create.isPending} disabled={!name.trim()}>创建并进入</Button>
       </div>
     </form>

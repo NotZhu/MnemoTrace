@@ -65,7 +65,7 @@ function setup(savedErrors = null) {
   return {
     ...runtime, requests, localStorage, sessionStorage,
     respond: next => { handler = next },
-    login: space => { runtime.useAuth.getState().login(space); runtime.useAuth.getState().selectSpace(space) },
+    login: space => runtime.useAuth.getState().login(space, space),
     query: space => runtime.queryClient.fetchQuery({ queryKey: keyFor(space), queryFn: () => runtime.api.memories(), retry: false }),
     retry: () => runtime.GlobalErrorBanner().props.children.props.action.props.onClick(),
     cleanup: () => runtime.queryClient.clear(),

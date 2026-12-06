@@ -73,8 +73,6 @@ test('所有长期筛选立即保存，页面重建/刷新可恢复，账号和�
   s.state().setSpace('facts','status','live')
   s.state().setSpace('facts','hideSensitive',true)
   s.state().setSpace('facts','categories',['food','music'])
-  s.state().setSpace('journal','categories',['misc'])
-  s.state().setSpace('journal','showSuperseded',true)
   s.state().setSpace('ask','digests',9)
   s.state().setSpace('ask','redactSensitive',true)
   const raw=s.values.get(KEY)
@@ -83,10 +81,8 @@ test('所有长期筛选立即保存，页面重建/刷新可恢复，账号和�
   const reload=load(raw)
   assert.equal(await reload.login(credential),a)
   assert.equal(reload.state().spaces[a].ask.digests,9)
-  assert.equal(reload.state().spaces[a].journal.showSuperseded,true)
   assert.equal(reload.state().spaces[a].facts.hideSensitive,true)
   assert.deepEqual(Array.from(reload.state().spaces[a].facts.categories),['food','music'])
-  assert.deepEqual(Array.from(reload.state().spaces[a].journal.categories),['misc'])
   assert.equal(reload.state().spaces[a].facts.status,'live')
   assert.equal(reload.state().spaces[a].graph.liveOnly,false)
   assert.equal(reload.state().spaces[a].graph.hideSensitive,true)
@@ -122,7 +118,7 @@ test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默�
   const base=load(),scope=await base.login('synthetic-validation')
   const s=load({version:2,state:{
     graph:{nodeScale:999,lineWidth:0.7,showRelations:'true',enableRadial:true},
-    spaces:{[scope]:{ask:{digests:99,redactSensitive:true},facts:{status:'invalid',topic:'Music',undeclared:'x'},journal:{topic:['food']},query:'不应保存的搜索'},'raw-credential':{ask:{digests:4}}},
+    spaces:{[scope]:{ask:{digests:99,redactSensitive:true},facts:{status:'invalid',topic:'Music',undeclared:'x'},query:'不应保存的搜索'},'raw-credential':{ask:{digests:4}}},
     apiKey:'must-not-restore',query:'must-not-restore',
   }})
   assert.equal(s.state().graph.nodeScale,1.4)
@@ -133,7 +129,6 @@ test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默�
   assert.equal(s.state().spaces[scope].ask.redactSensitive,true)
   assert.equal(s.state().spaces[scope].facts.status,'live')
   assert.deepEqual(Array.from(s.state().spaces[scope].facts.categories),[])
-  assert.deepEqual(Array.from(s.state().spaces[scope].journal.categories),[])
   s.flush()
   assert.ok(!s.values.get(KEY).includes('must-not-restore'))
   assert.ok(!s.values.get(KEY).includes('不应保存的搜索'))
@@ -301,7 +296,7 @@ test('快速连续切换用最新状态计算；问答数值校验，不持久�
   s.state().setSpace('ask','digests',1.5)
   assert.equal(s.state().spaces[scope].ask.digests,20)
   assert.deepEqual(Object.keys(savedState(s)).sort(),['graph','spaces'])
-  assert.deepEqual(Object.keys(savedState(s).spaces[scope]).sort(),['ask','facts','graph','journal'])
+  assert.deepEqual(Object.keys(savedState(s).spaces[scope]).sort(),['ask','facts','graph'])
 })
 
 for (const relogin of ['logout-login', 'same-key-login']) {

@@ -37,7 +37,7 @@ from mnemotrace.server.settings import Settings
 from tests.ports.fakes import FakeClock, FakeEmbedder
 
 from .conftest import PgDatabase
-from .sample import fact, message, pool, resource_id, run, space
+from .sample import SESSION, fact, message, pool, resource_id, run, space
 
 pytestmark = pytest.mark.postgres
 
@@ -152,6 +152,112 @@ async def _http(
         if reranker is not None:
             app.state.reranker = reranker
         yield client
+
+
+def test_space_stats_count_visible_facts_and_saved_messages(
+    database: PgDatabase, corpus: Corpus
+) -> None:
+    """用同一真实空间验收默认登录、统计和原文读取。"""
+    clock = FakeClock(20.0)
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id=corpus.scope.owner_id)
+            async with storage.session(corpus.scope.id, write=True) as writer:
+                subject = Entity(corpus.scope.id, "统计验证")
+                await writer.upsert_entity(subject)
+                await writer.save_facts(
+                    (
+                        fact(subject, resource_id("undated")),
+                        replace(fact(subject, resource_id("future")), valid_at=30.0),
+                    ),
+                    changed_at=21.0,
+                )
+                for i in range(3):
+                    session_id = (
+                        SESSION if i == 0 else SessionId(resource_id(f"stats-{i}"))
+                    )
+                    if i > 0:
+                        await writer.register_session(session_id)
+                    await writer.append_messages(
+                        tuple(
+                            message(
+                                corpus.scope,
+                                resource_id(f"stats-{i}-{j}"),
+                                session=session_id,
+                                at=22.0 + j,
+                                content=f"合成原文 {i}-{j}",
+                            )
+                            for j in range(1 if i == 0 else 0, 4)
+                        )
+                    )
+
+        settings = Settings(RuntimeSettings(database.runtime))
+        async with _http(settings, clock=clock) as client:
+            path = corpus.path + "/stats"
+            headers = corpus.headers
+            for inaccessible in (path, f"/v1/spaces/{uuid4().hex}/stats"):
+                missing = await client.get(inaccessible, headers=corpus.foreign_headers)
+                assert (missing.status_code, missing.json()["code"]) == (
+                    404,
+                    "space_not_found",
+                )
+            empty = dict.fromkeys(
+                (
+                    "current_fact_count",
+                    "historical_fact_count",
+                    "session_count",
+                    "message_count",
+                ),
+                0,
+            )
+            empty_stats = await client.get(
+                f"/v1/spaces/{corpus.default_space_id}/stats", headers=headers
+            )
+            assert empty_stats.status_code == 200 and empty_stats.json() == empty
+
+            default = {"default_space_id": corpus.scope.id.value}
+            assert (
+                await client.patch("/v1/me", headers=headers, json=default)
+            ).status_code == 200
+            account = await client.get("/v1/me", headers=headers)
+            assert account.json()["default_space_id"] == default["default_space_id"]
+            stats = await client.get(path, headers=headers)
+            assert stats.status_code == 200
+            assert stats.headers["cache-control"] == "no-store"
+            assert stats.json() == {
+                "current_fact_count": 4,
+                "historical_fact_count": 1,
+                "session_count": 3,
+                "message_count": 12,
+            }
+            for state, field in (
+                ("current", "current_fact_count"),
+                ("history", "historical_fact_count"),
+            ):
+                facts = await client.get(
+                    corpus.path + "/facts", headers=headers, params={"state": state}
+                )
+                assert len(facts.json()["items"]) == stats.json()[field]
+            sessions = await client.get(corpus.path + "/sessions", headers=headers)
+            assert len(sessions.json()["items"]) == 3
+            original = await client.get(
+                f"{corpus.path}/sessions/{SESSION.value}/messages", headers=headers
+            )
+            assert len(original.json()["items"]) == 4
+            assert original.json()["items"][-1]["content"] == "合成原文 0-3"
+
+            clock.at = 19.0
+            before = await client.get(path, headers=headers)
+            assert before.json() == {**stats.json(), "historical_fact_count": 0}
+            purged = await client.post(
+                corpus.path + "/purge",
+                headers={**headers, "Idempotency-Key": "stats-purge"},
+            )
+            assert purged.status_code == 204
+            assert (await client.get(path, headers=headers)).json() == empty
+
+    run(exercise())
 
 
 def test_recall_filters_candidates_before_ranking(

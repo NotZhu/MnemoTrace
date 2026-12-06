@@ -12,6 +12,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    NonNegativeInt,
     StringConstraints,
     with_config,
 )
@@ -128,6 +129,15 @@ class SpaceResponse(BaseModel):
             session_summary_enabled=space.session_summary_enabled,
             created_at=utc_datetime(space.created_at),
         )
+
+
+class SpaceStatsResponse(BaseModel):
+    """空间内的可见事实、会话及已保存原文的总数。"""
+
+    current_fact_count: NonNegativeInt
+    historical_fact_count: NonNegativeInt
+    session_count: NonNegativeInt
+    message_count: NonNegativeInt
 
 
 class SpacePage(BaseModel):

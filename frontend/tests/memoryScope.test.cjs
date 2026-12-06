@@ -74,14 +74,6 @@ test('scope: search and page size retain data but another account never does', (
   } finally { s.close() }
 })
 
-test('scope: Journal search retains results; changing history scope waits', () => {
-  const params = { ...initial, kind: 'outcomes' }, s = setup(params)
-  try {
-    assert.equal(s.change({ ...params, q: 'lesson' }).isPlaceholderData, true)
-    assert.equal(s.change({ ...params, status: undefined, q: 'lesson' }).data, undefined)
-  } finally { s.close() }
-})
-
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 test('scope: delayed failure and explicit retry never restore sensitive placeholder', async () => {

@@ -426,6 +426,11 @@
   font-size: 15px;
 }
 
+/* 使用 CSS 遮蔽替代 type="password"，避免浏览器弹出保存或更新密码提示。 */
+.login-page .login-key-field input[data-masked='true'] {
+  -webkit-text-security: disc;
+}
+
 .login-page .login-key-field input::-ms-reveal,
 .login-page .login-key-field input::-ms-clear {
   display: none;
@@ -471,7 +476,8 @@
   color: var(--login-text);
 }
 
-.login-page .login-key-field input:placeholder-shown:not(:-webkit-autofill) ~ .login-clear-key {
+.login-page .login-key-field input:placeholder-shown:not(:-webkit-autofill) ~ .login-clear-key,
+.login-page .login-key-field input:placeholder-shown:not(:-webkit-autofill) ~ .login-toggle-key {
   display: none;
 }
 

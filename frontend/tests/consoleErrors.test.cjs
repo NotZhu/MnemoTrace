@@ -15,14 +15,9 @@ function setup(pageName) {
   }).outputFiles[0].text
   const fact = { id: 'synthetic-fact', subject: 'synthetic-session', predicate: 'decision', object: 'synthetic original', text: 'synthetic original', status: 'live', valid_at: '2026-10-22', provenance: ['synthetic-episode'], categories: ['food'], supersedes: [] }
   const results = {
-    usePolicy: { data: { policy: { extract_instruction: '' }, defaults: { extract_system: 'synthetic', profile_system: 'synthetic' } } },
-    useFocus: { data: { track: ['synthetic'], mute: [] } },
     useMemoryPages: { data: { facts: [fact], episodes: [], facts_page: { total: 1 }, fact_categories: [] } },
-    useMemories: {}, useProfile: {}, useRecall: {},
-    useAudit: { data: { checked: { facts: 1, entities: 0 }, total_findings: 1, by_kind: { missing_edge: 1 }, findings: [{ kind: 'missing_edge', fact_id: 'synthetic-fact' }] } },
-    useSessions: { data: { sessions: [] } }, useHealth: { data: { status: 'ready' } },
-    useAgentStatus: { data: { user: 'synthetic', counts: { facts_live: 1 }, session_counts: { episodes: 1, episodes_pending: 0 } } },
-    useSessionReport: {}, useSourceEpisodes: {}, useConflicts: { data: { conflicts: [] } },
+    useSpaceStats: {}, useProfile: {}, useRecall: {},
+    useSessions: {}, useSessionMessages: {}, useSourceEpisodes: {},
   }
   let active, hookIndex, nextId = 0, tree
   const instances = new Map(), pendingEffects = [], retries = [], mutations = [], toasts = []
@@ -124,122 +119,103 @@ test('Facts 只修改敏感标记，保留事实正文', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(write.args[0])), { id: 'synthetic-fact', sensitive: true })
 })
 
-test('Journal 保留完整事实句并允许调整敏感标记', () => {
-  const s = setup('Journal')
-  const fact = s.results.useMemoryPages.data.facts[0]
-  fact.text = 'For offline runs, use a local cache after an upstream outage.'
-  assert.ok(s.find(n => n.props.children === fact.text))
-  assert.equal(s.find(n => n.props['aria-label'] === '编辑'), undefined)
-  s.find(n => n.props['aria-label'] === '标为敏感').props.onClick()
-  const write = s.mutations.find(m => m.name === 'useSetFactSensitive')
-  assert.deepEqual(JSON.parse(JSON.stringify(write.args[0])), { id: fact.id, sensitive: true })
-})
-
-test('Conversations 会话状态提示在卡片上方，其他各条读取错误和独立重试保留', () => {
+test('会话记录按列表顺序展开指定会话，显示原文并支持分页', () => {
   const s = setup('Conversations')
-  s.find(n => n.type === 'textarea').props.onChange({ target: { value: 'synthetic preserved draft' } })
-  for (const name of ['useMemoryPages', 'useAgentStatus', 'useSessions']) {
-    Object.assign(s.results[name], { isError: true, error: new Error('synthetic failure') })
+  s.results.useSessions = { data: { pages: [{ items: [] }] } }
+  assert.equal(s.find(n => n.type === 'PageEmptyState').props.title, '这个空间还没有会话')
+  assert.equal(s.find(n => n.type === 'Card' || n.type === 'CardTitle'), undefined)
+
+  const first = 'a'.repeat(32), second = 'b'.repeat(32)
+  const createdAt = '2026-12-05T03:12:00Z'
+  const requests = []
+  s.results.useSessions = {
+    data: { pages: [{ items: [first, second].map(session_id => ({ session_id, created_at: createdAt })) }] },
+    hasNextPage: true,
+    fetchNextPage: () => requests.push('sessions-next'),
   }
-  const nodes = s.nodes(), errors = nodes.filter(n => n.type === 'ErrorState')
-  assert.equal(errors.length, 3, '每条错误独立保留，不合并')
-  const statusError = errors.find(n => n.props.message.startsWith('会话状态读取失败'))
-  assert.ok(nodes.indexOf(statusError) < nodes.findIndex(n => n.type === 'Card'))
-  statusError.props.onRetry()
-  assert.deepEqual(s.retries, ['useAgentStatus'])
-  assert.ok(s.find(n => n.type === 'textarea' && n.props.value === 'synthetic preserved draft'))
-})
-
-test('Settings 接入状态错误放在页面最上方，策略和会话索引错误分别保留', () => {
-  const s = setup('Settings')
-  for (const name of ['usePolicy', 'useAgentStatus', 'useSessions']) {
-    Object.assign(s.results[name], { isError: true, error: new Error('synthetic failure') })
+  s.results.useSessionMessages = id => {
+    requests.push(id)
+    return id === first ? {
+      data: { pages: [{ items: [
+        { message_id: '1', role: 'user', content: '合成第一条', recorded_at: createdAt },
+        { message_id: '2', role: 'assistant', content: '合成第二条', recorded_at: createdAt },
+      ] }] },
+      hasNextPage: true,
+      fetchNextPage: () => requests.push('messages-next'),
+    } : { data: { pages: [{ items: [] }] } }
   }
-  const nodes = s.nodes(), errors = nodes.filter(n => n.type === 'ErrorState')
-  assert.equal(errors.length, 3, '不合并或隐藏其他错误')
-  const statusError = errors.find(n => n.props.message.startsWith('接入状态读取失败'))
-  assert.ok(nodes.indexOf(statusError) < nodes.findIndex(n => n.props?.id === 'codex-setup-heading'), '状态提示替代通用提示，位于接入标题之前')
-  assert.ok(nodes.indexOf(statusError) < nodes.findIndex(n => n.type === 'Card'))
-  statusError.props.onRetry()
-  assert.deepEqual(s.retries, ['useAgentStatus'])
+
+  assert.equal(s.find(n => n.type === 'PageHeader').props.title, '会话记录')
+  assert.equal(s.find(n => n.type === 'time').props.dateTime, createdAt)
+  assert.equal(s.find(n => n.type === 'textarea'), undefined)
+  assert.deepEqual(requests, [])
+  const session = at => s.nodes().filter(n => n.type === 'button' && 'aria-expanded' in n.props)[at]
+  session(0).props.onClick()
+  const paragraphs = s.nodes().filter(n => n.type === 'p').map(n => n.props.children)
+  assert.deepEqual(paragraphs, ['合成第一条', '合成第二条'])
+  assert.equal(session(0).props['aria-expanded'], true)
+  assert(requests.every(id => id === first))
+  s.find(n => n.type === 'Button' && n.props.children.includes('加载更多会话')).props.onClick()
+  s.find(n => n.type === 'Button' && n.props.children.includes('加载更多原文')).props.onClick()
+  assert(requests.includes('sessions-next'))
+  assert(requests.includes('messages-next'))
+
+  session(1).props.onClick()
+  assert.equal(session(0).props['aria-expanded'], false)
+  assert.equal(s.find(n => n.type === 'p' && n.props.children === '合成第一条'), undefined)
+  assert.ok(s.find(n => n.type === 'p' && n.props.children === '这个会话暂无原文'))
 })
 
-for (const failed of [['useMemoryPages', 'useMemories'], ['useMemoryPages'], ['useMemories']]) {
-  test(`Journal ${failed.join(' + ')} 失败时只有一条错误，重试所有失败请求`, () => {
-    const s = setup('Journal')
-    for (const query of failed) Object.assign(s.results[query], { isError: true, error: new Error('请求失败 (500)') })
-    const errors = s.nodes().filter(n => n.type === 'ErrorState')
-    assert.equal(errors.length, 1)
-    assert.equal(errors[0].props.message.split('请求失败 (500)').length, 2, '同一错误消息只出现一次')
-    errors[0].props.onRetry()
-    assert.deepEqual(s.retries, failed)
-    assert.ok(s.find(n => n.props.children === 'synthetic original'))
-  })
-}
+test('会话或原文读取失败时重试对应请求，分页失败保留已加载的原文', () => {
+  const s = setup('Conversations')
+  s.results.useSessions = { isError: true }
+  s.find(n => n.type === 'ErrorState').props.onRetry()
+  assert.deepEqual(s.retries, ['useSessions'])
+  assert.equal(s.find(n => n.type === 'PageEmptyState'), undefined)
 
-test('测试结果收起时刷新操作仍在标题行，且独立刷新状态和会话', () => {
-  const s = setup('Settings')
-  const children = node => [].concat(node.props?.children ?? []).flat(Infinity)
-  const section = s.find(n => n.type === 'div' && children(n).some(child =>
-    child?.type === 'details' && children(child).some(item =>
-      item?.type === 'summary' && item.props.children === '测试结果')))
-  assert.ok(section)
-  const details = children(section).find(n => n?.type === 'details')
-  const refresh = children(section).find(n => n?.type === 'button' && children(n).includes('刷新结果'))
-  assert.equal(details.props.open, undefined, '默认收起')
-  assert.ok(refresh, '刷新按钮位于折叠区域之外，收起时仍可见')
-  refresh.props.onClick()
-  assert.deepEqual(s.retries, ['useAgentStatus', 'useSessions'])
-  assert.equal(details.props.open, undefined, '刷新不改变折叠状态')
+  const created_at = '2026-12-05T03:12:00Z'
+  s.results.useSessions = { data: { pages: [{ items: [{ session_id: 'a'.repeat(32), created_at }] }] } }
+  let nextRetries = 0
+  s.results.useSessionMessages = {
+    isError: true, isFetchNextPageError: true,
+    data: { pages: [{ items: [{ message_id: '1', role: 'user', content: '合成已加载原文', recorded_at: created_at }] }] },
+    fetchNextPage: () => nextRetries++,
+  }
+  s.find(n => n.type === 'button' && n.props['aria-expanded'] === false).props.onClick()
+  assert.ok(s.find(n => n.type === 'p' && n.props.children === '合成已加载原文'))
+  s.find(n => n.type === 'ErrorState').props.onRetry()
+  assert.equal(nextRetries, 1)
 })
 
-test('Journal 两个不同错误合并后仍能看到各自原因', () => {
-  const s = setup('Journal')
-  s.results.useMemoryPages = { isError: true, error: new Error('synthetic list failure') }
-  s.results.useMemories = { isError: true, error: new Error('synthetic open failure') }
-  const errors = s.nodes().filter(n => n.type === 'ErrorState')
-  assert.equal(errors.length, 1)
-  assert.match(errors[0].props.message, /synthetic list failure/)
-  assert.match(errors[0].props.message, /synthetic open failure/)
-  s.results.useMemoryPages = { data: { facts: [], episodes: [] } }
-  const remaining = s.nodes().filter(n => n.type === 'ErrorState')
-  assert.equal(remaining.length, 1)
-  assert.doesNotMatch(remaining[0].props.message, /synthetic list failure/)
-  remaining[0].props.onRetry()
-  assert.deepEqual(s.retries, ['useMemories'])
-  s.results.useMemories = { data: { facts: [] } }
-  assert.equal(s.nodes().filter(n => n.type === 'ErrorState').length, 0)
-})
-
-test('Dashboard 首次全部失败只显示一条错误，一次重试三个失败请求', () => {
+test('总览读取统计失败时提示并提供重试', () => {
   const s = setup('Dashboard')
-  s.results.useMemories = params => ({ isError: true, error: new Error('请求失败 (500)'),
-    refetch: () => s.retries.push(params.kind === 'outcomes' ? 'outcomes' : 'memories') })
-  s.results.useProfile = { isError: true, error: new Error('请求失败 (500)') }
+  s.results.useSpaceStats = { isError: true, error: new Error('请求失败 (500)') }
   const errors = s.nodes().filter(n => n.type === 'ErrorState')
   assert.equal(errors.length, 1)
   assert.equal(errors[0].props.message, '请求失败 (500)')
   errors[0].props.onRetry()
-  assert.deepEqual(s.retries, ['memories', 'outcomes', 'useProfile'])
+  assert.deepEqual(s.retries, ['useSpaceStats'])
 })
 
-test('Dashboard 辅助请求失败可重试，后台主请求失败不销毁输入草稿', () => {
+test('总览内容区只显示统计，不展示空间名或会话记录快捷按钮', () => {
   const s = setup('Dashboard')
-  s.results.useMemories = params => params.kind === 'outcomes'
-    ? { isError: true, error: new Error('synthetic outcomes failure'), refetch: () => s.retries.push('outcomes') }
-    : { data: { counts: { facts_live: 1, facts_outcomes: 0, facts_superseded: 0, episodes: 0 } } }
-  s.results.useProfile = { isError: true, error: new Error('synthetic profile failure') }
-  s.find(n => n.type === 'textarea').props.onChange({ target: { value: 'synthetic dashboard draft' } })
-  const errors = s.nodes().filter(n => n.type === 'ErrorState')
-  assert.equal(errors.length, 1)
-  assert.match(errors[0].props.message, /synthetic outcomes failure/)
-  assert.match(errors[0].props.message, /synthetic profile failure/)
-  errors[0].props.onRetry()
-  assert.deepEqual(s.retries, ['outcomes', 'useProfile'])
-  const previous = s.results.useMemories
-  s.results.useMemories = params => ({ ...previous(params), isError: true, error: new Error('synthetic refresh failure') })
-  assert.ok(s.find(n => n.type === 'textarea' && n.props.value === 'synthetic dashboard draft'))
-  assert.equal(s.nodes().filter(n => n.type === 'ErrorState').length, 1)
+  s.results.useCurrentSpace = () => assert.fail('总览仍在读取空间名')
+  s.results.useSpaceStats = { data: { current_fact_count: 0, historical_fact_count: 0, session_count: 0, message_count: 0 } }
+  assert.equal(s.find(n => n.type === 'PageHeader').props.title, '总览')
+  assert.equal(s.find(n => n.type === 'h1'), undefined)
+  assert.equal(s.find(n => n.type === 'Link'), undefined)
+  const cards = () => s.nodes().filter(n => n.type === 'StatCard').map(({ props }) => [props.label, props.value])
+  assert.deepEqual(cards(), [['当前事实', 0], ['历史事实', 0], ['会话数', 0], ['消息总数', 0]])
+
+  s.results.useSpaceStats = {
+    data: { current_fact_count: 4, historical_fact_count: 1, session_count: 3, message_count: 12 },
+    isError: true,
+    error: new Error('统计刷新失败'),
+  }
+  assert.deepEqual(cards(), [['当前事实', 4], ['历史事实', 1], ['会话数', 3], ['消息总数', 12]])
+  assert.equal(s.find(n => n.type === 'textarea'), undefined)
+  s.find(n => n.type === 'ErrorState').props.onRetry()
+  assert.deepEqual(s.retries, ['useSpaceStats'])
 })
 
 test('Profile 缓存读取失败提供独立重试', () => {
@@ -292,50 +268,6 @@ test('Profile 按协议栏目顺序展示，不依赖响应对象的键顺序', 
     ['基本信息', '目标与计划'])
 })
 
-test('设置草稿在已有策略刷新失败和恢复后保持，独立接入卡片不消失', () => {
-  const s = setup('Settings'), input = () => s.find(n => n.type === 'textarea' && n.props.placeholder)
-  input().props.onChange({ target: { value: 'synthetic unsaved draft' } })
-  s.render()
-  const identity = s.instance('CodexSetupCard')
-  s.results.usePolicy.isError = true; s.results.usePolicy.error = new Error('synthetic policy failure')
-  assert.equal(input()?.props.value, 'synthetic unsaved draft')
-  assert.equal(s.instance('CodexSetupCard'), identity)
-  s.results.usePolicy.isError = false
-  s.results.usePolicy.data = { ...s.results.usePolicy.data, policy: { extract_instruction: 'synthetic server update' } }
-  assert.equal(input().props.value, 'synthetic unsaved draft')
-})
-
-test('策略首次失败保留策略标题、明确失败原因和重试，不显示未加载的可编辑表单', () => {
-  const s = setup('Settings')
-  s.results.usePolicy = { isError: true, error: new Error('synthetic failure') }
-  assert.ok(s.find(n => n.type === 'input' && n.props.value?.startsWith('codex:')))
-    assert.ok(s.find(n => n.type === 'h2' && n.props.id === 'memory-policy-heading'))
-  const error = s.find(n => n.type === 'ErrorState')
-    assert.equal(error.props.message, '策略读取失败：synthetic failure')
-    assert.equal(s.find(n => n.type === 'textarea' && n.props.placeholder), undefined)
-  assert.equal(typeof error?.props.onRetry, 'function')
-  error.props.onRetry()
-  assert.deepEqual(s.retries, ['usePolicy'])
-})
-
-test('会话输入不依赖历史查询成功，失败及重试保留正文和会话选择', () => {
-  const s = setup('Conversations'), input = () => s.find(n => n.type === 'textarea')
-  input().props.onChange({ target: { value: 'synthetic conversation draft' } })
-  s.find(n => n.type === 'SessionPicker').props.onChange('synthetic-selected')
-  s.results.useMemoryPages = { isError: true, error: new Error('synthetic history failure') }
-  assert.equal(input()?.props.value, 'synthetic conversation draft')
-  assert.equal(s.find(n => n.type === 'SessionPicker').props.value, 'synthetic-selected')
-  s.results.useMemoryPages = { isLoading: true }
-  assert.equal(input()?.props.value, 'synthetic conversation draft')
-})
-
-test('关注点草稿在后台刷新失败后保留', () => {
-  const s = setup('Focus')
-  s.find(n => n.type === 'TagInput').props.onChange(['synthetic unsaved'])
-  s.results.useFocus.isError = true; s.results.useFocus.error = new Error('synthetic failure')
-  assert.equal(s.find(n => n.type === 'TagInput')?.props.tags[0], 'synthetic unsaved')
-})
-
 test('来源读取失败显示错误和当前查询重试，不冒充来源缺失', () => {
   const s = setup('Facts')
   s.find(n => n.type === 'button' && n.props['aria-label'] === '查看来源').props.onClick()
@@ -344,14 +276,6 @@ test('来源读取失败显示错误和当前查询重试，不冒充来源缺�
   assert.ok(error)
   error.props.onRetry()
   assert.deepEqual(s.retries, ['useSourceEpisodes'])
-})
-
-test('查看会话使用内部路由而非普通链接或硬编码部署前缀', () => {
-  const s = setup('Settings')
-  const link = s.find(n => n.type === 'Link' && n.props.to === '/conversations')
-  assert.ok(link)
-  assert.notEqual(link.props.reloadDocument, true)
-  assert.equal(s.find(n => n.type === 'a' && n.props.href?.includes('/ui/conversations')), undefined)
 })
 
 test('局部错误可被辅助技术识别，重新加载调用当前区域处理器', () => {
@@ -373,28 +297,6 @@ test('局部错误可被辅助技术识别，重新加载调用当前区域处�
   assert.equal(retries, 1)
 })
 
-for (const [page, query] of [['Focus', 'useFocus'], ['Health', 'useAudit']]) {
-  test(`${page} 首次读取失败提供当前查询重试，不展示空结果`, () => {
-    const s = setup(page)
-    s.results[query] = { isError: true, error: new Error('synthetic first failure') }
-    const error = s.find(n => n.type === 'ErrorState')
-    assert.ok(error)
-    error.props.onRetry()
-    assert.deepEqual(s.retries, [query])
-    assert.equal(s.find(n => n.type === 'PageEmptyState'), undefined)
-  })
-}
-
-test('设置保存失败保留草稿，后续服务器响应不能覆盖 dirty 输入', () => {
-  const s = setup('Settings'), input = () => s.find(n => n.type === 'textarea' && n.props.placeholder)
-  input().props.onChange({ target: { value: 'synthetic rejected write' } })
-  s.find(n => n.type === 'Button' && n.props.loading !== undefined).props.onClick()
-  const mutation = s.mutations.find(m => m.name === 'useSetPolicy')
-  mutation.args[1].onError(new Error('synthetic write failure'))
-  s.results.usePolicy.data = { ...s.results.usePolicy.data, policy: { extract_instruction: 'synthetic server value' } }
-  assert.equal(input().props.value, 'synthetic rejected write')
-})
-
 test('来源加载、成功空结果和成功原文分别呈现', () => {
   const s = setup('Facts')
   s.find(n => n.type === 'button' && n.props['aria-label'] === '查看来源').props.onClick()
@@ -405,14 +307,6 @@ test('来源加载、成功空结果和成功原文分别呈现', () => {
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '来源对话已不在库中(可能被删除了)。'))
   s.results.useSourceEpisodes = { data: { episodes: [{ id: 'synthetic-episode', content: 'synthetic provenance original', date: '2026-10-22', session_id: 'synthetic' }] } }
   assert.ok(s.find(n => n.type === 'p' && n.props.children === 'synthetic provenance original'))
-})
-
-test('接入状态失败不把未知会话数显示为零', () => {
-  const s = setup('Settings')
-  s.results.useAgentStatus = { isError: true, error: new Error('synthetic status failure') }
-  assert.ok(s.find(n => n.type === 'ErrorState' && n.props.message.includes('接入状态读取失败')))
-  // No numeric zero is rendered for an unavailable status (other cards have no counts).
-  assert.equal(s.nodes().some(n => n.type === 'span' && n.props.children === 0), false)
 })
 
 

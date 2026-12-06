@@ -11,7 +11,6 @@ const source = esbuild.buildSync({
       "export { default as Login } from './pages/Login'",
       "export { SpacePicker } from './components/SpacePicker'",
       "export { default as Layout } from './components/Layout'",
-      "export { SpaceSelectionDialog } from './components/SpaceSelectionDialog'",
       "export { SpaceCreationForm } from './components/SpaceCreationForm'",
       "export { useSpaces } from './hooks/queries'",
     ].join('\n'),
@@ -20,7 +19,7 @@ const source = esbuild.buildSync({
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
   define: { 'import.meta.env.VITE_API_BASE': '""' },
   loader: { '.css': 'empty' },
-  external: ['react', 'react-dom', 'react/jsx-runtime', 'react-router-dom', 'lucide-react', '@tanstack/react-query',
+  external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react', '@tanstack/react-query',
     '../components/ui', '../components/ThemeToggle', '../store/auth', '../hooks/queries',
     './LoginMemoryGraph', './LoginParticles', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', './ui'],
 }).outputFiles[0].text
@@ -39,18 +38,21 @@ function action(tree, label) {
   return nodes(tree).find(node => node.props?.onClick && text(node) === label)
 }
 
+const DEFAULT_SPACE_ID = 'd'.repeat(32)
+const account = { owner_id: 'synthetic-owner', default_space_id: DEFAULT_SPACE_ID }
+
 function setup(state = 'ready') {
-  const pageStates = { Login: [], SpacePicker: [], Layout: [], SpaceSelectionDialog: [], SpaceCreationForm: [] }
+  const pageStates = { Login: [], SpacePicker: [], Layout: [], SpaceCreationForm: [] }
   const logins = [], requests = [], selected = []
   let cursor = 0, states
-  let key = null, spaceId = null, epoch = 0, cleanup, spaceQuery, route = '/'
+  let key = null, spaceId = null, epoch = 0, cleanup, spaceQuery
   let spaces = { isPending: true, isFetching: true }
   let creation = {}
   const loginField = { value: '', focus() {} }
   const currentSession = () => ({ key, spaceId, epoch })
   const isCurrentSession = (session) => session.epoch === epoch
   const useAuth = (selector = (auth) => auth) => selector({
-    login(candidate) { logins.push(candidate); key = candidate; spaceId = null; epoch++ },
+    login(candidate, defaultSpaceId) { logins.push(candidate); key = candidate; spaceId = defaultSpaceId; epoch++ },
     logout() { key = null; spaceId = null; epoch++ },
     selectSpace(id) { selected.push(id); spaceId = id; epoch++ },
     spaceId, epoch,
@@ -58,12 +60,11 @@ function setup(state = 'ready') {
   useAuth.subscribe = () => {}
   const health = state === 'pending' ? { isPending: true } : state === 'error' ? { isError: true }
     : { data: { status: state } }
-  const Navigate = () => null
   const Outlet = () => null
   const controls = Object.fromEntries(['Button', 'Spinner', 'ErrorState'].map(name => [
     name, Object.defineProperty(() => null, 'name', { value: name }),
   ]))
-  let respond = async () => Response.json({ owner_id: 'synthetic-owner' })
+  let respond = async () => Response.json(account)
   const moduleData = { exports: {} }
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports,
@@ -91,8 +92,7 @@ function setup(state = 'ready') {
       }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
       if (name === '../hooks/queries') return { useHealth: () => health, useSpaces: moduleData.exports.useSpaces }
-      if (name === 'react-router-dom') return { Navigate, Outlet, useMatch: path => path === route }
-      if (name === 'react-dom') return { createPortal: element => element }
+      if (name === 'react-router-dom') return { Outlet, useMatch: () => null }
       if (name === '@tanstack/react-query') return {
         useQuery(options) { spaceQuery = options; return spaces },
         useMutation: ({ mutationFn }) => ({
@@ -130,14 +130,9 @@ function setup(state = 'ready') {
     return tree
   }
   const find = predicate => nodes(render()).find(predicate)
-  function dialog() {
-    const frame = nodes(render('Layout')).find(node => node.type === moduleData.exports.SpaceSelectionDialog)
-    return frame ? render('SpaceSelectionDialog', frame.props) : null
-  }
-  return { logins, requests, selected, Navigate, Outlet, render, dialog, currentSession,
-    setRoute(path) { route = path },
+  return { logins, requests, selected, Outlet, render, currentSession,
     creationForm() {
-      const form = nodes(dialog()).find(node => node.type === moduleData.exports.SpaceCreationForm)
+      const form = nodes(render('SpacePicker')).find(node => node.type === moduleData.exports.SpaceCreationForm)
       return form ? render('SpaceCreationForm', form.props) : null
     },
     respond(fn) { respond = fn },
@@ -162,11 +157,11 @@ function setup(state = 'ready') {
   }
 }
 
-test('验证前保持在登录页，验证成功后可以选择后续页的空间', async () => {
+test('验证前保持在登录页，验证成功后直接进入账号默认空间', async () => {
   const s = setup()
   assert(text(s.render()).includes('请使用此实例签发的 API Key 登录。'))
   assert.equal(s.submitButton().props.children, '进入控制台')
-  assert.equal(s.input().props.placeholder, '输入 API Key')
+  assert.equal(s.input().props.placeholder, '输入你的 API Key')
   assert.equal(s.input().props.required, true)
   assert.equal(Boolean(s.input().props.autoFocus), false)
   s.fillKey('   ')
@@ -183,7 +178,7 @@ test('验证前保持在登录页，验证成功后可以选择后续页的空�
   assert.equal(s.requests.length, 1)
   assert.equal(s.input().props.disabled, true)
   assert(text(s.render()).includes('正在验证 API Key'))
-  complete(Response.json({ owner_id: 'synthetic-owner' }))
+  complete(Response.json(account))
   await pending
   assert.deepEqual(s.logins, ['synthetic-authorized-key'])
   assert.deepEqual(s.requests.map(({ url, authorization }) => [url, authorization]), [
@@ -191,32 +186,18 @@ test('验证前保持在登录页，验证成功后可以选择后续页的空�
   ])
   s.clear()
   assert.equal(s.keyValue(), '')
-  assert.equal(s.input().props.type, 'password')
-  nodes(s.render()).find(node => node.props?.className === 'login-toggle-key').props.onClick()
   assert.equal(s.input().props.type, 'text')
+  assert.equal(s.input().props['data-masked'], 'true')
   nodes(s.render()).find(node => node.props?.className === 'login-toggle-key').props.onClick()
-  assert.equal(s.input().props.type, 'password')
+  assert.equal(s.input().props['data-masked'], undefined)
+  nodes(s.render()).find(node => node.props?.className === 'login-toggle-key').props.onClick()
+  assert.equal(s.input().props['data-masked'], 'true')
 
-  const first = 'a'.repeat(32)
-  const second = 'b'.repeat(32)
-  const created_at = '2026-01-01T00:00:00Z'
-  s.respond(async url => url === '/v1/spaces'
-    ? Response.json({ items: [{ space_id: first, name: '空间10', created_at }], next_cursor: 'page_2' })
-    : Response.json({ items: [{ space_id: second, name: '空间2', created_at }], next_cursor: null }))
-  await s.loadSpaces()
-  assert.deepEqual(s.requests.slice(1).map(({ url, authorization }) => [url, authorization]), [
-    ['/v1/spaces', 'Bearer synthetic-authorized-key'],
-    ['/v1/spaces?cursor=page_2', 'Bearer synthetic-authorized-key'],
-  ])
-  assert.equal(s.dialog().type, 'dialog')
-  const list = nodes(s.dialog()).find(node => node.type === 'ul')
-  assert.deepEqual(nodes(list).filter(node => node.type === 'button').map(text), ['空间2', '空间10'])
-  assert.equal(nodes(s.dialog()).some(node => node.props?.title), false)
-  assert(text(s.dialog()).endsWith('新建空间退出登录'))
-  action(s.dialog(), '空间2').props.onClick()
-  assert.deepEqual(s.selected, [second])
-  assert.equal(s.dialog(), null)
-  assert(nodes(s.render('Layout')).some(node => node.type === s.Outlet))
+  assert.equal(s.currentSession().spaceId, DEFAULT_SPACE_ID)
+  assert.deepEqual(s.selected, [])
+  const layout = nodes(s.render('Layout'))
+  assert(layout.some(node => node.type === s.Outlet))
+  assert.equal(layout.some(node => node.type === 'dialog' || node.type?.name === 'SpacePicker'), false)
 })
 
 test('区分服务检查中与不可用', () => {
@@ -224,7 +205,7 @@ test('区分服务检查中与不可用', () => {
   for (const state of ['error', 'unready']) {
     const s = setup(state)
     assert(text(s.render()).includes('服务暂未就绪，请检查服务连接。'))
-    assert.equal(s.input().props.placeholder, '输入 API Key')
+    assert.equal(s.input().props.placeholder, '输入你的 API Key')
   }
 })
 
@@ -246,6 +227,10 @@ for (const [name, respond, message, invalidKey] of [
   ['网络中断', async () => { throw new TypeError('offline') },
     '暂时无法验证 API Key，请检查服务连接后重试。', false],
   ['响应缺少账号', async () => Response.json({}),
+    '暂时无法验证 API Key，请检查服务连接后重试。', false],
+  ['响应缺少默认空间', async () => Response.json({ owner_id: 'synthetic-owner' }),
+    '暂时无法验证 API Key，请检查服务连接后重试。', false],
+  ['响应的默认空间标识无效', async () => Response.json({ ...account, default_space_id: '../../spaces' }),
     '暂时无法验证 API Key，请检查服务连接后重试。', false],
 ]) {
   test(`${name}时留在登录页并显示对应错误`, async () => {
@@ -273,7 +258,7 @@ test('密钥格式错误时在本地提示，卸载后迟到的验证结果不�
   const pending = s.submit()
   s.unmount()
   assert.equal(s.requests[0].signal.aborted, true)
-  complete(Response.json({ owner_id: 'synthetic-owner' }))
+  complete(Response.json(account))
   await pending
   assert.deepEqual(s.logins, [])
 })
@@ -289,98 +274,65 @@ test('空间选择器区分正在加载、空列表和读取失败', () => {
   assert(text(s.render('SpacePicker')).includes('重试读取空间'))
 })
 
-test('登录后先进入总览地址，弹窗展示空间加载和重试', () => {
-  const s = setup()
-  s.setRoute('/facts')
-  const redirect = s.render('Layout')
-  assert.equal(redirect.type, s.Navigate)
-  assert.equal(redirect.props.to, '/')
-  assert.equal(redirect.props.replace, true)
-
-  s.setRoute('/')
-  const shows = (prop, value) => nodes(s.dialog()).some(node => node.props?.[prop] === value)
-  assert(text(s.dialog()).includes('选择记忆空间'))
-  assert(shows('label', '正在读取记忆空间…'))
-  assert.equal(nodes(s.render('Layout')).some(node => node.type === s.Outlet), false)
-
-  let retries = 0
-  s.setSpaces({ isError: true, refetch() { retries++ } })
-  const error = nodes(s.dialog()).find(node => node.props?.message === '读取记忆空间失败。')
-  error.props.onRetry()
-  assert.equal(retries, 1)
-  assert.equal(s.creationForm(), null)
-})
-
-test('首次登录且没有空间时直接创建，成功后进入总览', async () => {
-  const s = setup()
-  s.fillKey('synthetic-key')
-  await s.submit()
-  s.setSpaces({ data: [] })
-  const spaceId = 'a'.repeat(32)
-  s.respond(async () => Response.json({ space_id: spaceId, name: '首个空间' }, { status: 201 }))
-
-  assert.equal(s.creationForm().type, 'form')
-  assert.equal(action(s.creationForm(), '取消创建'), undefined)
-  const nameInput = nodes(s.creationForm()).find(node => node.type === 'input')
-  assert.equal(nameInput.props.placeholder, undefined)
-  assert.equal(nameInput.props.autoComplete, 'off')
-  assert.equal(nodes(s.creationForm()).some(node => node.props?.title), false)
-  assert(text(s.creationForm()).endsWith('退出登录创建并进入'))
-  nameInput.props.onChange({ target: { value: ' 首个空间 ' } })
-  await s.creationForm().props.onSubmit({ preventDefault() {} })
-  assert.deepEqual(s.selected, [spaceId])
-  assert.equal(s.dialog(), null)
-  assert(nodes(s.render('Layout')).some(node => node.type === s.Outlet))
-  const request = s.requests.at(-1)
-  assert.equal(request.url, '/v1/spaces')
-  assert.equal(request.method, 'POST')
-  assert.deepEqual(JSON.parse(request.body), { name: '首个空间' })
-})
-
-test('已有空间时可切到创建表单，失败保留名称，随后返回列表或退出', async () => {
-  const s = setup()
-  s.fillKey('synthetic-key')
-  await s.submit()
-  s.setSpaces({ data: [{ space_id: 'a'.repeat(32), name: '已有空间' }] })
-  assert(action(s.dialog(), '已有空间'))
-  assert.equal(s.creationForm(), null)
-  action(s.dialog(), '新建空间').props.onClick()
-  const actions = nodes(s.creationForm()).filter(node => ['button', 'submit'].includes(node.props?.type))
-  assert.deepEqual(actions.map(text), ['取消创建', '创建并进入'])
-  const nameInput = () => nodes(s.creationForm()).find(node => node.type === 'input')
-  nameInput().props.onChange({ target: { value: '另一个空间' } })
-  s.respond(async () => Response.json({ code: 'test_failure', detail: '创建失败' }, { status: 503 }))
-  await s.creationForm().props.onSubmit({ preventDefault() {} })
-  assert.equal(nameInput().props.value, '另一个空间')
-  assert(text(s.creationForm()).includes('创建失败'))
-  assert.deepEqual(s.selected, [])
-  action(s.creationForm(), '取消创建').props.onClick()
-  assert.equal(s.currentSession().key, 'synthetic-key')
-  assert(action(s.dialog(), '已有空间'))
-  action(s.dialog(), '退出登录').props.onClick()
-  assert.equal(s.currentSession().key, null)
-})
-
-test('空间弹窗按拼音和英文字母排序，同名空间先显示较早创建的', async () => {
+test('空间下拉框从接口分页读取，按名称和创建时间展示并直接切换', async () => {
   const s = setup()
   s.fillKey('synthetic-key')
   await s.submit()
   const earlier = '2026-01-01T00:00:00Z'
   const later = '2026-01-02T00:00:00Z'
-  const data = [
-    { space_id: 'a'.repeat(32), name: '上海', created_at: earlier },
-    { space_id: 'b'.repeat(32), name: '北京', created_at: later },
-    { space_id: 'c'.repeat(32), name: 'Beta', created_at: earlier },
-    { space_id: 'd'.repeat(32), name: '北京', created_at: earlier },
-    { space_id: 'e'.repeat(32), name: 'Alpha', created_at: later },
-  ]
-  s.setSpaces({ data: Object.freeze(data) })
-  const list = nodes(s.dialog()).find(node => node.type === 'ul')
-  const rows = nodes(list).filter(node => node.type === 'li')
-  assert.deepEqual(rows.filter(row => ['北京', '上海'].includes(text(row))).map(row => row.key), [
-    data[3].space_id, data[1].space_id, data[0].space_id,
+  const existing = { space_id: DEFAULT_SPACE_ID, name: '北京', created_at: later }
+  const other = { space_id: 'a'.repeat(32), name: '北京', created_at: earlier }
+  const last = { space_id: 'b'.repeat(32), name: '上海', created_at: earlier }
+  s.respond(async url => url === '/v1/spaces'
+    ? Response.json({ items: [existing, last], next_cursor: 'page_2' })
+    : Response.json({ items: [other], next_cursor: null }))
+  await s.loadSpaces()
+  assert.deepEqual(s.requests.slice(1).map(({ url, authorization }) => [url, authorization]), [
+    ['/v1/spaces', 'Bearer synthetic-key'],
+    ['/v1/spaces?cursor=page_2', 'Bearer synthetic-key'],
   ])
-  assert.deepEqual(rows.map(text).filter(name => ['Alpha', 'Beta'].includes(name)), ['Alpha', 'Beta'])
+  const picker = s.picker()
+  const options = nodes(picker).filter(node => node.type === 'option' && node.props.value)
+  assert.deepEqual(options.map(node => node.props.value), [other.space_id, existing.space_id, last.space_id])
+  assert.equal(picker.props.value, DEFAULT_SPACE_ID)
+  picker.props.onChange({ target: { value: '' } })
+  assert.deepEqual(s.selected, [])
+  picker.props.onChange({ target: { value: other.space_id } })
+  assert.deepEqual(s.selected, [other.space_id])
+  assert.equal(s.currentSession().spaceId, other.space_id)
+})
+
+test('空间新建表单在页面内展开，失败保留名称，成功后进入新空间', async () => {
+  const s = setup()
+  s.fillKey('synthetic-key')
+  await s.submit()
+  s.setSpaces({ data: [{ space_id: DEFAULT_SPACE_ID, name: 'default' }] })
+  assert.equal(s.creationForm(), null)
+  action(s.render('SpacePicker'), '新建空间').props.onClick()
+  assert.equal(nodes(s.render('SpacePicker')).some(node => node.type === 'dialog'), false)
+  assert.equal(s.creationForm().type, 'form')
+  const nameInput = () => nodes(s.creationForm()).find(node => node.type === 'input')
+  assert.equal(nameInput().props.placeholder, undefined)
+  assert.equal(nameInput().props.autoComplete, 'off')
+  assert.equal(nodes(s.creationForm()).some(node => node.props?.title), false)
+  nameInput().props.onChange({ target: { value: ' 另一个空间 ' } })
+  s.respond(async () => Response.json({ code: 'test_failure', detail: '创建失败' }, { status: 503 }))
+  await s.creationForm().props.onSubmit({ preventDefault() {} })
+  assert.equal(nameInput().props.value, ' 另一个空间 ')
+  assert(text(s.creationForm()).includes('创建失败'))
+  assert.deepEqual(s.selected, [])
+
+  const spaceId = 'a'.repeat(32)
+  s.respond(async () => Response.json({ space_id: spaceId, name: '另一个空间' }, { status: 201 }))
+  await s.creationForm().props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(s.selected, [spaceId])
+  const request = s.requests.at(-1)
+  assert.equal(request.url, '/v1/spaces')
+  assert.equal(request.method, 'POST')
+  assert.deepEqual(JSON.parse(request.body), { name: '另一个空间' })
+
+  action(s.creationForm(), '取消创建').props.onClick()
+  assert.equal(s.creationForm(), null)
 })
 
 test('空间分页返回无效的创建时间时报告错误', async () => {
@@ -400,4 +352,68 @@ test('空间分页返回相同的游标时报告错误', async () => {
   s.respond(async () => Response.json({ items: [], next_cursor: 'repeated' }))
   await assert.rejects(s.loadSpaces(), { status: 502 })
   assert.equal(s.requests.length, 3)
+})
+
+test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面', () => {
+  const routeBundle = esbuild.buildSync({
+    stdin: {
+      contents: [
+        "export { default as App } from './App'",
+        "export { Sidebar } from './components/Sidebar'",
+      ].join('\n'),
+      resolveDir: path.resolve(__dirname, '../src'),
+    },
+    bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react',
+      './components/Layout', './store/auth', './pages/*', './ui'],
+  }).outputFiles[0].text
+  const Routes = () => null, Route = () => null, Navigate = () => null, NavLink = () => null, Dashboard = () => null
+  let epoch = 1
+  const mod = { exports: {} }
+  vm.runInNewContext(routeBundle, {
+    module: mod, exports: mod.exports, document: { documentElement: {} },
+    require(name) {
+      if (name === 'react') return { ...React, useEffect() {} }
+      if (name === 'react-router-dom') return { Routes, Route, Navigate, NavLink }
+      if (name === './store/auth') return { useAuth: selector => selector({ apiKey: 'synthetic-key', epoch }) }
+      if (name === './pages/Dashboard') return Dashboard
+      if (name === './ui') return { cx: (...parts) => parts.filter(Boolean).join(' ') }
+      if (name === 'lucide-react' || name === './components/Layout' || name.startsWith('./pages/')) {
+        return new Proxy(() => null, { get: () => () => null })
+      }
+      return require(name)
+    },
+  })
+  const firstTree = mod.exports.App()
+  const oldLayoutKey = firstTree.props.children[0].props.element.key
+  epoch = 2
+  const secondTree = mod.exports.App()
+  assert.notEqual(secondTree.props.children[0].props.element.key, oldLayoutKey)
+
+  const appRoutes = nodes(secondTree).filter(node => node.type === Route)
+  const childPaths = appRoutes.filter(route => route.props.path && !['/login', '*'].includes(route.props.path)).map(route => route.props.path)
+  assert.deepEqual(childPaths, [
+    'dashboard', 'conversations', 'facts', 'timeline', 'ask', 'operations', 'profile', 'graph', 'settings',
+  ])
+  assert(appRoutes.some(route => route.props.path === 'dashboard' && route.props.element.type === Dashboard))
+  assert.equal(appRoutes.some(route => route.props.index), false)
+  const redirects = appRoutes.filter(route => ['/login', '*'].includes(route.props.path))
+  assert.equal(redirects.length, 2)
+  for (const redirect of redirects) {
+    assert.equal(redirect.props.element.type, Navigate)
+    assert.equal(redirect.props.element.props.to, '/dashboard')
+    assert.equal(redirect.props.element.props.replace, true)
+  }
+  const navLinks = nodes(mod.exports.Sidebar({ open: false, onClose() {} })).filter(node => node.type === NavLink)
+  assert.deepEqual(navLinks.map(link => [link.props.to, text(link)]), [
+    ['/dashboard', '总览'],
+    ['/conversations', '会话记录'],
+    ['/facts', '事实管理'],
+    ['/timeline', '时间线'],
+    ['/ask', '记忆问答'],
+    ['/operations', '写入任务'],
+    ['/profile', '用户画像'],
+    ['/graph', '关系图谱'],
+    ['/settings', '空间设置'],
+  ])
 })

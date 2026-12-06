@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from ...adapters.runtime import UuidGenerator
 from ...domain.ids import SpaceId
 from ...domain.space import Space
+from ...domain.time import utc_datetime
 from ..auth import AuthorizedStorage, OwnerDependency
 from ..dependencies import ClockDependency, require_empty_body, require_json
 from ..errors import problem_responses
@@ -20,6 +21,7 @@ from .schemas import (
     SpacePage,
     SpacePatchBody,
     SpaceResponse,
+    SpaceStatsResponse,
 )
 
 router = APIRouter(
@@ -80,6 +82,20 @@ async def get_space(space_id: ResourceId, storage: AuthorizedStorage) -> SpaceRe
     """读取所属空间的元数据。"""
     async with storage.session(SpaceId(space_id)) as reader:
         return SpaceResponse.from_space(await reader.get_space())
+
+
+@router.get(
+    "/{space_id}/stats", operation_id="getSpaceStats", responses=problem_responses(404)
+)
+async def get_space_stats(
+    space_id: ResourceId, storage: AuthorizedStorage, clock: ClockDependency
+) -> SpaceStatsResponse:
+    """读取所属空间的事实、会话和原文总数。"""
+    reference_time = utc_datetime(clock.now()).timestamp()
+    stats = await storage.get_space_stats(
+        SpaceId(space_id), reference_time=reference_time
+    )
+    return SpaceStatsResponse.model_validate(stats, from_attributes=True)
 
 
 @router.patch(

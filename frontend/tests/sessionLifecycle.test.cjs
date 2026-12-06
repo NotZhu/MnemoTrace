@@ -46,9 +46,7 @@ function setup(options = {}) {
     ...moduleData.exports, calls,
     respond: next => { handler = next },
     login: key => {
-      const auth = moduleData.exports.useAuth.getState()
-      auth.login(key)
-      if (moduleData.exports.useAuth.getState().apiKey) auth.selectSpace('synthetic-space')
+      moduleData.exports.useAuth.getState().login(key, 'synthetic-space')
     },
     logout: () => moduleData.exports.useAuth.getState().logout(),
   }
@@ -67,62 +65,32 @@ test('string and message array use the same remember endpoint', async () => {
   assert.equal(batch.session_id, 's')
 })
 
-const transitions = {
-  logout: s => s.logout(),
-  'A to B': s => s.login('synthetic-B'),
-  'A logout A': s => { s.logout(); s.login('synthetic-A') },
-  'A B A': s => { s.login('synthetic-B'); s.login('synthetic-A') },
-  'same key login': s => s.login('synthetic-A'),
-}
-
-for (const phase of ['response', 'body']) {
-  for (const [name, transition] of Object.entries(transitions)) {
-    test(`export during ${phase}: ${name} discards the old download`, async () => {
-      const s = setup(), paused = deferred(), entered = deferred()
-      s.login('synthetic-A')
-      const response = { ok: true, status: 200, blob: async () => {
-        if (phase === 'body') { entered.resolve(); await paused.promise }
-        return new Blob(['synthetic private memory'])
-      } }
-      s.respond(async () => {
-        if (phase === 'response') { entered.resolve(); await paused.promise }
-        return response
-      })
-      const pending = s.api.exportDownload('synthetic', true)
-      await entered.promise
-      transition(s)
-      paused.resolve()
-      await assert.rejects(pending, error => error instanceof s.StaleSessionError && error instanceof s.ApiError && error.status === 409)
-      assert.equal(s.calls.urls.length, 0)
-      assert.equal(s.calls.clicks.length, 0)
-    })
-  }
-}
-
 test('login and logout atomically publish a new in-memory session, including invalid and same-key login', () => {
   const s = setup(), observed = []
   assert.equal(s.currentSession().epoch, 0)
-  s.useAuth.subscribe(state => observed.push({ key: state.apiKey, epoch: state.epoch }))
-  s.useAuth.getState().login('synthetic-A')
+  s.useAuth.subscribe(state => observed.push({ key: state.apiKey, spaceId: state.spaceId, epoch: state.epoch }))
+  s.useAuth.getState().login('synthetic-A', 'a'.repeat(32))
   const first = s.currentSession()
-  s.useAuth.getState().login('synthetic-A')
+  s.useAuth.getState().login('synthetic-A', 'b'.repeat(32))
   assert.equal(s.isCurrentSession(first), false)
-  s.useAuth.getState().login('invalid\nkey')
+  s.useAuth.getState().login('invalid\nkey', 'a'.repeat(32))
   s.logout()
   s.logout()
   assert.deepEqual(observed, [
-    { key: 'synthetic-A', epoch: 1 }, { key: 'synthetic-A', epoch: 2 },
-    { key: null, epoch: 3 }, { key: null, epoch: 4 }, { key: null, epoch: 5 },
+    { key: 'synthetic-A', spaceId: 'a'.repeat(32), epoch: 1 },
+    { key: 'synthetic-A', spaceId: 'b'.repeat(32), epoch: 2 },
+    { key: null, spaceId: null, epoch: 3 }, { key: null, spaceId: null, epoch: 4 }, { key: null, spaceId: null, epoch: 5 },
   ])
   assert.equal(first.key, 'synthetic-A')
   assert.equal(first.epoch, 1)
 })
 
-for (const method of ['memories', 'exportDownload']) {
+for (const method of ['memories', 'sessions']) {
   for (const outcome of [200, 401, 500, 'network-error']) {
     test(`${method}: old ${outcome} response after same-key relogin is stale and cannot log out`, async () => {
       const s = setup(), pendingResponse = deferred()
       s.login('synthetic-A')
+      if (method === 'sessions') s.useAuth.getState().selectSpace('a'.repeat(32))
       s.respond(() => pendingResponse.promise)
       const pending = s.api[method]()
       s.logout()
@@ -137,6 +105,47 @@ for (const method of ['memories', 'exportDownload']) {
     })
   }
 }
+
+test('会话列表和原文请求使用空间级路径及服务器游标', async () => {
+  const s = setup()
+  const space = 'a'.repeat(32), session = 'b'.repeat(32), message = 'c'.repeat(32)
+  const createdAt = '2026-12-05T03:12:00Z'
+  s.login('synthetic-A')
+  s.useAuth.getState().selectSpace(space)
+  s.respond(async () => Response.json({ items: [{ session_id: session, created_at: createdAt }], next_cursor: 'page_2' }))
+  const list = await s.api.sessions({ limit: 30 })
+  assert.equal(list.items[0].session_id, session)
+  await s.api.sessions({ cursor: list.next_cursor, limit: 30 }).then(
+    () => assert.fail('重复游标应被拒绝'),
+    error => assert.equal(error.status, 502),
+  )
+  s.respond(async () => Response.json({ items: [
+    { message_id: message, session_id: session, role: 'user', content: '合成原文', recorded_at: createdAt },
+  ], next_cursor: null }))
+  const messages = await s.api.sessionMessages(session, { cursor: 'message_page_2', limit: 30 })
+  assert.equal(messages.items[0].content, '合成原文')
+  assert.deepEqual(s.calls.requests.map(({ url }) => url), [
+    `/v1/spaces/${space}/sessions?limit=30`,
+    `/v1/spaces/${space}/sessions?cursor=page_2&limit=30`,
+    `/v1/spaces/${space}/sessions/${session}/messages?cursor=message_page_2&limit=30`,
+  ])
+  assert.ok(s.calls.requests.every(({ init }) => init.headers.get('Authorization') === 'Bearer synthetic-A'))
+  await assert.rejects(s.api.sessionMessages('invalid/path'), { status: 422 })
+  assert.equal(s.calls.requests.length, 3)
+  await assert.rejects(s.api.sessionMessages('d'.repeat(32)), { status: 502 })
+})
+
+test('切换空间取消旧会话原文请求，迟到响应无法返回', async () => {
+  const s = setup(), response = deferred()
+  s.login('synthetic-A')
+  s.useAuth.getState().selectSpace('a'.repeat(32))
+  s.respond(() => response.promise)
+  const pending = s.api.sessionMessages('b'.repeat(32))
+  s.useAuth.getState().selectSpace('c'.repeat(32))
+  assert.equal(s.calls.requests[0].init.signal.aborted, true)
+  response.resolve(Response.json({ items: [], next_cursor: null }))
+  await assert.rejects(pending, s.StaleSessionError)
+})
 
 for (const outcome of ['json', 'json-error', 'error-detail', 'error-detail-rejection']) {
   test(`JSON body ${outcome} cannot cross a same-key login`, async () => {
@@ -207,61 +216,6 @@ test('current JSON errors retain server details, invalid JSON fallback and netwo
   s.respond(async () => ({ ok: true, status: 204 }))
   assert.equal(await s.api.memories(), undefined)
 })
-
-for (const sensitive of [false, true]) {
-  test(`normal export sensitive=${sensitive} sends the original key and releases its URL`, async () => {
-    const s = setup(), blob = new Blob(['synthetic memory'])
-    s.login('synthetic-A')
-    s.respond(async () => ({ ok: true, status: 200, blob: async () => blob }))
-    await s.api.exportDownload('synthetic', sensitive)
-    const [{ url, init }] = s.calls.requests
-    assert.equal(new URL(url, 'http://test').searchParams.get('include_sensitive'), String(sensitive))
-    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-A')
-    assert.equal(s.calls.urls[0], blob)
-    assert.deepEqual(s.calls.clicks, ['mnemotrace_synthetic_export.json'])
-    assert.equal(s.calls.removed, 1)
-    assert.deepEqual(s.calls.revoked, ['blob:synthetic'])
-  })
-}
-
-for (const stage of ['onElement', 'onAppend', 'onClick']) {
-  test(`download failure at ${stage} still releases the URL and removes any element`, async () => {
-    const failure = new Error('synthetic DOM failure')
-    const s = setup({ [stage]: () => { throw failure } })
-    s.login('synthetic-A')
-    s.respond(async () => ({ ok: true, status: 200, blob: async () => new Blob(['synthetic']) }))
-    await assert.rejects(s.api.exportDownload(), error => error === failure)
-    assert.equal(s.calls.clicks.length, 0)
-    assert.equal(s.calls.removed, stage === 'onElement' ? 0 : 1)
-    assert.deepEqual(s.calls.revoked, ['blob:synthetic'])
-  })
-}
-
-test('a session change after URL creation cancels the click and releases resources', async () => {
-  const s = setup({ onCreate: () => s.login('synthetic-A') })
-  s.login('synthetic-A')
-  s.respond(async () => ({ ok: true, status: 200, blob: async () => new Blob(['synthetic']) }))
-  await assert.rejects(s.api.exportDownload(), error => error instanceof s.StaleSessionError)
-  assert.equal(s.calls.clicks.length, 0)
-  assert.equal(s.calls.removed, 1)
-  assert.deepEqual(s.calls.revoked, ['blob:synthetic'])
-})
-
-for (const stale of [false, true]) {
-  test(`Blob read failure stale=${stale} has no URL to release`, async () => {
-    const s = setup(), body = deferred(), entered = deferred(), failure = new Error('synthetic Blob failure')
-    s.login('synthetic-A')
-    s.respond(async () => ({ ok: true, status: 200, blob: () => { entered.resolve(); return body.promise } }))
-    const pending = s.api.exportDownload()
-    await entered.promise
-    if (stale) s.login('synthetic-A')
-    body.reject(failure)
-    await assert.rejects(pending, error => stale ? error instanceof s.StaleSessionError : error === failure)
-    assert.equal(s.calls.urls.length, 0)
-    assert.deepEqual(s.calls.revoked, [])
-  })
-}
-
 
 test('memory browse forwards cancellation and the complete browsing context to fetch', async () => {
   const s = setup(), controller = new AbortController()

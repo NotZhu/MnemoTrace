@@ -12,7 +12,7 @@ from psycopg.rows import TupleRow, args_row
 from psycopg_pool import AsyncConnectionPool
 
 from ...domain.ids import SpaceId
-from ...domain.space import Space
+from ...domain.space import Space, SpaceStats
 from ...ports.storage import (
     CommitOutcomeUnknown,
     LastSpaceRequired,
@@ -151,6 +151,16 @@ class PostgresStorage:
                 (self._owner_id, after_id, limit),
             )
             return await cursor.fetchall()
+
+    async def get_space_stats(
+        self, space_id: SpaceId, *, reference_time: float
+    ) -> SpaceStats:
+        """授权目标空间并从一致快照读取统计。"""
+        async with (
+            self._transaction(write=False) as conn,
+            self._authorized_session(conn, space_id, write=False) as reader,
+        ):
+            return await reader.get_space_stats(reference_time=reference_time)
 
     async def update_space(
         self,
