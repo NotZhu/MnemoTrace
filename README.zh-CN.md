@@ -119,7 +119,7 @@ flowchart LR
 
    脚本写入合成消息，验证召回证据可以追溯到原文，并清理本次创建的验收空间。成功运行后会输出 `HTTP smoke test passed; test space removed.` 如果修改了 API 端口，用 `--base-url` 指定实际地址。
 
-部署后可打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)，使用上一步签发的 API Key 登录。API 通过同一地址的 `/v1/` 访问。生产部署、备份、密钥轮换和故障排查见[自托管部署与运维](deploy/README.md)。
+部署后打开 [MnemoTrace 控制台](http://127.0.0.1:3000/facts)，使用上一步签发的 API Key 登录。Nginx 托管页面并转发控制台发出的同源 `/v1/` 请求。SDK 和脚本用 Bearer API Key 直连 [8000 端口的 API](http://127.0.0.1:8000/v1/me)。生产部署、备份、密钥轮换和故障排查见[自托管部署与运维](deploy/README.md)。
 
 ## 调用 API
 

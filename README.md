@@ -173,9 +173,10 @@ endpoint.
    run prints `HTTP smoke test passed; test space removed.` If you changed the
    API port, pass the actual address with `--base-url`.
 
-Open the [MnemoTrace console](http://127.0.0.1:8000/) and sign in with the issued API key.
-The API is available under `/v1/` on the same address. For production
-deployment, backups, key rotation, and troubleshooting, see the
+Open the [MnemoTrace console](http://127.0.0.1:3000/facts) and sign in with the issued API key.
+Nginx serves the console and proxies its same-origin `/v1/` requests. SDKs and scripts
+call the [API on port 8000](http://127.0.0.1:8000/v1/me) with a Bearer API key.
+For production deployment, backups, key rotation, and troubleshooting, see the
 [self-hosting guide](deploy/README.md).
 
 ## Use the API

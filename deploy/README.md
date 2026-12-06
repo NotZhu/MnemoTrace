@@ -4,9 +4,9 @@
 
 ## 部署构成
 
-[Compose](compose.yaml) 依次启动 PostgreSQL、运行 `migrate` 迁移任务，再启动 `api` 和 `worker`。`admin` 用于按需管理 API 密钥。四个应用进程使用 `MNEMOTRACE_POSTGRES_DSN`。API 镜像同时构建并托管控制台，宿主机端口可通过 `MNEMOTRACE_HTTP_PORT` 修改。
+[Compose](compose.yaml) 依次启动 PostgreSQL、运行 `migrate` 迁移任务，再启动 `api` 和 `worker`。API 就绪后启动 `console`，由 Nginx 托管控制台页面并将 `/v1/` 和 `/readyz` 转发至 `api:8000`。`admin` 用于按需管理 API 密钥。迁移、API、worker 和密钥管理进程使用 `MNEMOTRACE_POSTGRES_DSN`。
 
-部署后打开 [MnemoTrace 控制台](http://127.0.0.1:8000/)。使用实例签发的 API Key 登录后，控制台直接打开账号默认空间的总览。进入「空间设置」可切换空间，或展开表单新建空间。HTTP API 通过同一地址的 `/v1/` 访问。
+部署后打开 [MnemoTrace 控制台](http://127.0.0.1:3000/facts)，用实例签发的 API Key 登录。登录后可从空间选择器切换空间，或进入「空间设置」新建空间。SDK、CLI 和脚本用 Bearer API Key 访问 [8000 端口下的 `/v1/`](http://127.0.0.1:8000/v1/me)。两个端口都绑定 `127.0.0.1`，可分别用 `MNEMOTRACE_CONSOLE_PORT` 和 `MNEMOTRACE_HTTP_PORT` 修改。
 
 需要 Docker Compose 2.30.0 或以上版本，以支持模型配置文件的 `env_file.format: raw`。在宿主机运行验收脚本时还需要 `uv`。 [Compose 配置参考](https://docs.docker.com/reference/compose-file/services/#format)
 
@@ -14,14 +14,14 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| 根目录 `.env` | 填写应用数据库账号的随机十六进制密码 `MNEMOTRACE_DB_PASSWORD`。可以用 `openssl rand -hex 32` 生成。此文件也可配置 API 端口等运行参数。 [数据库配置模板](.env.example) |
+| 根目录 `.env` | 填写应用数据库账号的随机十六进制密码 `MNEMOTRACE_DB_PASSWORD`。可以用 `openssl rand -hex 32` 生成。此文件也配置控制台和 API 的宿主机端口等运行参数。 [配置模板](.env.example) |
 | `deploy/.env.models` | 配置补全和嵌入模型，可按需启用重排。API 和写入进程使用此文件配置模型服务。 [模型配置模板](.env.models.example) · [模型配置参考](../docs/reference/model-configuration.md) |
 
 首次部署使用空数据库卷。Compose 构建含 pgvector、PGroonga 和 Groonga 英文词干插件的 PostgreSQL 18 镜像。数据库容器创建 `mnemotrace_local` 数据库，初始化 `vector`、`btree_gist` 和 `pgroonga` 扩展，创建非超级用户 `mnemotrace_app`，将 `mnemotrace` schema 交给该账号，并清除 PostgreSQL 初始化管理员的临时口令。应用账号通过 SCRAM 登录。数据库管理员通过容器内 Unix socket 使用 peer 认证。 [数据库镜像](Dockerfile.postgres) · [初始化脚本](init-postgres.sql)
 
 初始化时会撤销 `PUBLIC` 对底层 Groonga 命令函数的默认执行权限。底层命令可以直接访问事实索引，应由数据库管理员使用。 [PGroonga 授权脚本](restrict-pgroonga.sql)
 
-数据库镜像默认命名为 `<Compose 项目名>-db`。需要在同一项目构建多个数据库版本时，用 `MNEMOTRACE_POSTGRES_IMAGE` 为各版本指定独立标签。 [数据库配置模板](.env.example)
+数据库和控制台镜像默认命名为 `<Compose 项目名>-db` 和 `<Compose 项目名>-console`。需要在同一项目保留多个版本时，分别用 `MNEMOTRACE_POSTGRES_IMAGE` 和 `MNEMOTRACE_CONSOLE_IMAGE` 设置独立标签。 [配置模板](.env.example)
 
 API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接的时限，接受正整数秒，默认 3 秒。新建数据库连接时使用 DSN 的 `connect_timeout`，填写十进制整数秒，例如 `connect_timeout=5`。省略时使用 3 秒。
 
@@ -45,7 +45,9 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 登录后刷新控制台会保留当前页面，并恢复当前标签页选中的空间。没有空间选择，或原空间已删除、当前账号无法访问时，控制台加载账号默认空间。浏览器使用会话 Cookie，服务端会话自登录起有效 8 小时，刷新不延长有效期。退出会撤销当前会话，撤销签发密钥会使其已签发的所有控制台会话失效。
 
-`MNEMOTRACE_CONSOLE_ORIGIN` 填写浏览器中控制台的完整来源，包含协议、域名和非默认端口。Compose 默认使用 `http://127.0.0.1` 和 `MNEMOTRACE_HTTP_PORT`。通过反向代理提供控制台时，将此项设为公开 HTTPS 来源，例如 `https://memory.example.com`，并从同一来源代理页面和 `/v1/`。本机回环 HTTP 使用独立的开发 Cookie。
+`MNEMOTRACE_CONSOLE_ORIGIN` 填写浏览器中控制台的完整来源，包含协议、域名和非默认端口。Compose 默认使用 `http://127.0.0.1:3000`，并随 `MNEMOTRACE_CONSOLE_PORT` 调整。本机回环 HTTP 使用独立的开发 Cookie。已有部署从 `8000` 切到 `3000` 后，在新地址登录并重新选择空间。
+
+生产环境由外层 HTTPS 入口将控制台流量转发到本机 `3000`，保留浏览器的 `Origin` 和请求路径。将 `MNEMOTRACE_CONSOLE_ORIGIN` 设为公开 HTTPS 来源，例如 `https://memory.example.com`，浏览器会收到带 `Secure` 属性的会话 Cookie。远程 SDK 如需访问，在 HTTPS 入口配置单独的 API 地址及访问范围，后端端口继续绑定回环地址。 [Docker 端口发布](https://docs.docker.com/engine/network/port-publishing/)
 
 控制台会话表和鉴权函数由 `001_initial.sql` 创建。开发实例使用空 PostgreSQL 数据库按当前基线初始化。已应用旧基线的开发实例需要重建数据库并重新签发 API Key。
 
@@ -80,10 +82,12 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 docker compose --env-file .env -f deploy/compose.yaml ps -a
 curl -fsS http://127.0.0.1:8000/livez
 curl -fsS http://127.0.0.1:8000/readyz
+curl -fsS http://127.0.0.1:3000/readyz
 ```
 
-- `migrate` 成功退出后，`db`、`api` 和 `worker` 应处于健康状态。
+- `migrate` 成功退出后，`db`、`api`、`worker` 和 `console` 应处于健康状态。控制台探针同时检查静态入口和代理后的 `/readyz`。
 - `/livez` 确认 HTTP 进程可响应。`/readyz` 在 3 秒总预算内取得池连接并核对迁移账本。数据库连接池等待时限可单独配置，调大后就绪检查仍使用 3 秒总预算。Compose 的 HTTP 探针等待 4 秒，给服务留出返回错误响应的时间。
+- 从 `3000` 登录，切换至非默认空间并打开 `/facts`。在同一标签页硬刷新，确认页面和空间都保留，会话和事实请求都发往 `3000`。使用 SDK 直连 API 端口读取当前账号，确认有效 API Key 可用。 [TypeScript SDK](../clients/typescript/README.md)
 - 按快速开始运行 HTTP 验收脚本，检查模型调用、写入、召回和原文追溯。修改端口后，用 `--base-url` 指定实际地址。非本机地址使用 HTTPS。 [快速开始](../README.zh-CN.md#快速开始) · [验收脚本](../scripts/http_smoke.py)
 
 ## API 密钥管理
@@ -104,10 +108,10 @@ docker compose --env-file .env -f deploy/compose.yaml run --rm admin revoke KEY_
 
 ## 数据库密码轮换
 
-轮换内置 PostgreSQL 的应用账号密码时，先停止 `api` 和 `worker`。通过容器内的管理员连接使用 `\password mnemotrace_app`，按提示输入新的随机十六进制密码。
+轮换内置 PostgreSQL 的应用账号密码时，先停止 `console`、`api` 和 `worker`。通过容器内的管理员连接使用 `\password mnemotrace_app`，按提示输入新的随机十六进制密码。
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml stop api worker
+docker compose --env-file .env -f deploy/compose.yaml stop console api worker
 docker compose --env-file .env -f deploy/compose.yaml exec --user postgres db psql -d mnemotrace_local
 ```
 
@@ -126,28 +130,30 @@ docker compose --env-file .env -f deploy/compose.yaml exec -T --user postgres db
 
 ### 判断旧卷能否复用
 
-复用旧卷前，先用 `SHOW server_version` 确认旧库运行的 PostgreSQL 大版本与目标 `db` 镜像一致。然后保持旧数据库运行，从目标版本的代码目录用原项目名和数据库配置检查应用迁移账本。将 `SOURCE_PROJECT` 换成原项目名，默认是 `mnemotrace`，将 `REVISION` 换成此次构建的标识。为应用和数据库选择未被现有部署使用的镜像标签。 [PostgreSQL 大版本升级](https://www.postgresql.org/docs/18/upgrading.html)
+复用旧卷前，先用 `SHOW server_version` 确认旧库运行的 PostgreSQL 大版本与目标 `db` 镜像一致。然后保持旧数据库运行，从目标版本的代码目录用原项目名和数据库配置检查应用迁移账本。将 `SOURCE_PROJECT` 换成原项目名，默认是 `mnemotrace`，将 `REVISION` 换成此次构建的标识。为应用、控制台和数据库选择未被现有部署使用的镜像标签。 [PostgreSQL 大版本升级](https://www.postgresql.org/docs/18/upgrading.html)
 
 ```sh
 candidate_compose() {
   MNEMOTRACE_IMAGE=mnemotrace:candidate-REVISION \
+    MNEMOTRACE_CONSOLE_IMAGE=mnemotrace-console:candidate-REVISION \
     MNEMOTRACE_POSTGRES_IMAGE=mnemotrace-postgres:candidate-REVISION \
     docker compose --env-file .env -f deploy/compose.yaml -p SOURCE_PROJECT "$@"
 }
-candidate_compose build db api &&
+candidate_compose build db api console &&
   candidate_compose run --rm --no-deps migrate status
 ```
 
-**复用原卷。** 迁移全部显示「已应用」时，按下一节备份源项目，备份完成后保持源 API 和 worker 停止。回到定义 `candidate_compose` 的终端和目标代码目录，在目标 `.env` 中将 `MNEMOTRACE_IMAGE` 和 `MNEMOTRACE_POSTGRES_IMAGE` 设为刚才构建的镜像标签，供后续启动和维护使用。用同一个 `candidate_compose` 命令切换原项目，并将下例地址替换为实际服务地址。
+**复用原卷。** 迁移全部显示「已应用」时，按源版本的备份流程备份源项目，备份完成后保持源应用停止。回到定义 `candidate_compose` 的终端和目标代码目录，在目标 `.env` 中将 `MNEMOTRACE_IMAGE`、`MNEMOTRACE_CONSOLE_IMAGE` 和 `MNEMOTRACE_POSTGRES_IMAGE` 设为刚才构建的镜像标签，供后续启动和维护使用。用同一个 `candidate_compose` 命令切换原项目，并将下例地址替换为实际服务地址。
 
 ```sh
 candidate_compose up --wait &&
-  curl -fsS http://127.0.0.1:8000/readyz
+  curl -fsS http://127.0.0.1:8000/readyz &&
+  curl -fsS http://127.0.0.1:3000/readyz
 ```
 
 就绪检查通过后，用已有密钥读取原空间并召回一条已知记忆，再恢复 Agent 流量。 [部署验收](#部署验收)
 
-**启用新卷。** 遇到校验和不匹配、目标基线尚未应用或 PostgreSQL 大版本不同时，用新的项目名和空卷启动目标版本，保留旧项目和卷。四凭据部署继续用原版本和原数据库配置维护。两套服务同时运行时使用不同的 API 端口。 [变更日志](../CHANGELOG.md)
+**启用新卷。** 遇到校验和不匹配、目标基线尚未应用或 PostgreSQL 大版本不同时，用新的项目名和空卷启动目标版本，保留旧项目和卷。四凭据部署继续用原版本和原数据库配置维护。两套服务同时运行时，为控制台和 API 选择独立的宿主机端口，并按实际地址配置控制台来源。 [变更日志](../CHANGELOG.md)
 
 PGroonga 版从空库应用新版 `001_initial.sql`。本地开发库在明确允许清空时，可以核对 Compose 项目及数据库卷的归属，停止应用和数据库，只移除对应的 PostgreSQL 卷，再用 `up --build --wait` 初始化。
 
@@ -159,7 +165,7 @@ PGroonga 版从空库应用新版 `001_initial.sql`。本地开发库在明确�
 source_compose() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
 (
   set -e
-  source_compose stop api worker
+  source_compose stop console api worker
   backup_dir=$(mktemp -d "$HOME/mnemotrace-backup.XXXXXXXX")
   backup_file="$backup_dir/mnemotrace.dump"
   container_dump=$(source_compose exec -T --user postgres db mktemp /tmp/mnemotrace-backup.XXXXXXXX)
@@ -175,12 +181,13 @@ source_compose() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
 
 ### 恢复到独立实例
 
-使用与备份相同的代码、数据库镜像版本及模型配置。复制配置到 `.env.restore`，设置目标项目的数据库密码、独立 API 端口及应用镜像标签（如 `MNEMOTRACE_IMAGE=mnemotrace:restore`）。清除从源配置复制的 `MNEMOTRACE_POSTGRES_IMAGE` 以使用目标项目的默认标签，或为目标项目指定独立的数据库镜像标签。首次恢复时选择未使用过的项目名。示例使用 `mnemotrace-restore`。将下方 `backup_file` 设为实际归档的绝对路径。目标项目先只启动数据库，由初始化脚本准备角色和扩展。
+使用与备份相同的代码、数据库镜像版本及模型配置。复制配置到 `.env.restore`，设置目标项目的数据库密码、独立的控制台和 API 端口及应用镜像标签（如 `MNEMOTRACE_IMAGE=mnemotrace:restore`）。本机恢复可移除从源配置复制的 `MNEMOTRACE_CONSOLE_ORIGIN`，由 Compose 按目标控制台端口计算。移除源 `MNEMOTRACE_CONSOLE_IMAGE` 和 `MNEMOTRACE_POSTGRES_IMAGE` 以使用目标项目的默认标签，或分别指定独立标签。首次恢复时选择未使用过的项目名。示例使用 `mnemotrace-restore`。将下方 `backup_file` 设为实际归档的绝对路径。目标项目先只启动数据库，由初始化脚本准备角色和扩展。
 
 ```sh
 backup_file=/absolute/path/to/mnemotrace.dump
 restore_compose() (
-  unset MNEMOTRACE_IMAGE MNEMOTRACE_POSTGRES_IMAGE MNEMOTRACE_DB_PASSWORD MNEMOTRACE_HTTP_PORT
+  unset MNEMOTRACE_IMAGE MNEMOTRACE_POSTGRES_IMAGE MNEMOTRACE_CONSOLE_IMAGE
+  unset MNEMOTRACE_DB_PASSWORD MNEMOTRACE_HTTP_PORT MNEMOTRACE_CONSOLE_PORT MNEMOTRACE_CONSOLE_ORIGIN
   docker compose --env-file .env.restore -f deploy/compose.yaml -p mnemotrace-restore "$@"
 )
 (
@@ -201,11 +208,11 @@ restore_compose() (
 归档恢复成功后，构建目标镜像并查看账本。如果换了终端，先重新定义上面的 `restore_compose` 函数。
 
 ```sh
-restore_compose build api &&
+restore_compose build api console &&
   restore_compose run --rm --no-deps migrate status
 ```
 
-账本全部显示「已应用」后执行 `restore_compose up --wait`。确认 `/readyz` 返回成功，使用备份前的 API Key 读取原空间和原文，并召回该空间里的已知记忆，再切换到恢复实例。 [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html)
+账本全部显示「已应用」后执行 `restore_compose up --wait`。确认 API 和控制台端口上的 `/readyz` 均返回成功，使用备份前的 API Key 读取原空间和原文，并召回该空间里的已知记忆，再切换到恢复实例。 [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html)
 
 ## 常见故障
 
@@ -215,13 +222,14 @@ restore_compose build api &&
 project=mnemotrace
 env_file=.env
 instance_compose() { docker compose --env-file "$env_file" -f deploy/compose.yaml -p "$project" "$@"; }
-instance_compose logs --tail=100 db migrate api worker
+instance_compose logs --tail=100 db migrate api worker console
 instance_compose run --rm migrate status
 ```
 
 | 现象 | 优先检查 |
 | --- | --- |
 | `/readyz` 返回 `database_unavailable` | `db` 是否就绪，应用账号密码是否与数据库中的密码一致。 |
+| 控制台返回 `502` | 对照 API 端口的 `/readyz` 和 `console` 日志，确认 API 容器已就绪以及 Compose 服务名 `api` 可解析。 |
 | 迁移任务失败，或 `/readyz` 返回 `database_not_ready` | 查看 `migrate` 日志，核对 schema、`public` 中的 `vector`、`btree_gist`、`pgroonga` 扩展和迁移账本。 |
 | 正文词法索引恢复失败 | 检查 PostgreSQL 日志。由数据库管理员在维护窗口执行 `REINDEX INDEX mnemotrace.facts_text_pgroonga`，再验收中英文词法召回。 [崩溃恢复](https://pgroonga.github.io/reference/crash-safe.html) |
 | 写入返回 `write_models_unavailable`，或 `worker` 一直未就绪 | 结合 `api` 和 `worker` 日志，核对补全与嵌入配置。 [模型排查](../docs/reference/model-configuration.md#应用配置并验收) |

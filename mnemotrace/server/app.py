@@ -3,7 +3,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
-from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -14,7 +13,6 @@ from ..adapters.postgres.pool import runtime_pool
 from ..adapters.postgres.profile_refresh import PostgresProfileRefresh
 from ..adapters.runtime import SystemClock
 from ..ports.runtime import Clock
-from .console import install_console
 from .dependencies import OperationAccess, ReadProfile, SubmitProfileRefresh
 from .errors import install_error_handlers, problem_responses
 from .health import router as health_router
@@ -32,9 +30,7 @@ from .v1 import (
 )
 
 
-def create_app(
-    settings: Settings, *, clock: Clock | None = None, console_dir: Path | None = None
-) -> FastAPI:
+def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     """创建带版本化路由和进程共享连接池的 ASGI 应用。"""
     pool = runtime_pool(settings.runtime, max_size=8, max_waiting=32)
     runtime_clock = SystemClock() if clock is None else clock
@@ -108,6 +104,4 @@ def create_app(
         app.include_router(
             module.router, prefix="/v1", responses=problem_responses(403, 409)
         )
-    if console_dir is not None:
-        install_console(app, console_dir)
     return app

@@ -1,0 +1,25 @@
+# 控制台验收只创建账号和会话。worker 需要模型配置才能启动，测试不提交模型任务。
+services:
+  api:
+    env_file: !reset []
+    networks:
+      default:
+        ipv4_address: ${MNEMOTRACE_TEST_API_ADDRESS:-172.30.241.21}
+  worker:
+    env_file: !reset []
+    environment:
+      MNEMOTRACE_LLM_BASE_URL: http://127.0.0.1:9/v1
+      MNEMOTRACE_LLM_MODEL: synthetic-chat
+      MNEMOTRACE_LLM_JSON_MODE: json_schema
+      MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS: '32768'
+      MNEMOTRACE_EMBED_BASE_URL: http://127.0.0.1:9/v1
+      MNEMOTRACE_EMBED_MODEL: synthetic-embedding
+      MNEMOTRACE_EMBED_REVISION: test
+      MNEMOTRACE_EMBED_DIM: '2'
+
+# 重建 API 时更换地址，避免 Docker 恰好复用 IP 而掩盖 DNS 回归。
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.241.0/24

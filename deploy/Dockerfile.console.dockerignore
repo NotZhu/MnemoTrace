@@ -1,0 +1,15 @@
+**
+!deploy/console.nginx.conf
+!frontend/package.json
+!frontend/pnpm-lock.yaml
+!frontend/index.html
+!frontend/tsconfig*.json
+!frontend/vite.config.ts
+!frontend/tailwind.config.ts
+!frontend/postcss.config.js
+!frontend/public/**
+!frontend/src/**
+!clients/typescript/src/generated/openapi.ts
+**/.env*
+**/node_modules
+**/dist

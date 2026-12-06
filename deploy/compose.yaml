@@ -60,7 +60,7 @@ services:
       <<: *runtime-environment
       MNEMOTRACE_MAX_BODY_BYTES: ${MNEMOTRACE_MAX_BODY_BYTES:-65536}
       MNEMOTRACE_QUEUE_LIMIT: ${MNEMOTRACE_QUEUE_LIMIT:-100}
-      MNEMOTRACE_CONSOLE_ORIGIN: ${MNEMOTRACE_CONSOLE_ORIGIN:-http://127.0.0.1:${MNEMOTRACE_HTTP_PORT:-8000}}
+      MNEMOTRACE_CONSOLE_ORIGIN: ${MNEMOTRACE_CONSOLE_ORIGIN:-http://127.0.0.1:${MNEMOTRACE_CONSOLE_PORT:-3000}}
     stop_grace_period: ${MNEMOTRACE_API_STOP_GRACE_PERIOD:-45s}
     build:
       context: ..
@@ -71,6 +71,29 @@ services:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz', timeout=4).close()"]
       interval: 5s
       timeout: 5s
+      retries: 12
+
+  console:
+    image: ${MNEMOTRACE_CONSOLE_IMAGE:-${COMPOSE_PROJECT_NAME}-console}
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.console
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - 127.0.0.1:${MNEMOTRACE_CONSOLE_PORT:-3000}:8080
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -T 2 -O /dev/null http://127.0.0.1:8080/index.html && wget -q -T 4 -O /dev/null http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 7s
       retries: 12
 
   worker:

@@ -40,6 +40,27 @@ jobs:
         working-directory: frontend
       - run: pnpm run build
         working-directory: frontend
+      - name: Verify Compose console and API
+        env:
+          COMPOSE_PROJECT_NAME: mnemotrace-console-ci
+          MNEMOTRACE_DB_PASSWORD: '0123456789abcdef0123456789abcdef'
+          MNEMOTRACE_IMAGE: mnemotrace:console-ci
+        run: |
+          compose() { docker compose --env-file deploy/.env.example -f deploy/compose.yaml -f tests/deploy/compose.yaml "$@"; }
+          trap 'compose down --volumes' EXIT
+          compose up --build --wait --wait-timeout 150
+          issued=$(compose run --rm -T admin issue --owner-id console-ci)
+          token=$(node -p 'JSON.parse(process.argv[1]).token' "$issued")
+          echo "::add-mask::$token"
+          MNEMOTRACE_CONSOLE_TEST_KEY="$token" node tests/deploy/console_smoke.mjs
+          api_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q api)"; }
+          console_state() { docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$(compose ps -q console)"; }
+          test "$(api_ip)" = '172.30.241.21'
+          console_before=$(console_state)
+          MNEMOTRACE_TEST_API_ADDRESS=172.30.241.22 compose up -d --force-recreate --no-deps --wait --wait-timeout 45 api
+          test "$(api_ip)" = '172.30.241.22'
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 25 --max-time 3 http://127.0.0.1:3000/readyz
+          test "$(console_state)" = "$console_before"
 
   website:
     runs-on: ubuntu-latest
