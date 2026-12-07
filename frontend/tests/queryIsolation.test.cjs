@@ -89,7 +89,7 @@ function setup(savedErrors = null) {
     login: space => runtime.useAuth.getState().setSession({
       console_session_id: space, owner_id: space, default_space_id: space,
     }),
-    query: space => runtime.queryClient.fetchQuery({ queryKey: keyFor(space), queryFn: () => runtime.api.memories(), retry: false }),
+    query: space => runtime.queryClient.fetchQuery({ queryKey: keyFor(space), queryFn: () => runtime.api.profile(), retry: false }),
     retry: () => runtime.GlobalErrorBanner().props.children.props.action.props.onClick(),
     cleanup: () => runtime.queryClient.clear(),
   }
@@ -179,7 +179,7 @@ test('旧账号迟到的 401 不会退出新账号', async () => {
     s.login(spaceA)
     let finish
     s.respond(() => new Promise(resolve => { finish = resolve }))
-    const pending = s.api.memories()
+    const pending = s.api.profile()
     s.login(spaceB)
     finish({ ok: false, status: 401 })
     await assert.rejects(pending, error => error.status === 409)
@@ -193,7 +193,7 @@ test('读取响应正文期间切换账号，旧响应也不会作为成功结�
     s.login(spaceA)
     let finish
     s.respond(async () => ({ ok: true, status: 200, json: () => new Promise(resolve => { finish = resolve }) }))
-    const pending = s.api.memories()
+    const pending = s.api.profile()
     await turn()
     s.login(spaceB)
     finish({ user: spaceA, facts: ['synthetic-a-private'] })
@@ -442,21 +442,5 @@ test('取消类型不会进入当前查询的全局错误横幅', async () => {
       queryFn: async () => { throw new s.StaleSessionError() },
     }))
     assert.equal(s.useQueryErrors.getState().failures.length, 0)
-  } finally { s.cleanup() }
-})
-
-
-test('分页版本变化交给局部重新加载，同时清除此前网络错误的全局重试入口', async () => {
-  const s = setup()
-  try {
-    s.login(spaceA)
-    await assert.rejects(s.query(spaceA))
-    assert.equal(s.useQueryErrors.getState().failures.length, 1)
-    s.respond(async () => ({ ok: false, status: 409, json: async () => ({ detail: {
-      code: 'memory_revision_changed', message: '记录已变化，请重新加载',
-    } }) }))
-    await assert.rejects(s.query(spaceA), error => error.name === 'MemoryRevisionChangedError' && !(error instanceof s.StaleSessionError))
-    assert.equal(s.useQueryErrors.getState().failures.length, 0)
-    assert.equal(s.useAuth.getState().consoleSessionId, spaceA)
   } finally { s.cleanup() }
 })

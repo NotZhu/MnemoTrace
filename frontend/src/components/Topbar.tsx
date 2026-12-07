@@ -1,20 +1,16 @@
-import { LogOut, Menu } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { LogOut } from 'lucide-react'
+import { useRef, useState, type MouseEventHandler } from 'react'
 
-import { useSpaces } from '../hooks/queries'
-import { useAuth } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { api } from '../lib/api'
 
+import { SidebarToggleIcon } from './Sidebar'
 import { ThemeToggle } from './ThemeToggle'
 
-export function Topbar({ onMenu }: { onMenu: () => void }) {
-  const spaceId = useAuth((s) => s.spaceId)
+export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEventHandler<HTMLButtonElement> }) {
   const logoutPending = useRef(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutFailed, setLogoutFailed] = useState(false)
-  const spaces = useSpaces()
-  const currentSpace = spaceId ? spaces.data?.find((space) => space.space_id === spaceId) : undefined
   const logout = async () => {
     if (logoutPending.current) return
     logoutPending.current = true
@@ -32,16 +28,18 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
 
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-ink">
-      <div className="mx-auto flex h-[72px] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
-        <button onClick={onMenu} aria-label="打开导航" className="rounded-lg p-2 text-ghost hover:text-slate-100 lg:hidden">
-          <Menu className="h-5 w-5" />
+      <div className="mx-auto flex h-[88px] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
+        <button
+          type="button"
+          onClick={onMenu}
+          aria-label="打开导航"
+          aria-expanded={navOpen}
+          aria-controls="console-sidebar"
+          className="group grid h-9 w-9 shrink-0 place-items-center rounded-xl text-ghost transition hover:bg-ink-700 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:hidden"
+        >
+          <SidebarToggleIcon collapsed />
         </button>
 
-        {currentSpace && (
-          <span className="min-w-0 truncate text-base font-medium text-foreground" title={currentSpace.name}>
-            {currentSpace.name}
-          </span>
-        )}
         <div className="flex-1" />
 
         <ThemeToggle />

@@ -11,7 +11,7 @@ from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.values import Label
-from mnemotrace.ports.queries import FactFilter
+from mnemotrace.ports.queries import FactFilter, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SessionUnavailable
 
 from .conftest import PgDatabase
@@ -292,6 +292,10 @@ def test_erasure_keeps_cross_session_sources_and_cleans_cutoff_audit(
                 ].cutoff_triggers == triggers
                 await writer.upsert_vectors(((cause.id, (1.0,)),), embedding_space="v1")
 
+            async with storage.session(scope.id) as reader:
+                entries = await reader.query_timeline(TimelineQuery())
+                assert [entry.fact for entry in entries] == [cause, successor]
+                assert entries[-1].superseded == (closed,)
             async with storage.session(scope.id, write=True) as writer:
                 assert (
                     await writer.delete_session_data(erased.session_id) == frozenset()
@@ -315,6 +319,14 @@ def test_erasure_keeps_cross_session_sources_and_cleans_cutoff_audit(
                     embedding_space="v1",
                 )
                 assert hits == ((cause.id, 1.0),)
+            async with storage.session(scope.id) as reader:
+                entries = await reader.query_timeline(TimelineQuery())
+                assert [entry.fact.id for entry in entries] == [
+                    cause.id,
+                    successor.id,
+                    old.id,
+                ]
+                assert all(not entry.superseded for entry in entries)
             async with storage.session(scope.id, write=True) as writer:
                 assert await writer.delete_session_data(joint.session_id) == frozenset(
                     (cause.id,)

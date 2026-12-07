@@ -30,7 +30,7 @@ from mnemotrace.domain.values import EntityRef, Label, Predicate
 from mnemotrace.ports.inference import Embedder
 from mnemotrace.ports.reranker import Reranker
 from mnemotrace.ports.runtime import Clock
-from mnemotrace.ports.storage import Storage
+from mnemotrace.ports.storage import CutoffTrigger, Storage
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server import app as server_app
 from mnemotrace.server.settings import Settings
@@ -565,6 +565,39 @@ def test_fact_text_search_matches_literal_substrings(
                 422,
                 "invalid_request",
             )
+
+    run(exercise())
+
+
+def test_http_timeline_groups_superseded_chains_and_respects_sensitivity(
+    database: PgDatabase, corpus: Corpus
+) -> None:
+    """真实 PostgreSQL 时间线按发生时间倒序分页、递归收拢旧事实并隔离敏感项。"""
+
+    async def exercise() -> None:
+        settings = Settings(RuntimeSettings(database.runtime))
+        scope = corpus.sibling
+        subject = Entity(scope.id, "时间线主体")
+        old = replace(fact(subject, "tl_old", text="住在杭州"), valid_at=100.0)
+        latest = replace(fact(subject, "tl_new", text="住在上海"), valid_at=200.0)
+        undated = replace(fact(subject, "tl_undated", text="无发生时间"), valid_at=None)
+        async with pool(database.runtime) as connections, _http(settings) as client:
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((old, latest, undated), changed_at=10.0)
+                await writer.save_facts(
+                    (replace(old, invalid_at=200.0, expired_at=20.0),),
+                    changed_at=20.0,
+                    cutoff_triggers={old.id: (CutoffTrigger(latest.id, 200.0, ()),)},
+                )
+            response = await client.get(
+                f"/v1/spaces/{scope.id.value}/timeline", headers=corpus.headers
+            )
+            assert response.status_code == 200, response.text
+            items = response.json()["items"]
+            assert [item["fact"]["fact_id"] for item in items] == ["tl_new"]
+            assert [sub["fact_id"] for sub in items[0]["superseded"]] == ["tl_old"]
 
     run(exercise())
 

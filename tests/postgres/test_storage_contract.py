@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from itertools import pairwise
 from math import inf, nan
 from typing import cast
 
@@ -14,7 +15,7 @@ from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
-from mnemotrace.ports.queries import FactFilter, FactQuery
+from mnemotrace.ports.queries import FactFilter, FactQuery, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SpaceUnavailable, Storage
 
 from ..ports.fakes import FakeStorage
@@ -304,6 +305,139 @@ def test_fact_cutoff_can_move_in_either_direction(
                 assert (latest.before, latest.after) == (shortened, extended)
                 assert latest.cutoff_triggers == (trigger,)
                 assert latest.after.expired_at == closed.expired_at == 60.0
+                timeline = TimelineQuery(exclude_sensitive=False)
+                (entry,) = await reader.query_timeline(timeline)
+                assert (entry.fact, entry.superseded) == (cause, (extended,))
+            unattributed = replace(extended, invalid_at=35.0)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.save_facts((unattributed,), changed_at=90.0)
+            async with storage.session(scope.id) as reader:
+                entries = await reader.query_timeline(timeline)
+                assert [entry.fact for entry in entries] == [cause, unattributed]
+                assert all(not entry.superseded for entry in entries)
+
+    run(exercise())
+
+
+def test_timeline_uses_current_cutoff_attribution(
+    storage_database: PgDatabase | None,
+) -> None:
+    """时间线只采用当前截止归因，归因删除或隐藏后不回挂到早期触发项。"""
+
+    async def exercise() -> None:
+        scope = space()
+        subject = Entity(scope.id, "办公地点")
+        old = replace(fact(subject, "old"), valid_at=10.0)
+        previous = replace(fact(subject, "previous"), valid_at=40.0)
+        intermediate = replace(fact(subject, "intermediate"), valid_at=30.0)
+        current = replace(fact(subject, "current"), valid_at=20.0)
+        closed = replace(old, invalid_at=40.0, expired_at=40.0)
+        corrected = replace(closed, invalid_at=20.0)
+        first_trigger = CutoffTrigger(previous.id, 40.0)
+        final_triggers = (
+            CutoffTrigger(intermediate.id, 30.0),
+            CutoffTrigger(current.id, 20.0),
+        )
+        async with _storage(scope, storage_database) as storage:
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((old, previous), changed_at=10.0)
+                await writer.save_facts(
+                    (closed,),
+                    changed_at=40.0,
+                    cutoff_triggers={old.id: (first_trigger,)},
+                )
+                await writer.save_facts(
+                    (corrected, intermediate, current),
+                    changed_at=50.0,
+                    cutoff_triggers={old.id: final_triggers},
+                )
+                await writer.save_facts(
+                    (replace(corrected, labels=(Label("food"),)),),
+                    changed_at=60.0,
+                )
+            async with storage.session(scope.id) as reader:
+                entries = await reader.query_timeline(TimelineQuery())
+                assert [entry.fact.id for entry in entries] == [
+                    previous.id,
+                    intermediate.id,
+                    current.id,
+                ]
+                assert [
+                    tuple(item.id for item in entry.superseded) for entry in entries
+                ] == [
+                    (),
+                    (),
+                    (old.id,),
+                ]
+                changes = await reader.list_fact_changes(old.id)
+                assert [change.cutoff_triggers for change in changes] == [
+                    (),
+                    final_triggers,
+                    (first_trigger,),
+                    (),
+                ]
+
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.save_facts(
+                    (replace(current, sensitive=True),), changed_at=70.0
+                )
+            async with storage.session(scope.id) as reader:
+                visible = await reader.query_timeline(TimelineQuery())
+                assert [entry.fact.id for entry in visible] == [
+                    previous.id,
+                    intermediate.id,
+                    old.id,
+                ]
+                assert all(not entry.superseded for entry in visible)
+                private = await reader.query_timeline(
+                    TimelineQuery(exclude_sensitive=False)
+                )
+                assert private[-1].fact.id == current.id
+                assert [item.id for item in private[-1].superseded] == [old.id]
+
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.delete_facts((current.id,))
+            async with storage.session(scope.id) as reader:
+                assert await reader.query_timeline(TimelineQuery()) == visible
+                history = await reader.list_fact_changes(old.id)
+                assert (first_trigger,) in [
+                    change.cutoff_triggers for change in history
+                ]
+
+    run(exercise())
+
+
+def test_timeline_returns_all_history_beyond_32_facts(
+    storage_database: PgDatabase | None,
+) -> None:
+    """第 33 条事实出现后，最早的旧事实仍可从主轴展开。"""
+
+    async def exercise() -> None:
+        scope = space()
+        subject = Entity(scope.id, "项目状态")
+        versions = tuple(
+            replace(fact(subject, f"version-{version}"), valid_at=float(version))
+            for version in range(1, 34)
+        )
+        cutoffs = {
+            old.id: (CutoffTrigger(successor.id, float(version)),)
+            for version, (old, successor) in enumerate(pairwise(versions), start=2)
+        }
+        closed = tuple(
+            replace(old, invalid_at=cutoffs[old.id][0].valid_end, expired_at=40.0)
+            for old in versions[:-1]
+        )
+        async with _storage(scope, storage_database) as storage:
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts(
+                    (*closed, versions[-1]), changed_at=40.0, cutoff_triggers=cutoffs
+                )
+            async with storage.session(scope.id) as reader:
+                (entry,) = await reader.query_timeline(TimelineQuery())
+                assert entry.fact == versions[-1]
+                assert entry.superseded == closed[::-1]
 
     run(exercise())
 

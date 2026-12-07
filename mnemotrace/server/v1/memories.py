@@ -9,7 +9,7 @@ from ...application.recall import Recall, RecallQuery
 from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import utc_datetime
 from ...domain.values import Label
-from ...ports.queries import FactFilter, FactQuery
+from ...ports.queries import FactFilter, FactQuery, TimelineQuery
 from ..auth import AuthorizedStorage
 from ..dependencies import (
     ClockDependency,
@@ -24,7 +24,12 @@ from .audit_schemas import (
     FactChangePage,
     FactChangesQuery,
 )
-from .fact_cursor import FactListScope, FactPageCursor
+from .fact_cursor import (
+    FactListScope,
+    FactPageCursor,
+    TimelineListScope,
+    TimelinePageCursor,
+)
 from .memory_schemas import (
     FactListQuery,
     FactPage,
@@ -32,6 +37,9 @@ from .memory_schemas import (
     MessageResponse,
     RecallRequest,
     RecallResponse,
+    TimelineEntryResponse,
+    TimelinePage,
+    TimelineQueryParams,
 )
 from .schemas import ResourceId
 
@@ -154,6 +162,56 @@ async def list_facts(
         ).encode()
     return FactPage(
         items=[FactResponse.from_fact(fact) for fact in facts[: query.limit]],
+        next_cursor=next_cursor,
+        evaluated_at=evaluated_at,
+    )
+
+
+@router.get("/timeline", operation_id="listTimeline")
+async def list_timeline(
+    space_id: ResourceId,
+    query: Annotated[TimelineQueryParams, Query()],
+    storage: AuthorizedStorage,
+    clock: ClockDependency,
+) -> TimelinePage:
+    """按事件发生时间倒序分页读取时间线主事实及其被替代的旧事实链。"""
+    scope = TimelineListScope(
+        space_id=space_id,
+        include_sensitive=query.include_sensitive,
+    )
+    async with storage.session(SpaceId(space_id)) as reader:
+        cursor = (
+            TimelinePageCursor.decode_for_scope(query.cursor, scope)
+            if query.cursor is not None
+            else None
+        )
+        evaluated_at = (
+            cursor.evaluated_at if cursor is not None else utc_datetime(clock.now())
+        )
+        spec = TimelineQuery(
+            exclude_sensitive=not query.include_sensitive,
+            after=cursor.position() if cursor is not None else None,
+            limit=query.limit + 1,
+        )
+        entries = await reader.query_timeline(spec)
+    next_cursor = None
+    if len(entries) > query.limit:
+        last = entries[query.limit - 1].fact
+        assert last.valid_at is not None
+        next_cursor = TimelinePageCursor(
+            scope=scope,
+            evaluated_at=evaluated_at,
+            valid_at=last.valid_at,
+            fact_id=last.id.value,
+        ).encode()
+    return TimelinePage(
+        items=[
+            TimelineEntryResponse(
+                fact=FactResponse.from_fact(entry.fact),
+                superseded=[FactResponse.from_fact(old) for old in entry.superseded],
+            )
+            for entry in entries[: query.limit]
+        ],
         next_cursor=next_cursor,
         evaluated_at=evaluated_at,
     )

@@ -72,7 +72,7 @@ test('无效 Key 在提交登录前返回中文错误', async () => {
 
 test('业务请求使用会话上下文，公开探针省略所有凭据', async () => {
   const authenticated = client('a'.repeat(32))
-  await authenticated.api.memories()
+  await authenticated.api.profile()
   assert.equal(authenticated.authorization(), null)
   assert.equal(authenticated.lastRequest().init.headers.get('X-MnemoTrace-Console-Session'), 'a'.repeat(32))
   assert.equal(authenticated.lastRequest().init.credentials, 'same-origin')

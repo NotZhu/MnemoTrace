@@ -1,4 +1,3 @@
-export { useMemoryPages } from './memoryPages'
 import { useRef } from 'react'
 import {
   hashKey,
@@ -17,7 +16,6 @@ import {
   StaleSessionError,
   type FactState,
   type GraphQuery,
-  type MemoriesQuery,
   type MessageItem,
   type OperationStatus,
   type RecallOptions,
@@ -36,8 +34,7 @@ export const qk = {
   factsRoot: () => ['facts', ns()] as const,
   facts: (params: FactsFilterParams = {}) => ['facts', ns(), params] as const,
   factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
-  memoriesRoot: () => ['memories', ns()] as const,
-  memories: (params: MemoriesQuery = {}) => ['memories', ns(), params] as const,
+  timelineRoot: () => ['timeline', ns()] as const,
   sessionsRoot: () => ['sessions', ns()] as const,
   sessionMessages: (sessionId: string) => ['sessions', ns(), sessionId, 'messages'] as const,
   operationsRoot: () => ['operations', ns()] as const,
@@ -93,6 +90,25 @@ export function useFacts(params: FactsFilterParams = {}) {
   const paginationError = !query.isPlaceholderData && repeatsFactCursor(next, pageParams)
     ? t.facts.paginationError
     : null
+  return { ...query, paginationError }
+}
+
+export function useTimeline() {
+  const spaceId = useAuth((s) => s.spaceId)
+  const query = useInfiniteQuery({
+    queryKey: qk.timelineRoot(),
+    enabled: !!spaceId,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => api.timeline({ cursor: pageParam, limit: 60 }, signal),
+    getNextPageParam: (lastPage, _pages, _lastCursor, loadedCursors) => {
+      const next = lastPage.next_cursor
+      return repeatsFactCursor(next, loadedCursors) ? undefined : next ?? undefined
+    },
+  })
+  const { pages = [], pageParams = [] } = query.data ?? {}
+  const next = pages[pages.length - 1]?.next_cursor ?? null
+  const paginationError = repeatsFactCursor(next, pageParams) ? t.facts.paginationError : null
   return { ...query, paginationError }
 }
 
@@ -179,28 +195,6 @@ export function useSpaces() {
   })
 }
 
-function memoriesScope(params: MemoriesQuery) {
-  // 只放行搜索词和请求条数变化；新筛选字段默认参与比较，避免跨可见范围借用整份响应。
-  const { q: _q, facts_limit: _factsLimit, episodes_limit: _episodesLimit, ...scope } = params
-  return hashKey([{
-    ...scope,
-    include_sensitive: params.include_sensitive ?? false,
-    categories: params.categories?.length ? [...new Set(params.categories)].sort() : undefined,
-  }])
-}
-
-export function useMemories(params: MemoriesQuery = {}, options: { keepPreviousData?: boolean } = {}) {
-  const namespace = useAuth((s) => s.spaceId)
-  return useQuery({
-    queryKey: qk.memories(params), queryFn: () => api.memories(params), enabled: !!namespace, retry: false,
-    placeholderData: options.keepPreviousData ? (previousData, previousQuery) => {
-      const previousParams = previousQuery?.queryKey[2] as MemoriesQuery | undefined
-      return previousQuery?.queryKey[1] === namespace && previousParams
-        && memoriesScope(previousParams) === memoriesScope(params) ? previousData : undefined
-    } : undefined,
-  })
-}
-
 export function useSessions() {
   const spaceId = useAuth((s) => s.spaceId)
   return useInfiniteQuery({
@@ -257,7 +251,7 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
 function useInvalidateMemory() {
   const qc = useQueryClient()
   return () => refreshAfterWrite(qc, [
-    qk.factsRoot(), qk.memoriesRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
+    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
   ])
 }
 

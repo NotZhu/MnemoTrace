@@ -1,36 +1,58 @@
-import { ErrorState, PageHeader, Spinner } from '../components/ui'
+import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { PageEmptyState } from '../components/PageEmptyState'
-import { Button } from '../components/ui'
 import { Timeline } from '../components/Timeline'
-import { useMemoryPages } from '../hooks/queries'
+import { useTimeline } from '../hooks/queries'
 import { copy as t } from '../lib/copy'
+import { factTimestamp, factValidity } from '../lib/factValidity'
 
 export default function TimelinePage() {
-  const { data, isLoading, isError, error, refetch, loadMore, isFetching } = useMemoryPages({ facts_limit: 60, episodes_limit: 0 })
+  const list = useTimeline()
+  const items = list.data?.pages.flatMap((page) => {
+    const evaluatedAt = factTimestamp(page.evaluated_at)
+    return page.items.map((entry) => ({
+      entry,
+      validity: factValidity(entry.fact, evaluatedAt),
+    }))
+  }) ?? []
+  const listError = list.error?.message ?? list.paginationError
+  const hasMore = Boolean(list.hasNextPage && !list.isFetchNextPageError)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title={t.timeline.title} />
-      {isError && <ErrorState message={(error as Error).message} onRetry={() => { void refetch() }} />}
+      {listError && (
+        <ErrorState
+          message={listError}
+          isRetrying={list.isFetching}
+          onRetry={() => {
+            void (list.isFetchNextPageError && !list.paginationError ? list.fetchNextPage() : list.refetch())
+          }}
+        />
+      )}
 
-      {isLoading ? (
+      {list.isLoading ? (
         <Spinner fullArea />
-      ) : data ? (
+      ) : list.data ? (
         <div className="flex flex-1 flex-col">
-          {data.facts.length ? (
+          {items.length ? (
             <>
-              <Timeline facts={data.facts} />
-              {data.facts_page?.has_more && (
+              <Timeline items={items} />
+              {hasMore && (
                 <div className="mt-4 flex justify-center">
-                  <Button variant="ghost" disabled={isFetching || isError} onClick={() => { void loadMore() }}>
+                  <Button
+                    variant="ghost"
+                    loading={list.isFetchingNextPage}
+                    disabled={list.isFetching || Boolean(listError)}
+                    onClick={() => { void list.fetchNextPage() }}
+                  >
                     {t.common.loadMore}
                   </Button>
                 </div>
               )}
             </>
-          ) : (
-            <PageEmptyState title={t.timeline.emptyTitle} hint={t.timeline.emptyHint} />
-          )}
+          ) : !listError ? (
+            <PageEmptyState title={t.timeline.emptyTitle} />
+          ) : null}
         </div>
       ) : null}
     </div>

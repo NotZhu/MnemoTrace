@@ -233,6 +233,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 写入 | `GET /v1/spaces/{space_id}/operations/{operation_id}/fact-changes` | 列出任务的事实变更             |
 | 召回 | `POST /v1/spaces/{space_id}/recall`                                | 召回证据                       |
 | 事实 | `GET /v1/spaces/{space_id}/facts`                                  | 列出事实                       |
+| 时间线 | `GET /v1/spaces/{space_id}/timeline`                             | 按发生时间列出时间线与替换链   |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}`                        | 读取事实                       |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}/changes`                | 列出事实变更                   |
 | 事实 | `DELETE /v1/spaces/{space_id}/facts/{fact_id}`                     | 删除事实                       |
@@ -358,6 +359,8 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `q`                 | 按正文匹配字面子串，大小写不敏感。去除首尾空白后须为 1–256 个字符。`%`、`_` 和反斜杠按原字符匹配。 |
 
 `GET /v1/spaces/{space_id}/operations` 支持按 `status`（`queued`、`running`、`succeeded`、`failed`）和 `session_id` 筛选。
+
+`GET /v1/spaces/{space_id}/timeline` 的主轴只包含有明确发生时间（`valid_at`）且没有可见当前截止归因的事实，按 `valid_at` 倒序稳定分页。每条记录的 `superseded` 包含沿当前截止归因追溯的全部可见旧事实。`include_sensitive` 默认为 `false`，此时替换链在敏感节点处断开，有发生时间的可见旧事实可回到主轴。使用游标续页时须保留原 `include_sensitive` 参数。
 
 任务的事实变更和事实的有效期变更通过端点索引中的 `fact-changes` 和 `changes` 接口查询。审计记录包含变更前后的有效期和截止归因；行为细节见[记忆引擎架构](../architecture/memory.md#事实生命周期)。
 

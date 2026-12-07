@@ -69,20 +69,20 @@ export function FilterSelect<T extends string>({ label, value, options, onChange
         aria-activedescendant={expanded ? `${id}-option-${activeIndex}` : undefined}
         disabled={disabled}
         onClick={() => { if (!disabled) { setActive(selected); setOpen(!open) } }} onKeyDown={keyboard}
-        className="flex min-h-[38px] max-w-full items-center gap-2 border-0 bg-transparent p-0 text-sm text-ghost outline-none hover:text-foreground focus-visible:outline-none focus-visible:text-foreground">
+        className="flex h-9 max-w-full items-center gap-1.5 rounded-[14px] border-0 bg-transparent px-3 text-sm font-medium text-ghost outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:bg-secondary focus-visible:text-foreground focus-visible:outline-none">
         <span className="min-w-0 truncate">{options[selected]?.label ?? value}</span>
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-ghost transition-transform motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button>
       {expanded && (
-        <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="absolute left-0 top-full z-30 mt-2 max-h-64 w-44 max-w-[calc(100vw-3rem)] overflow-auto rounded-[13px] border border-field-line bg-ink-800 p-1.5 text-sm shadow-card">
+        <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="absolute left-0 top-full z-30 mt-2 max-h-64 w-44 max-w-[calc(100vw-3rem)] overflow-auto rounded-[22px] border border-line/40 bg-ink-800/90 p-2 text-[13px] shadow-card backdrop-blur-md">
           {options.map((option, index) => (
             <li key={option.value} id={`${id}-option-${index}`} role="option"
               aria-selected={option.value === value} data-active={activeIndex === index}
-              className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2.5 ${activeIndex === index ? 'bg-selected text-foreground' : 'text-slate-200'}`}
+              className={`flex h-[34px] cursor-pointer items-center justify-between gap-3 rounded-[10px] px-2.5 transition-colors ${activeIndex === index ? 'bg-selected font-medium text-foreground' : 'text-ghost hover:bg-secondary/70 hover:text-foreground'}`}
               onPointerMove={() => setActive(index)} onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(index)}>
-              <span className="min-w-0 break-words">{option.label}</span>
-              {option.value === value && <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-brand-cyan" />}
+              <span className="min-w-0 truncate">{option.label}</span>
+              {option.value === value && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-cyan" />}
             </li>
           ))}
         </ul>

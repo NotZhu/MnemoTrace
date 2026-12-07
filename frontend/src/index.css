@@ -208,17 +208,37 @@
     @apply bg-blue-50 text-blue-600;
   }
 
-  /* 时间轴标记沿用深色主题色值，在两种主题下保持同一套状态配色。 */
+  /* 时间轴标记与 Diff 对比块，兼顾深浅色主题对比度。 */
   .timeline-live-dot {
-    background-color: rgb(141 181 172);
+    background-color: rgb(var(--memory-mint));
+  }
+
+  .timeline-upcoming-dot {
+    background-color: rgb(var(--memory-background));
+    border: 2px solid rgb(var(--memory-accent));
   }
 
   .timeline-old-dot {
-    background-color: rgb(173 181 194);
+    background-color: rgb(var(--memory-muted) / 55%);
   }
 
   .timeline-rail {
-    background-color: rgb(53 65 80);
+    background-color: rgb(var(--memory-control-border) / 40%);
+  }
+
+  .timeline-diff {
+    border: 1px solid rgb(var(--memory-border) / 60%);
+  }
+
+  .timeline-diff-del {
+    background-color: rgb(var(--memory-rose) / 11%);
+    color: rgb(var(--memory-muted));
+  }
+
+  .timeline-diff-add {
+    background-color: rgb(var(--memory-mint) / 14%);
+    color: rgb(var(--memory-slate-100));
+    border-top: 1px solid rgb(var(--memory-border) / 60%);
   }
 
   .switch-track {

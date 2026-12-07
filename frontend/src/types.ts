@@ -2,73 +2,8 @@
 import type { Category, ProfileSection } from './generated/memory-contract'
 export type { Category, ProfileSection } from './generated/memory-contract'
 
-export type FactStatus = 'live' | 'superseded'
 export interface FactMetadata {
   categories: Category[]
-}
-
-export interface MemoryFact extends FactMetadata {
-  relation_id: string
-  subject_id: string | null
-  object_id: string | null
-  subject_type: string | null
-  object_type: string | null
-  id: string
-  text: string
-  subject: string
-  predicate: string
-  object: string
-  valid_at: string // 服务器生成的人类可读时间戳："YYYY-MM-DD HH:MM:SS"（北京时间，UTC+8）
-  invalid_at: string | null
-  status: FactStatus
-  supersedes: string[]
-  sensitive: boolean
-  salience: number
-  provenance: string[]
-  // 结论事实把推理依据内嵌在 `text` 中（"statement （依据：why）"）；服务器会把它
-  // 拆分到这里，让 journal 行能把主张和依据分行展示。其余情况为 ''。
-  why: string
-}
-
-
-export interface MemoryEpisode {
-  id: string
-  date: string
-  session_id: string
-  role: string
-  coverage: { partial: boolean } | null
-  digest_coverage: { partial: boolean } | null
-  content: string
-  digest: string
-}
-
-export interface MemoryCounts {
-  episodes: number
-  facts_live: number
-  facts_superseded: number
-  digests: number
-  facts_outcomes: number
-}
-
-export interface MemoryDump {
-  data_revision: string
-  evaluated_at: number
-  space_id: string
-  counts: MemoryCounts
-  facts: MemoryFact[]
-  fact_categories?: Category[]
-  episodes: MemoryEpisode[]
-  facts_page?: Page<MemoryFact>
-  episodes_page?: Page<MemoryEpisode>
-}
-
-export interface Page<T> {
-  items: T[]
-  total: number
-  offset: number
-  limit: number | null
-  has_more: boolean
-  next_offset: number | null
 }
 
 export interface GraphNode {

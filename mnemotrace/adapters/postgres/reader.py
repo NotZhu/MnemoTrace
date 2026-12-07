@@ -14,8 +14,14 @@ from ...domain.profile import Profile
 from ...domain.salience import FactSalience
 from ...domain.space import Space, SpaceStats
 from ...domain.values import Predicate
-from ...ports.queries import FactFilter, FactQuery, validate_min_score
-from ...ports.storage import FactChange, GraphEdge, GraphEdgeBatch, SessionRegistration
+from ...ports.queries import FactFilter, FactQuery, TimelineQuery, validate_min_score
+from ...ports.storage import (
+    FactChange,
+    GraphEdge,
+    GraphEdgeBatch,
+    SessionRegistration,
+    TimelineEntry,
+)
 from . import search
 from .fact_filters import FactConditions, fact_conditions
 from .rows import (
@@ -465,6 +471,94 @@ class PostgresReader:
             sql.SQL(" ORDER BY f.recorded_at DESC, f.fact_id ASC LIMIT %(limit)s"),
         )
         return tuple(facts)
+
+    async def query_timeline(self, spec: TimelineQuery) -> Sequence[TimelineEntry]:
+        """按事件发生时间读取主轴，并沿当前截止归因批量展开可见历史。"""
+        conditions = FactConditions(self.space_id)
+        conditions.add("f.valid_at IS NOT NULL")
+        if spec.exclude_sensitive:
+            conditions.add("NOT f.sensitive")
+        conditions.add(
+            "NOT EXISTS (SELECT 1 FROM visible_cutoffs AS v WHERE v.fact_id = f.fact_id)"
+        )
+        if spec.after is not None:
+            conditions.add(
+                """
+                (f.valid_at < %(cursor_at)s OR
+                 (f.valid_at = %(cursor_at)s AND f.fact_id > %(cursor_id)s))
+                """,
+                cursor_at=spec.after.valid_at,
+                cursor_id=spec.after.fact_id.value,
+            )
+        conditions.params.update(
+            limit=spec.limit, exclude_sensitive=spec.exclude_sensitive
+        )
+        # 物化一次可见归因供主轴和递归复用，避免深链每轮重做审计表连接。
+        # 递归只携带事实标识，UNION 在各轮间去重。
+        async with self._conn.cursor() as cursor:
+            await cursor.execute(
+                sql.SQL("""
+                WITH RECURSIVE visible_cutoffs AS MATERIALIZED (
+                    SELECT t.trigger_fact_id, t.fact_id
+                    FROM mnemotrace.fact_current_cutoffs AS selected
+                    JOIN mnemotrace.fact_change_triggers AS t
+                      USING (space_id, fact_id, cursor, position)
+                    JOIN mnemotrace.facts AS old
+                      ON (old.space_id, old.fact_id) = (t.space_id, t.fact_id)
+                    JOIN mnemotrace.facts AS cause
+                      ON (cause.space_id, cause.fact_id) = (t.space_id, t.trigger_fact_id)
+                    WHERE selected.space_id = %(space_id)s
+                      AND (NOT %(exclude_sensitive)s OR (NOT old.sensitive AND NOT cause.sensitive))
+                ), primaries AS (
+                    SELECT f.fact_id, f.valid_at
+                    FROM mnemotrace.facts AS f
+                    WHERE {}
+                    ORDER BY f.valid_at DESC, f.fact_id ASC
+                    LIMIT %(limit)s
+                ), chain(root_id, fact_id) AS (
+                    SELECT fact_id, fact_id FROM primaries
+                    UNION
+                    SELECT c.root_id, v.fact_id
+                    FROM chain AS c
+                    JOIN visible_cutoffs AS v ON v.trigger_fact_id = c.fact_id
+                )
+                SELECT p.fact_id,
+                       array_agg(c.fact_id) FILTER (WHERE c.fact_id <> p.fact_id)
+                FROM primaries AS p JOIN chain AS c ON c.root_id = p.fact_id
+                GROUP BY p.fact_id, p.valid_at
+                ORDER BY p.valid_at DESC, p.fact_id ASC
+                """).format(conditions.where()),
+                conditions.params,
+            )
+            links = await cursor.fetchall()
+        if not links:
+            return ()
+
+        by_root = {
+            FactId(root_id): tuple(FactId(old_id) for old_id in old_ids or ())
+            for root_id, old_ids in links
+        }
+        facts = await self.get_facts(
+            tuple(
+                fact_id
+                for root_id, old_ids in by_root.items()
+                for fact_id in (root_id, *old_ids)
+            ),
+            exclude_sensitive=spec.exclude_sensitive,
+        )
+        entries: list[TimelineEntry] = []
+        for root_id, old_ids in by_root.items():
+            linked = sorted(
+                (facts[old_id] for old_id in old_ids),
+                key=lambda f: (
+                    f.valid_at is None,
+                    -(f.valid_at if f.valid_at is not None else 0.0),
+                    -f.recorded_at,
+                    f.id.value,
+                ),
+            )
+            entries.append(TimelineEntry(fact=facts[root_id], superseded=tuple(linked)))
+        return tuple(entries)
 
     async def list_fact_changes(
         self,

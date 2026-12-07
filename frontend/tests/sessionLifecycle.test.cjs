@@ -281,12 +281,12 @@ test('退出响应丢失时检查提交结果，仅在会话仍有效时允许�
   }
 })
 
-for (const method of ['memories', 'sessions']) {
+for (const method of ['timeline', 'sessions']) {
   for (const outcome of [200, 401, 500, 'network-error']) {
     test(`${method}: old ${outcome} response after same-key relogin is stale and cannot log out`, async () => {
       const s = setup(), pendingResponse = deferred()
       s.login('synthetic-A')
-      if (method === 'sessions') s.useAuth.getState().selectSpace('a'.repeat(32))
+      s.useAuth.getState().selectSpace('a'.repeat(32))
       s.respond(() => pendingResponse.promise)
       const pending = s.api[method]()
       s.logout()
@@ -349,7 +349,7 @@ for (const outcome of ['json', 'json-error', 'error-detail', 'error-detail-rejec
     s.login('synthetic-A')
     const status = outcome.startsWith('error-detail') ? 500 : 200
     s.respond(async () => ({ ok: status === 200, status, json: () => { entered.resolve(); return body.promise } }))
-    const pending = s.api.memories()
+    const pending = s.api.profile()
     await entered.promise
     s.login('synthetic-A')
     if (outcome === 'json-error' || outcome === 'error-detail-rejection') body.reject(new Error('synthetic body failure'))
@@ -394,7 +394,7 @@ test('current JSON 401 logs out once and keeps the unauthorized error contract',
   s.login('synthetic-A')
   const epoch = s.currentSession().epoch
   s.respond(async () => ({ ok: false, status: 401 }))
-  await assert.rejects(s.api.memories(), error => error.status === 401 && !(error instanceof s.StaleSessionError))
+  await assert.rejects(s.api.profile(), error => error.status === 401 && !(error instanceof s.StaleSessionError))
   assert.equal(s.currentSession().consoleSessionId, null)
   assert.equal(s.currentSession().epoch, epoch + 1)
 })
@@ -403,27 +403,29 @@ test('current JSON errors retain server details, invalid JSON fallback and netwo
   const s = setup()
   s.login('synthetic-A')
   s.respond(async () => ({ ok: false, status: 422, json: async () => ({ detail: 'synthetic detail' }) }))
-  await assert.rejects(s.api.memories(), error => error.status === 422 && error.message === 'synthetic detail')
+  await assert.rejects(s.api.profile(), error => error.status === 422 && error.message === 'synthetic detail')
   s.respond(async () => ({ ok: false, status: 500, json: async () => { throw new Error('not JSON') } }))
-  await assert.rejects(s.api.memories(), error => error.status === 500)
+  await assert.rejects(s.api.profile(), error => error.status === 500)
   const failure = new TypeError('synthetic offline')
   s.respond(async () => { throw failure })
-  await assert.rejects(s.api.memories(), error => error === failure)
+  await assert.rejects(s.api.profile(), error => error === failure)
   s.respond(async () => ({ ok: true, status: 204 }))
-  assert.equal(await s.api.memories(), undefined)
+  assert.equal(await s.api.profile(), undefined)
 })
 
-test('memory browse forwards cancellation and the complete browsing context to fetch', async () => {
+test('timeline browse forwards cancellation and cursor query to fetch', async () => {
   const s = setup(), controller = new AbortController()
+  const spaceId = 'a'.repeat(32)
   s.login('synthetic-A')
-  s.respond(async () => ({ ok: true, status: 200, json: async () => ({ data_revision: 'synthetic-v1', evaluated_at: 1000 }) }))
-  const result = await s.api.memories({ outcome_kind: 'lesson', expected_revision: 'synthetic-v1', evaluated_at: 1000 }, { signal: controller.signal })
+  s.useAuth.getState().selectSpace(spaceId)
+  s.respond(async () => ({ ok: true, status: 200, json: async () => ({ items: [], next_cursor: null, evaluated_at: '2026-12-07T08:00:00Z' }) }))
+  const result = await s.api.timeline({ cursor: 'cursor_1', limit: 60 }, controller.signal)
   assert.equal(s.calls.requests[0].init.signal.aborted, false)
   controller.abort()
   assert.equal(s.calls.requests[0].init.signal.aborted, true)
   const url = s.calls.requests[0].url
-  assert.ok(url.includes('outcome_kind=lesson') && url.includes('expected_revision=synthetic-v1') && url.includes('evaluated_at=1000'))
-  assert.equal(result.evaluated_at, 1000)
+  assert.equal(url, `/v1/spaces/${spaceId}/timeline?cursor=cursor_1&limit=60`)
+  assert.equal(result.evaluated_at, '2026-12-07T08:00:00Z')
 })
 
 test('switching space with the same key aborts the old scoped request', async () => {
@@ -431,10 +433,10 @@ test('switching space with the same key aborts the old scoped request', async ()
   s.login('synthetic-A')
   const response = deferred()
   s.respond(() => response.promise)
-  const pending = s.api.memories()
+  const pending = s.api.profile()
   assert.match(s.calls.requests[0].url, /space_id=synthetic-space/)
   s.useAuth.getState().selectSpace('synthetic-other')
   assert.equal(s.calls.requests[0].init.signal.aborted, true)
-  response.resolve({ok: true, json: async () => ({facts: []})})
+  response.resolve({ok: true, json: async () => ({profile: {}})})
   await assert.rejects(pending, s.StaleSessionError)
 })

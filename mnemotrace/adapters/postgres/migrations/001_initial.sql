@@ -161,6 +161,9 @@ CREATE TABLE mnemotrace.facts (
 
 CREATE INDEX facts_timeline
     ON mnemotrace.facts (space_id, recorded_at DESC, fact_id);
+CREATE INDEX facts_event_timeline
+    ON mnemotrace.facts (space_id, valid_at DESC, fact_id)
+    WHERE valid_at IS NOT NULL;
 CREATE INDEX facts_slot
     ON mnemotrace.facts (space_id, subject_id, predicate, recorded_at DESC, fact_id);
 CREATE INDEX facts_cutoff
@@ -368,6 +371,16 @@ CREATE TABLE mnemotrace.fact_change_triggers (
 
 CREATE INDEX fact_change_triggers_cause
     ON mnemotrace.fact_change_triggers (space_id, trigger_fact_id);
+
+CREATE TABLE mnemotrace.fact_current_cutoffs (
+    space_id text COLLATE "C" NOT NULL,
+    fact_id text COLLATE "C" NOT NULL,
+    cursor bigint NOT NULL,
+    position integer NOT NULL,
+    PRIMARY KEY (space_id, fact_id),
+    FOREIGN KEY (space_id, fact_id, cursor, position)
+        REFERENCES mnemotrace.fact_change_triggers ON DELETE CASCADE
+);
 
 CREATE TABLE mnemotrace.space_purge_keys (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces ON DELETE CASCADE,

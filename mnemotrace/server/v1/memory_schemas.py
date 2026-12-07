@@ -245,6 +245,27 @@ class FactPage(BaseModel):
     evaluated_at: datetime
 
 
+class TimelineQueryParams(PageQuery):
+    """按事件发生时间倒序分页读取时间线。"""
+
+    include_sensitive: bool = False
+
+
+class TimelineEntryResponse(BaseModel):
+    """时间线主轴事实及其收拢的旧事实链。"""
+
+    fact: FactResponse
+    superseded: list[FactResponse]
+
+
+class TimelinePage(BaseModel):
+    """可见时间线的一页结果。"""
+
+    items: list[TimelineEntryResponse]
+    next_cursor: str | None
+    evaluated_at: datetime
+
+
 class MessageResponse(BaseModel):
     """独立读取的一条会话原文。"""
 

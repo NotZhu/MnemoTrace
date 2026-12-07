@@ -56,7 +56,7 @@ async def write_fact_batch(
     changes: Sequence[FactWrite],
     changed_at: float,
 ) -> tuple[FactChange, ...]:
-    """写入已校验的事实变化及其来源和历史记录。
+    """写入已校验的事实变化、来源、审计和当前截止归因。
 
     Args:
         conn: 已取得空间写入权且由调用方管理批次保存点的事务连接。
@@ -167,6 +167,40 @@ async def write_fact_batch(
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
                     """,
                     triggers,
+                )
+                await cursor.executemany(
+                    """
+                    INSERT INTO mnemotrace.fact_current_cutoffs
+                        (space_id, fact_id, cursor, position)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (space_id, fact_id) DO UPDATE
+                    SET cursor = EXCLUDED.cursor, position = EXCLUDED.position
+                    """,
+                    [
+                        (
+                            record.after.space_id.value,
+                            record.after.id.value,
+                            record.cursor,
+                            len(record.cutoff_triggers) - 1,
+                        )
+                        for record in records
+                        if record.cutoff_triggers
+                    ],
+                )
+            unattributed_cutoffs = [
+                record.after.id.value
+                for record in records
+                if record.before is not None
+                and record.cutoff_changed
+                and not record.cutoff_triggers
+            ]
+            if unattributed_cutoffs:
+                await cursor.execute(
+                    """
+                    DELETE FROM mnemotrace.fact_current_cutoffs
+                    WHERE space_id = %s AND fact_id = ANY(%s::text[])
+                    """,
+                    (records[0].after.space_id.value, unattributed_cutoffs),
                 )
     except errors.ForeignKeyViolation:
         raise ValueError(

@@ -126,3 +126,31 @@ class FactQuery:
     filters: FactFilter = field(default_factory=FactFilter)
     after: FactCursor | None = None
     limit: int = 100
+
+
+@dataclass(frozen=True)
+class TimelineCursor:
+    """标记时间线上一页最后一条主事实的排序位置。
+
+    Attributes:
+        valid_at: 事实发生/生效的 UTC epoch 秒。
+        fact_id: 同刻用于稳定排序的事实标识。
+    """
+
+    valid_at: float
+    fact_id: FactId
+
+
+@dataclass(frozen=True)
+class TimelineQuery:
+    """按事件发生时间倒序读取时间线主事实及其被替代的旧事实链。
+
+    Attributes:
+        exclude_sensitive: 是否排除敏感事实并截断穿过敏感节点的替换链。
+        after: 从此位置之后读取，省略时读取首页。
+        limit: 单页最多返回的主事实条数。
+    """
+
+    exclude_sensitive: bool = True
+    after: TimelineCursor | None = None
+    limit: int = 50

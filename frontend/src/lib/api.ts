@@ -7,7 +7,6 @@ import type {
   DialogueMessage,
   Category,
   GraphResponse,
-  MemoryDump,
   RecallResult,
   RememberResult,
   ProfileResult,
@@ -36,6 +35,8 @@ export type OperationFactChangePage = components['schemas']['OperationFactChange
 export type FactState = components['schemas']['FactState']
 export type FactItem = components['schemas']['FactResponse']
 export type FactPage = components['schemas']['FactPage']
+export type TimelineEntry = components['schemas']['TimelineEntryResponse']
+export type TimelinePage = components['schemas']['TimelinePage']
 export type MessageItem = components['schemas']['MessageResponse']
 
 export function apiBaseUrl(): string {
@@ -52,13 +53,6 @@ export class ApiError extends Error {
   ) {
     super(message)
     this.name = 'ApiError'
-  }
-}
-
-export class MemoryRevisionChangedError extends ApiError {
-  constructor(message = '记录已变化，请重新加载') {
-    super(409, message)
-    this.name = 'MemoryRevisionChangedError'
   }
 }
 
@@ -183,7 +177,6 @@ async function request<T>(
       void restoreConsoleSession()
       throw new StaleSessionError()
     }
-    if (res.status === 409 && code === 'memory_revision_changed') throw new MemoryRevisionChangedError(detail)
     if (failure?.stored_raw) detail += ' 原文已保存，恢复模型后请重试整合，无需重新提交原文。'
     throw new ApiError(res.status, detail, failure)
   }
@@ -294,23 +287,10 @@ export interface FactsQuery {
   limit?: number
 }
 
-export type OutcomeKind = 'decision' | 'finding' | 'lesson' | 'open_question'
-
-export interface MemoriesQuery {
-  categories?: Category[]
-  outcome_kind?: OutcomeKind
-  expected_revision?: string
-  evaluated_at?: number
-  facts_limit?: number
-  facts_offset?: number
-  episodes_limit?: number
-  episodes_offset?: number
-  status?: 'live' | 'superseded'
-  q?: string
+export interface TimelineQuery {
   include_sensitive?: boolean
-  // 服务器端对两类事实的划分：会话结论 vs. 逐轮属性。放在服务器侧意味着
-  // facts_page.total 已经是过滤后的计数。
-  kind?: 'outcomes' | 'attributes'
+  cursor?: string | null
+  limit?: number
 }
 
 export interface RecallOptions {
@@ -570,6 +550,17 @@ export const api = {
     }
     return page
   },
+  async timeline(params: TimelineQuery = {}, signal?: AbortSignal): Promise<TimelinePage> {
+    const spaceId = requireSelectedSpaceId()
+    const page = await request<TimelinePage>(`/v1/spaces/${spaceId}/timeline${qs(params)}`, { signal })
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
+      || typeof page.evaluated_at !== 'string' || !Number.isFinite(Date.parse(page.evaluated_at))
+      || page.items.some(item => !item || !isFactItem(item.fact) || item.fact.valid_at === null
+        || !Array.isArray(item.superseded) || item.superseded.some(old => !isFactItem(old)))) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
   async message(messageId: string, signal?: AbortSignal): Promise<MessageItem> {
     const spaceId = requireSelectedSpaceId()
     if (!isValidResourceId(messageId)) throw new ApiError(422, t.errors.invalidResponse)
@@ -589,8 +580,6 @@ export const api = {
   }),
   health: (signal?: AbortSignal) => request<Readiness>('/readyz', { signal }, 'public'),
 
-  memories: (params: MemoriesQuery = {}, options: Pick<RequestInit, 'signal'> = {}) =>
-    request<MemoryDump>(`/v1/memories${qs(params)}`, options),
   graph: (params: GraphQuery = {}) => request<GraphResponse>(`/v1/graph${qs(params)}`),
 
   remember: (value: string | DialogueMessage[], options: RememberOptions = {}) =>

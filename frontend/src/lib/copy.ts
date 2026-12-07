@@ -46,7 +46,8 @@ export const copy = {
     profile: '用户画像',
     graph: '关系图谱',
     spaceSettings: '空间设置',
-    tagline: '开源 · 自托管',
+    collapseSidebar: '收起侧边栏',
+    expandSidebar: '展开侧边栏',
     consoleSub: '记忆控制台',
   },
 
@@ -129,12 +130,9 @@ export const copy = {
 
   timeline: {
     title: '记忆时间线',
-    legendLive: '有效',
-    legendOld: '已替代',
-    legendUpdate: '更新',
-    legendUpdateNote: '这条更新了更早的值',
     emptyTitle: '还没有事实可展示',
-    emptyHint: '先去存一些记忆，时间线会自动生长。',
+    showHistory: (n: number) => `${n} 条旧记录`,
+    hideHistory: (n: number) => `收起 ${n} 条旧记录`,
   },
 
   graph: {
@@ -225,8 +223,7 @@ export const copy = {
     historyOnly: '历史事实',
     allStatuses: '全部状态',
     resetFilters: '重置筛选',
-    noResultsHint: '试试其他关键词，或调整分类与状态。',
-    hideSensitive: '隐藏敏感内容',
+    hideSensitive: '隐藏敏感',
     loadMore: '加载更多事实',
     actions: '操作',
     validity: { current: '有效', upcoming: '尚未生效', expired: '已失效' },
@@ -236,7 +233,6 @@ export const copy = {
     sensitive: '敏感',
     invalidAt: (date: string) => `失效于 ${date}`,
     emptyTitle: '没有匹配的事实',
-    emptyHint: '换个关键词，或添加一条事实。',
     editTitle: '编辑事实',
     updated: '已更新',
     addTitle: '添加事实',

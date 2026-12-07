@@ -23,6 +23,8 @@ export type FactLabel = NonNullable<RecallFilter['labels']>[number]
 export type FactSource = Schemas['Source']
 export type FactResponse = Schemas['FactResponse']
 export type FactPage = Schemas['FactPage']
+export type TimelineEntryResponse = Schemas['TimelineEntryResponse']
+export type TimelinePage = Schemas['TimelinePage']
 export type GraphOptions = Schemas['GraphOptions']
 export type MessageResponse = Schemas['MessageResponse']
 export type MessagePage = Schemas['MessagePage']
@@ -48,6 +50,10 @@ export type FactListQuery = PageQuery & {
   labels?: readonly FactLabel[]
   source?: FactSource | null
   q?: string | null
+}
+
+export type TimelineQuery = PageQuery & {
+  include_sensitive?: boolean
 }
 
 export interface OperationHandle {

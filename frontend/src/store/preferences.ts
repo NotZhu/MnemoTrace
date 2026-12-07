@@ -12,7 +12,7 @@ import type { Category } from '../types'
 
 export const DEFAULT_SPACE_PREFERENCES = {
   graph: { liveOnly: true, hideSensitive: false },
-  facts: { state: 'current' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: false },
+  facts: { state: 'current' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: true },
   ask: { digests: 20, redactSensitive: false },
 }
 type SpacePreferences = typeof DEFAULT_SPACE_PREFERENCES
@@ -50,7 +50,7 @@ function validateSpace(value: unknown): SpacePreferences {
       state: facts.state === 'current' || facts.state === 'history' || facts.state === 'all'
         ? facts.state : 'current',
       categories: savedCategories(facts.categories),
-      hideSensitive: boolean(facts.hideSensitive, false),
+      hideSensitive: boolean(facts.hideSensitive, true),
     },
     ask: { digests: Number.isInteger(ask.digests) ? number(ask.digests, 0, 50, 20) : 20,
       redactSensitive: boolean(ask.redactSensitive, false) },

@@ -14,7 +14,7 @@ from ..domain.profile import Profile
 from ..domain.salience import FactSalience
 from ..domain.space import Space
 from ..domain.values import Predicate
-from .queries import FactFilter, FactQuery
+from .queries import FactFilter, FactQuery, TimelineQuery
 
 MAX_EMBEDDING_DIMENSIONS = 16_000
 
@@ -139,6 +139,12 @@ class FactChange:
     after: Fact
     cutoff_triggers: tuple[CutoffTrigger, ...] = ()
 
+    @property
+    def cutoff_changed(self) -> bool:
+        """返回本次写入是否设置或调整了有效截止时间。"""
+        previous_cutoff = self.before.invalid_at if self.before is not None else None
+        return previous_cutoff != self.after.invalid_at
+
 
 @dataclass(frozen=True)
 class GraphEdge:
@@ -166,6 +172,19 @@ class GraphEdgeBatch:
 
     edges: tuple[GraphEdge, ...]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class TimelineEntry:
+    """时间线上的单条主事实及收拢在其下的旧事实链。
+
+    Attributes:
+        fact: 位于主时间轴的事实快照（包含明确 valid_at）。
+        superseded: 沿当前截止归因追溯的全部可见旧事实，按时间倒序排列。
+    """
+
+    fact: Fact
+    superseded: tuple[Fact, ...]
 
 
 class SpaceReader(Protocol):
@@ -350,6 +369,17 @@ class SpaceReader(Protocol):
         Returns:
             按 recorded_at 倒序、FactId.value 升序排列的事实，严格从游标
             之后开始，最多返回 spec.limit 条。
+        """
+        ...
+
+    async def query_timeline(self, spec: TimelineQuery) -> Sequence[TimelineEntry]:
+        """按发生时间倒序分页读取带 valid_at 的主轴事实及其被替代的旧事实链。
+
+        Args:
+            spec: 敏感过滤、分页游标与主轴条数上限。
+
+        Returns:
+            按 valid_at 倒序、FactId.value 升序排列的时间线条目序列。
         """
         ...
 

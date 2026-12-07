@@ -21,6 +21,8 @@ import type {
   RememberSubmission,
   SessionResponse,
   TerminalOperation,
+  TimelinePage,
+  TimelineQuery,
   WaitOperationOptions,
 } from './types'
 
@@ -327,6 +329,12 @@ export class MnemoTraceClient {
   async listFacts(spaceId: string, options: FactListQuery = {}): Promise<FactPage> {
     const path = withQuery(`${spacePath(spaceId)}/facts`, options)
     const { data } = await this.#request<FactPage>(path)
+    return data
+  }
+
+  async listTimeline(spaceId: string, options: TimelineQuery = {}): Promise<TimelinePage> {
+    const path = withQuery(`${spacePath(spaceId)}/timeline`, options)
+    const { data } = await this.#request<TimelinePage>(path)
     return data
   }
 

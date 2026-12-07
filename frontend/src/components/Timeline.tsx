@@ -1,22 +1,52 @@
-import type { MemoryFact } from '../types'
+import { useState } from 'react'
+
+import type { FactItem, TimelineEntry } from '../lib/api'
 import { copy as t } from '../lib/copy'
-import { splitStamp } from '../lib/format'
+import type { FactValidity } from '../lib/factValidity'
+import { formatDateTime, splitStamp } from '../lib/format'
 import { cx } from './ui'
 
-// 事实按最新优先到达（服务端按 valid_at 倒序排列）。竖向轨道 + 彩色圆点让双时间轴演化
-// 一目了然：绿色 = 当前为真，灰色/删除线 = 已被取代（被后来的事实替换），
-// “更新”标签标记替换了旧值的事实。
-export function Timeline({ facts }: { facts: MemoryFact[] }) {
+export interface TimelineItem {
+  entry: TimelineEntry
+  validity: FactValidity
+}
+
+function factDateOnly(fact: FactItem): string {
+  return splitStamp(formatDateTime(fact.valid_at ?? fact.recorded_at)).date
+}
+
+function dotClass(validity: FactValidity): string {
+  if (validity === 'current') return 'timeline-live-dot'
+  if (validity === 'upcoming') return 'timeline-upcoming-dot'
+  return 'timeline-old-dot'
+}
+
+export function Timeline({ items }: { items: TimelineItem[] }) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+
+  const toggle = (factId: string) => {
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(factId)) next.delete(factId)
+      else next.add(factId)
+      return next
+    })
+  }
+
   return (
     <div className="relative">
       <ul className="space-y-1">
-        {facts.map((f, index) => {
-          const live = f.status === 'live'
-          const { date, time } = splitStamp(f.valid_at)
+        {items.map(({ entry, validity }, index) => {
+          const { fact, superseded } = entry
+          const { date, time } = splitStamp(formatDateTime(fact.valid_at ?? fact.recorded_at))
+          const invalidAt = formatDateTime(fact.invalid_at)
+          const validityLabel = t.facts.validity[validity]
+          const isExpired = validity === 'expired'
+          const isOpen = expanded.has(fact.fact_id)
+          const hasHistory = superseded.length > 0
           return (
-            <li key={f.id} className="relative flex items-start gap-4 py-2">
-              {/* 线段跨过行间距，在当前圆点下方和下一圆点上方各留 5px。 */}
-              {index < facts.length - 1 && (
+            <li key={fact.fact_id} className="relative flex items-start gap-4 py-2.5">
+              {index < items.length - 1 && (
                 <span
                   aria-hidden="true"
                   className="timeline-rail absolute -bottom-3 left-[109px] top-[28px] w-px -translate-x-1/2"
@@ -28,30 +58,53 @@ export function Timeline({ facts }: { facts: MemoryFact[] }) {
               </time>
               <span
                 role="img"
-                aria-label={live ? t.timeline.legendLive : t.timeline.legendOld}
-                title={live ? t.timeline.legendLive : t.timeline.legendOld}
+                aria-label={validityLabel}
+                title={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : validityLabel}
                 className={cx(
                   'relative z-10 mt-[5px] h-2.5 w-2.5 shrink-0 rounded-full',
-                  live ? 'timeline-live-dot' : 'timeline-old-dot',
+                  dotClass(validity),
                 )}
               />
               <div className="min-w-0 flex-1">
-                <span
-                  className={cx('break-all text-sm', !live && 'text-ghost line-through')}
-                  title={!live ? `${t.common.superseded}${f.invalid_at ? ` · ${f.invalid_at}` : ''}` : undefined}
-                >
-                  {f.text}
-                </span>
-                <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 align-middle">
-                  {f.supersedes.length > 0 && (
-                    <span
-                      className="fact-blue-tag shrink-0 text-xs"
-                      title={t.timeline.legendUpdateNote}
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                  <span
+                    className={cx(
+                      'break-words text-sm leading-relaxed',
+                      isExpired ? 'text-ghost line-through opacity-80' : 'text-slate-100',
+                    )}
+                    title={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
+                  >
+                    {fact.text}
+                  </span>
+                  {hasHistory && (
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => toggle(fact.fact_id)}
+                      className="rounded-md px-1.5 py-0.5 text-xs text-ghost/80 transition hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
                     >
-                      {t.common.updated}
-                    </span>
+                      {isOpen
+                        ? t.timeline.hideHistory(superseded.length)
+                        : t.timeline.showHistory(superseded.length)}
+                    </button>
                   )}
-                </span>
+                </div>
+                {hasHistory && isOpen && (
+                  <div className="timeline-diff mt-2 max-w-2xl overflow-hidden rounded-[10px] text-xs leading-relaxed">
+                    {[...superseded].reverse().map((old) => (
+                      <div key={old.fact_id} className="timeline-diff-del flex items-baseline gap-2.5 px-3 py-1.5">
+                        <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-rose">−</span>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(old)}</span>
+                        <span className="min-w-0 break-words">{old.text}</span>
+                      </div>
+                    ))}
+                    <div className="timeline-diff-add flex items-baseline gap-2.5 px-3 py-1.5">
+                      <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-mint">+</span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(fact)}</span>
+                      <span className="min-w-0 break-words">{fact.text}</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </li>
           )

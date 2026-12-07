@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { FileSearch, Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
+import { Eye, EyeOff, FileSearch, Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
 
 import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { PageEmptyState } from '../components/PageEmptyState'
@@ -16,20 +16,9 @@ import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
 import type { FactItem, FactState } from '../lib/api'
 import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
+import { factTimestamp, factValidity } from '../lib/factValidity'
 import { formatDateTime } from '../lib/format'
 import { useSpacePreference } from '../store/preferences'
-
-function factTimestamp(iso: string): bigint {
-  // API 时间精确到微秒，Date.parse 会截去毫秒以下的位数。
-  const fraction = /\.\d{3}(\d{1,3})/.exec(iso)?.[1] ?? ''
-  return BigInt(Date.parse(iso)) * 1000n + BigInt(fraction.padEnd(3, '0'))
-}
-
-function factValidity(fact: FactItem, evaluatedAt: bigint): keyof typeof t.facts.validity {
-  if (fact.invalid_at !== null && factTimestamp(fact.invalid_at) <= evaluatedAt) return 'expired'
-  if (fact.valid_at !== null && factTimestamp(fact.valid_at) > evaluatedAt) return 'upcoming'
-  return 'current'
-}
 
 export default function Facts() {
   const deleteFact = useDeleteFact()
@@ -63,20 +52,6 @@ export default function Facts() {
     : failedSources ? t.facts.sourceLoadFailed(failedSources) : null
   const sourcePredicate = sourceOf?.relation?.predicate
   const hasMore = Boolean(list.hasNextPage && !list.isFetchNextPageError)
-  const hasFilters = Boolean(q.trim() || categories.length || state !== 'current')
-  const clearFilters = () => {
-    setQ('')
-    setComposing(false)
-    setCategories([])
-    setState('current')
-    searchInput.current?.focus()
-  }
-  const resetControl = hasFilters ? (
-    <button type="button" onClick={clearFilters} aria-label={t.facts.resetFilters}
-      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-control-line/60 bg-transparent px-3 py-2 text-sm font-semibold text-brand-cyan transition-colors hover:bg-action-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan">
-      <X aria-hidden="true" className="h-4 w-4" /> {t.facts.resetFilters}
-    </button>
-  ) : null
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
@@ -90,8 +65,7 @@ export default function Facts() {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="grid items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <div aria-busy={list.isFetching} className="flex h-14 min-w-0 items-center gap-2 rounded-2xl border border-line bg-ink-700 pl-4 pr-2">
+        <div aria-busy={list.isFetching} className="flex h-14 min-w-0 items-center gap-2.5 rounded-[22px] border border-line bg-ink-700 pl-4 pr-3 shadow-card transition-[border-color,box-shadow] focus-within:border-control-line">
             {list.isFetching
               ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ghost motion-reduce:animate-none" />
               : <Search className="h-4 w-4 shrink-0 text-ghost" />}
@@ -120,9 +94,8 @@ export default function Facts() {
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             )}
-          </div>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-x-6 gap-y-3 pr-3 pt-1">
+        <div className="relative flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pt-1">
           <CategoryFilter value={categories} onChange={setCategories} />
           <FilterSelect label={t.facts.statusFilter} value={state} onChange={(value) => setState(value as FactState)}
             options={[
@@ -136,12 +109,12 @@ export default function Facts() {
             aria-checked={hideSensitive}
             aria-label={t.facts.hideSensitive}
             onClick={() => setHideSensitive((value) => !value)}
-            className="inline-flex min-h-[38px] select-none items-center gap-2.5 rounded-full text-sm text-ghost focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+            className={`inline-flex h-9 select-none items-center gap-1.5 rounded-[14px] px-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan ${hideSensitive ? 'bg-selected/70 text-foreground' : 'bg-transparent text-ghost hover:bg-secondary hover:text-foreground'}`}
           >
-            <span aria-hidden="true" className="switch-track">
-              <span className="switch-thumb" />
-            </span>
-            {t.facts.hideSensitive}
+            {hideSensitive
+              ? <EyeOff aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              : <Eye aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
+            <span>{t.facts.hideSensitive}</span>
           </button>
         </div>
         <div className="flex flex-1 flex-col" aria-busy={list.isFetching}>
@@ -214,7 +187,7 @@ export default function Facts() {
               )}
             </>
           ) : listError ? null : list.isPlaceholderData || !list.isSuccess ? <Spinner fullArea /> : (
-            <PageEmptyState title={t.facts.emptyTitle} hint={hasFilters ? t.facts.noResultsHint : t.facts.emptyHint} footer={resetControl} />
+            <PageEmptyState title={t.facts.emptyTitle} />
           )}
         </div>
       </div>

@@ -388,7 +388,7 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
   vm.runInNewContext(routeBundle, {
     module: mod, exports: mod.exports, document: { documentElement: {} },
     require(name) {
-      if (name === 'react') return { ...React, useEffect() {} }
+      if (name === 'react') return { ...React, useEffect() {}, useLayoutEffect() {}, useRef: current => ({ current }) }
       if (name === 'react-router-dom') return { Routes, Route, Navigate, NavLink }
       if (name === './store/auth') return { useAuth: selector => selector({ status: 'authenticated', epoch }) }
       if (name === './lib/api') return { restoreConsoleSession() {} }

@@ -266,6 +266,7 @@ async def test_openapi_routes_and_operation_ids(
         },
         "/v1/spaces/{space_id}/recall": {"post": "recall"},
         "/v1/spaces/{space_id}/facts": {"get": "listFacts"},
+        "/v1/spaces/{space_id}/timeline": {"get": "listTimeline"},
         "/v1/spaces/{space_id}/facts/{fact_id}": {
             "get": "getFact",
             "delete": "deleteFact",
@@ -942,3 +943,161 @@ async def test_list_facts_query_filter_validation_and_cursor_scope() -> None:
         for invalid_q in ("", "   ", "a" * 257, "python\x00"):
             invalid = await client.get(url, params={"q": invalid_q})
             _assert_problem(invalid, 422, "invalid_request")
+
+
+@pytest.mark.anyio
+async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_sensitive() -> (
+    None
+):
+    """时间线仅返回带发生时间的主轴事实，收拢多代替换链并隔离敏感节点。"""
+    from mnemotrace.ports.storage import CutoffTrigger
+
+    storage = FakeStorage()
+    space = Space(SpaceId("c" * 32), "owner", "时间线空间", 10.0)
+    await storage.create_space(space)
+    subject = Entity(space.id, "用户")
+
+    def make_fact(
+        fact_id: str,
+        obj: str,
+        text: str,
+        *,
+        valid_at: float | None,
+        invalid_at: float | None = None,
+        recorded_at: float = 100.0,
+        sensitive: bool = False,
+    ) -> Fact:
+        return Fact(
+            id=FactId(fact_id),
+            space_id=space.id,
+            subject=EntityRef(subject.id),
+            predicate=Predicate("居住地"),
+            object=LiteralValue(obj),
+            text=text,
+            valid_at=valid_at,
+            invalid_at=invalid_at,
+            recorded_at=recorded_at,
+            expired_at=recorded_at if invalid_at is not None else None,
+            source=Source.MANUAL,
+            provenance=(),
+            labels=(),
+            sensitive=sensitive,
+        )
+
+    old_beijing = make_fact(
+        "1" * 32, "北京", "住在北京", valid_at=1000.0, recorded_at=10.0
+    )
+    mid_hangzhou = make_fact(
+        "2" * 32, "杭州", "住在杭州", valid_at=2000.0, recorded_at=20.0
+    )
+    new_shanghai = make_fact(
+        "3" * 32, "上海", "住在上海", valid_at=3000.0, recorded_at=30.0
+    )
+    expired_trip = make_fact(
+        "4" * 32,
+        "川西",
+        "国庆川西自驾",
+        valid_at=1500.0,
+        invalid_at=1600.0,
+        recorded_at=15.0,
+    )
+    undated = make_fact(
+        "5" * 32, "美式", "喜欢喝美式咖啡", valid_at=None, recorded_at=40.0
+    )
+    secret_old = make_fact(
+        "6" * 32,
+        "敏感旧",
+        "敏感旧记录",
+        valid_at=2500.0,
+        recorded_at=25.0,
+        sensitive=True,
+    )
+    public_after_secret = make_fact(
+        "7" * 32, "公开新", "公开新记录", valid_at=2600.0, recorded_at=26.0
+    )
+
+    async with storage.session(space.id, write=True) as writer:
+        await writer.upsert_entity(subject)
+        await writer.save_facts(
+            (
+                old_beijing,
+                mid_hangzhou,
+                new_shanghai,
+                expired_trip,
+                undated,
+                secret_old,
+                public_after_secret,
+            ),
+            changed_at=40.0,
+        )
+        await writer.save_facts(
+            (replace(old_beijing, invalid_at=2000.0, expired_at=50.0),),
+            changed_at=50.0,
+            cutoff_triggers={
+                old_beijing.id: (CutoffTrigger(mid_hangzhou.id, 2000.0, ()),)
+            },
+        )
+        await writer.save_facts(
+            (replace(mid_hangzhou, invalid_at=3000.0, expired_at=60.0),),
+            changed_at=60.0,
+            cutoff_triggers={
+                mid_hangzhou.id: (CutoffTrigger(new_shanghai.id, 3000.0, ()),)
+            },
+        )
+        await writer.save_facts(
+            (replace(secret_old, invalid_at=2600.0, expired_at=70.0),),
+            changed_at=70.0,
+            cutoff_triggers={
+                secret_old.id: (CutoffTrigger(public_after_secret.id, 2600.0, ()),)
+            },
+        )
+
+    clock = FakeClock(at=2800.0)
+    app = create_app(Settings(RuntimeSettings("dbname=unused")), clock=clock)
+    app.dependency_overrides[authorized_storage] = lambda: storage
+    url = f"/v1/spaces/{space.id.value}/timeline"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        page1 = await client.get(url, params={"limit": 2})
+        assert page1.status_code == 200
+        body1 = page1.json()
+        assert [item["fact"]["fact_id"] for item in body1["items"]] == [
+            new_shanghai.id.value,
+            public_after_secret.id.value,
+        ]
+        assert [old["fact_id"] for old in body1["items"][0]["superseded"]] == [
+            mid_hangzhou.id.value,
+            old_beijing.id.value,
+        ]
+        # 敏感旧记录在 include_sensitive=false 时必须被隐藏。
+        assert body1["items"][1]["superseded"] == []
+        cursor = body1["next_cursor"]
+        assert cursor
+
+        clock.at += 1000.0
+        page2 = await client.get(url, params={"cursor": cursor, "limit": 2})
+        assert page2.status_code == 200
+        body2 = page2.json()
+        assert body2["evaluated_at"] == body1["evaluated_at"]
+        # 自然过期但未被替代的独立事件保留在主轴，无 valid_at 的事实不出现。
+        assert [item["fact"]["fact_id"] for item in body2["items"]] == [
+            expired_trip.id.value
+        ]
+        assert body2["next_cursor"] is None
+
+        # 切换 include_sensitive 复用旧游标返回 422 invalid_cursor。
+        mismatched = await client.get(
+            url, params={"cursor": cursor, "include_sensitive": "true"}
+        )
+        _assert_problem(mismatched, 422, "invalid_cursor")
+
+        # 显式 include_sensitive=true 时可展开敏感旧记录。
+        with_sensitive = await client.get(url, params={"include_sensitive": "true"})
+        assert with_sensitive.status_code == 200
+        by_id = {
+            item["fact"]["fact_id"]: item for item in with_sensitive.json()["items"]
+        }
+        assert [
+            old["fact_id"] for old in by_id[public_after_secret.id.value]["superseded"]
+        ] == [secret_old.id.value]

@@ -80,7 +80,7 @@ function setup({ empty = false, hideSensitive = false } = {}) {
 
 test('标签筛选和状态下拉框位于隐藏敏感开关左侧', () => {
   const s = setup(), controls = nodes(s.render()).filter(node => ['FilterSelect', 'CategoryFilter'].includes(node.type?.name) || node.props?.role === 'switch')
-  assert.deepEqual(controls.map(node => node.props.label ?? node.props['aria-label'] ?? node.type.name), ['CategoryFilter', '事实状态', '隐藏敏感内容'])
+  assert.deepEqual(controls.map(node => node.props.label ?? node.props['aria-label'] ?? node.type.name), ['CategoryFilter', '事实状态', '隐藏敏感'])
   assert.deepEqual(Array.from(s.categoryFilter().props.value), [])
   assert.equal(s.select('事实状态').props.value, 'current')
 })
@@ -89,7 +89,7 @@ test('加载时保留开关和筛选，旧列表及分页一起退出', () => {
   const s = setup()
   s.categoryFilter().props.onChange(['professional_details', 'technology'])
   s.setResult({ data: undefined, isLoading: true, isFetching: true, isSuccess: false, hasNextPage: false })
-  s.button('隐藏敏感内容').props.onClick()
+  s.button('隐藏敏感').props.onClick()
   assert.equal(s.query().include_sensitive, false)
   const tree = nodes(s.render())
   assert.ok(tree.some(n => n.type?.name === 'Spinner'))
@@ -100,7 +100,7 @@ test('加载时保留开关和筛选，旧列表及分页一起退出', () => {
 test('失败时工具栏和当前查询重试仍可用，不误报空结果', () => {
   const s = setup()
   s.setResult({ data: undefined, isLoading: false, isError: true, isSuccess: false, hasNextPage: false, error: new Error('synthetic failure') })
-  assert.ok(s.button('隐藏敏感内容'))
+  assert.ok(s.button('隐藏敏感'))
   assert.ok(nodes(s.render()).some(n => n.props?.message === 'synthetic failure'))
   nodes(s.render()).find(n => n.props?.message === 'synthetic failure').props.onRetry()
   assert.equal(s.retries(), 1)
@@ -159,7 +159,7 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
   for (const route of ['/dashboard', '/conversations', '/facts', '/timeline', '/ask', '/operations', '/profile', '/graph', '/settings']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null
     vm.runInNewContext(layout, { module: moduleData, exports: moduleData.exports, require(name) {
-      if (name === 'react') return { ...React, useState: () => [false, () => {}] }
+      if (name === 'react') return { ...React, useState: () => [false, () => {}], useRef: current => ({ current }) }
       if (name === 'react-router-dom') return { Outlet, useMatch: pattern => route === pattern }
       if (name === './GlobalErrorBanner') return { GlobalErrorBanner }
       if (name === '../store/auth') return {useAuth: select => select({spaceId:'synthetic-space'})}
@@ -188,18 +188,12 @@ test('分类、历史状态和搜索词共同送入服务查询，支持游标�
   assert.equal(s.query().state, 'all')
 })
 
-test('无结果时通过底部重置筛选清空分类、状态和搜索，隐藏敏感设置保持不变', () => {
+test('无结果时展示空状态且不显示重置筛选按钮', () => {
   const s = setup({ empty: true, hideSensitive: true })
   s.categoryFilter().props.onChange(['professional_details', 'technology'])
   s.select('事实状态').props.onChange('all')
   s.search('不存在的合成内容')
   const empty = nodes(s.render()).find(node => node.type?.name === 'PageEmptyState')
-  assert.equal(empty.props.footer.props['aria-label'], '重置筛选')
-  s.button('重置筛选').props.onClick()
-  s.render()
-  const query = s.query()
-  assert.equal(query.labels, undefined)
-  assert.equal(query.state, 'current')
-  assert.equal(query.q, undefined)
-  assert.equal(query.include_sensitive, false)
+  assert.equal(empty.props.footer, undefined)
+  assert.equal(s.button('重置筛选'), undefined)
 })

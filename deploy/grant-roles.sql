@@ -35,7 +35,7 @@ GRANT SELECT, INSERT ON
     mnemotrace.embedding_spaces, mnemotrace.fact_change_triggers
     TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON
-    mnemotrace.entities, mnemotrace.facts,
+    mnemotrace.entities, mnemotrace.facts, mnemotrace.fact_current_cutoffs,
     mnemotrace.profiles, mnemotrace.profile_refreshes, mnemotrace.profile_group_refreshes, mnemotrace.fact_salience,
     mnemotrace.fact_vectors TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON mnemotrace.session_summaries TO :"runtime_role";

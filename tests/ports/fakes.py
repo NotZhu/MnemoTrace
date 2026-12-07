@@ -35,7 +35,12 @@ from mnemotrace.domain.time import utc_datetime
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.domain.vector import scale_by_max_abs
 from mnemotrace.ports.inference import Completion
-from mnemotrace.ports.queries import FactFilter, FactQuery, validate_min_score
+from mnemotrace.ports.queries import (
+    FactFilter,
+    FactQuery,
+    TimelineQuery,
+    validate_min_score,
+)
 from mnemotrace.ports.runtime import Clock
 from mnemotrace.ports.storage import (
     CutoffTrigger,
@@ -46,6 +51,7 @@ from mnemotrace.ports.storage import (
     SessionUnavailable,
     SpaceSession,
     SpaceUnavailable,
+    TimelineEntry,
     validate_cutoff_triggers,
     validate_embedding_dimension,
 )
@@ -122,6 +128,7 @@ class FakeSpaceSession:
         self._entities: dict[EntityId, Entity] = {}
         self._profile: Profile | None = None
         self._changes: list[tuple[FactChange, frozenset[MessageId]]] = []
+        self._current_cutoffs: dict[FactId, FactChange] = {}
         self._change_cursors = count(1)
         self._vectors: dict[str, dict[FactId, _CosineVector]] = {}
         self._embedding_dims: dict[str, int] = {}
@@ -337,6 +344,10 @@ class FakeSpaceSession:
                 triggers,
             )
             self._changes.append((change, sources))
+            if triggers:
+                self._current_cutoffs[fact.id] = change
+            elif change.cutoff_changed:
+                self._current_cutoffs.pop(fact.id, None)
             saved.append(change)
         if self._profile is not None:
             self._profile = self._profile.without_entries_using_facts(
@@ -481,6 +492,60 @@ class FakeSpaceSession:
             ]
         return tuple(ordered[: spec.limit])
 
+    async def query_timeline(self, spec: TimelineQuery) -> Sequence[TimelineEntry]:
+        """在内存记录中按事件发生时间倒序分页读取主轴事实及其旧事实链。"""
+        visible = {
+            fact_id: fact
+            for fact_id, fact in self._facts.items()
+            if not spec.exclude_sensitive or not fact.sensitive
+        }
+        replaces: dict[FactId, list[FactId]] = {}
+        superseded: set[FactId] = set()
+        for old_id, change in self._current_cutoffs.items():
+            cause_id = change.cutoff_triggers[-1].fact_id
+            if old_id in visible and cause_id in visible:
+                replaces.setdefault(cause_id, []).append(old_id)
+                superseded.add(old_id)
+
+        primaries = sorted(
+            (
+                fact
+                for fact in visible.values()
+                if fact.valid_at is not None and fact.id not in superseded
+            ),
+            key=lambda fact: (-(fact.valid_at or 0.0), fact.id.value),
+        )
+        if spec.after is not None:
+            cursor = (-spec.after.valid_at, spec.after.fact_id.value)
+            primaries = [
+                fact
+                for fact in primaries
+                if (-(fact.valid_at or 0.0), fact.id.value) > cursor
+            ]
+
+        entries: list[TimelineEntry] = []
+        for primary in primaries[: spec.limit]:
+            visited: set[FactId] = {primary.id}
+            stack = list(replaces.get(primary.id, ()))
+            collected: list[Fact] = []
+            while stack:
+                current_id = stack.pop()
+                if current_id in visited:
+                    continue
+                visited.add(current_id)
+                collected.append(visible[current_id])
+                stack.extend(replaces.get(current_id, ()))
+            collected.sort(
+                key=lambda f: (
+                    f.valid_at is None,
+                    -(f.valid_at if f.valid_at is not None else 0.0),
+                    -f.recorded_at,
+                    f.id.value,
+                )
+            )
+            entries.append(TimelineEntry(fact=primary, superseded=tuple(collected)))
+        return tuple(entries)
+
     async def list_fact_changes(
         self,
         fact_id: FactId,
@@ -538,16 +603,27 @@ class FakeSpaceSession:
         for vectors in self._vectors.values():
             for fact_id in deleted:
                 vectors.pop(fact_id, None)
-        self._changes = [
-            (change, sources)
-            for change, sources in self._changes
-            if change.after.id not in deleted
-            and all(
-                trigger.fact_id not in deleted for trigger in change.cutoff_triggers
+        self._retain_fact_changes(
+            lambda change, _: (
+                change.after.id not in deleted
+                and all(
+                    trigger.fact_id not in deleted for trigger in change.cutoff_triggers
+                )
             )
-        ]
+        )
         if self._profile is not None:
             self._profile = self._profile.without_entries_using_facts(deleted)
+
+    def _retain_fact_changes(
+        self, keep: Callable[[FactChange, frozenset[MessageId]], bool]
+    ) -> None:
+        retained = []
+        for change, sources in self._changes:
+            if keep(change, sources):
+                retained.append((change, sources))
+            elif self._current_cutoffs.get(change.after.id) is change:
+                del self._current_cutoffs[change.after.id]
+        self._changes = retained
 
     async def delete_session_data(self, session_id: SessionId) -> frozenset[FactId]:
         """删除会话原文及其派生数据，并在删去原文时推进擦除代际。
@@ -575,11 +651,7 @@ class FakeSpaceSession:
             else:
                 self._facts[fact_id] = replace(fact, provenance=remaining)
         await self.delete_facts(tuple(deleted))
-        self._changes = [
-            (change, sources)
-            for change, sources in self._changes
-            if messages.isdisjoint(sources)
-        ]
+        self._retain_fact_changes(lambda _, sources: messages.isdisjoint(sources))
         for message_id in messages:
             del self._messages[message_id]
             del self._message_positions[message_id]
@@ -600,6 +672,7 @@ class FakeSpaceSession:
         self._entities.clear()
         self._profile = None
         self._changes.clear()
+        self._current_cutoffs.clear()
         self._vectors.clear()
         self._erasure_generation += 1
 
