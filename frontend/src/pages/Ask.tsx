@@ -165,7 +165,7 @@ export default function Ask() {
         </form>
       </Card>
 
-      {recall.isPending && <Spinner label={t.ask.searching} />}
+      {recall.isPending && <Spinner label={t.ask.searching} delayMs={0} />}
       {recall.isError && <ErrorState message={(recall.error as Error).message} />}
 
       {result && (

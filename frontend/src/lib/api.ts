@@ -33,6 +33,10 @@ export type OperationDetail = components['schemas']['OperationResponse']
 export type OperationPage = components['schemas']['OperationPage']
 export type FactChange = components['schemas']['FactChangeResponse']
 export type OperationFactChangePage = components['schemas']['OperationFactChangePage']
+export type FactState = components['schemas']['FactState']
+export type FactItem = components['schemas']['FactResponse']
+export type FactPage = components['schemas']['FactPage']
+export type MessageItem = components['schemas']['MessageResponse']
 
 export function apiBaseUrl(): string {
   if (typeof window === 'undefined') return BASE || 'http://127.0.0.1:8000'
@@ -237,6 +241,31 @@ function isOperationItem(item: OperationSummary): boolean {
     && typeof item.updated_at === 'string' && Number.isFinite(Date.parse(item.updated_at))
 }
 
+function isOptionalDateTime(value: string | null | undefined): boolean {
+  return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
+}
+
+function isFactItem(item: FactItem): boolean {
+  return isValidResourceId(item?.fact_id)
+    && typeof item.text === 'string'
+    && isOptionalDateTime(item.valid_at)
+    && isOptionalDateTime(item.invalid_at)
+    && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
+    && isOptionalDateTime(item.expired_at)
+    && typeof item.sensitive === 'boolean'
+    && Array.isArray(item.source_message_ids) && item.source_message_ids.every(id => isValidResourceId(id))
+    && Array.isArray(item.labels) && item.labels.every(label => typeof label === 'string')
+}
+
+function isMessageItem(item: MessageItem): boolean {
+  return isValidResourceId(item?.message_id)
+    && isValidResourceId(item.session_id)
+    && (item.role === 'user' || item.role === 'assistant')
+    && typeof item.content === 'string'
+    && isOptionalDateTime(item.event_time)
+    && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
+}
+
 function requireSelectedSpaceId(): string {
   const { spaceId } = requestSession().session
   if (!isValidResourceId(spaceId)) throw new ApiError(422, '请先选择记忆空间')
@@ -254,6 +283,15 @@ export interface OperationFactChangesQuery {
   cursor?: string | null
   limit?: number
   include_sensitive?: boolean
+}
+
+export interface FactsQuery {
+  state?: FactState
+  include_sensitive?: boolean
+  labels?: Category[]
+  q?: string
+  cursor?: string | null
+  limit?: number
 }
 
 export type OutcomeKind = 'decision' | 'finding' | 'lesson' | 'open_question'
@@ -513,6 +551,39 @@ export const api = {
     }
     return page
   },
+  async facts(params: FactsQuery = {}, signal?: AbortSignal): Promise<FactPage> {
+    const spaceId = requireSelectedSpaceId()
+    const trimmedQ = params.q?.trim()
+    const query = {
+      state: params.state,
+      include_sensitive: params.include_sensitive,
+      labels: params.labels?.length ? params.labels : undefined,
+      q: trimmedQ ? trimmedQ : undefined,
+      cursor: params.cursor,
+      limit: params.limit,
+    }
+    const page = await request<FactPage>(`/v1/spaces/${spaceId}/facts${qs(query)}`, { signal })
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
+      || typeof page.evaluated_at !== 'string' || !Number.isFinite(Date.parse(page.evaluated_at))
+      || page.items.some(item => !isFactItem(item))) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return page
+  },
+  async message(messageId: string, signal?: AbortSignal): Promise<MessageItem> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(messageId)) throw new ApiError(422, t.errors.invalidResponse)
+    const message = await request<MessageItem>(`/v1/spaces/${spaceId}/messages/${messageId}`, { signal })
+    if (!isMessageItem(message) || message.message_id !== messageId) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return message
+  },
+  async deleteFact(factId: string): Promise<void> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(factId)) throw new ApiError(422, t.errors.invalidResponse)
+    await request<void>(`/v1/spaces/${spaceId}/facts/${factId}`, { method: 'DELETE' })
+  },
   retryOperation: (id: string, signal?: AbortSignal) => request<OperationResult>(`/v1/operations/${encodeURIComponent(id)}/retry`, {
     method: 'POST', body: json({}), signal,
   }),
@@ -548,14 +619,6 @@ export const api = {
         redact_sensitive: options.redact_sensitive ?? false,
       }),
     }),
-
-  setFactSensitive: (id: string, sensitive: boolean) =>
-    request<{ ok: boolean; id: string; sensitive: boolean }>(`/v1/facts/${encodeURIComponent(id)}/sensitivity`, {
-      method: 'PATCH',
-      body: JSON.stringify({ sensitive }),
-    }),
-  deleteFact: (id: string) =>
-    request<{ ok: boolean }>(`/v1/facts/${id}`, { method: 'DELETE' }),
 
   profile: () => request<ProfileResult>('/v1/profile'),
   refreshProfile: () => request<OperationResult>('/v1/profile/refresh', { method: 'POST', body: '{}' }),

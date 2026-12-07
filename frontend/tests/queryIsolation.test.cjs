@@ -16,7 +16,7 @@ const source = esbuild.buildSync({
       export { useQueryErrors } from './store/queryErrors'
       export { api } from './lib/api'
       export { StaleSessionError } from './lib/api'
-      export { useSourceEpisodes } from './hooks/queries'
+      export { useFacts, useFactSources } from './hooks/queries'
       export { GlobalErrorBanner } from './components/GlobalErrorBanner'
     `,
     resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx',
@@ -31,6 +31,11 @@ const spaceA = 'synthetic-space-a', spaceB = 'synthetic-space-b'
 const keyFor = space => ['memories', space, {}]
 const response = data => ({ ok: true, status: 200, json: async () => data })
 const turn = () => new Promise(resolve => setImmediate(resolve))
+const resourceId = value => value.toString(16).padStart(32, '0')
+const sourceMessage = messageId => response({
+  message_id: messageId, session_id: 'e'.repeat(32), role: 'user', content: 'Synthetic source',
+  event_time: null, recorded_at: '2026-12-05T08:00:00Z',
+})
 
 function setup(savedErrors = null) {
   const storage = () => {
@@ -40,15 +45,30 @@ function setup(savedErrors = null) {
   const localStorage = storage(), sessionStorage = storage()
   if (savedErrors !== null) sessionStorage.setItem('mnemotrace.query-errors', savedErrors)
   const requests = []
-  let runtime, handler = async () => { throw new TypeError('synthetic network failure') }
+  let runtime, observedQuery, handler = async () => { throw new TypeError('synthetic network failure') }
   const moduleData = { exports: {} }
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports, Headers, URLSearchParams, AbortController, AbortSignal,
     setTimeout, clearTimeout, console, localStorage,
     window: { localStorage, sessionStorage }, document: { getElementById: () => ({}) },
     require(name) {
-      if (name === 'react') return { ...React, useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useCallback: callback => callback, useDebugValue() {} }
-      if (name === '@tanstack/react-query') return { ...reactQuery, useQueryClient: () => runtime.queryClient, useQuery: options => options }
+      if (name === 'react') return {
+        ...React,
+        useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+        useCallback: callback => callback,
+        useRef: current => ({ current }),
+        useDebugValue() {},
+      }
+      if (name === '@tanstack/react-query') return {
+        ...reactQuery,
+        useQueryClient: () => runtime.queryClient,
+        useQuery: options => {
+          if (!observedQuery) return options
+          observedQuery.setOptions(options)
+          return { ...options, ...observedQuery.getCurrentResult() }
+        },
+        useInfiniteQuery: options => ({ options, data: runtime.queryClient.getQueryData(options.queryKey) }),
+      }
       if (name === 'react-dom/client') return { createRoot: () => ({ render() {} }) }
       if (name === 'react-router-dom') return { BrowserRouter() {} }
       if (name === './App') return () => null
@@ -56,7 +76,7 @@ function setup(savedErrors = null) {
       return require(name)
     },
     fetch: async (url, init) => {
-      const request = { url, sessionId: new Headers(init.headers).get('X-MnemoTrace-Console-Session') }
+      const request = { url, signal: init.signal, sessionId: new Headers(init.headers).get('X-MnemoTrace-Console-Session') }
       requests.push(request)
       return handler(request)
     },
@@ -65,6 +85,7 @@ function setup(savedErrors = null) {
   return {
     ...runtime, requests, localStorage, sessionStorage,
     respond: next => { handler = next },
+    observe: observer => { observedQuery = observer },
     login: space => runtime.useAuth.getState().setSession({
       console_session_id: space, owner_id: space, default_space_id: space,
     }),
@@ -183,22 +204,168 @@ test('读取响应正文期间切换账号，旧响应也不会作为成功结�
 
 test('原文溯源查询按账号隔离，切换账号后重新请求且退出后禁用', async () => {
   const s = setup()
+  const messageId = 'd'.repeat(32)
+  const sessionId = 'e'.repeat(32)
+  const validSpaceA = 'a'.repeat(32)
+  const validSpaceB = 'b'.repeat(32)
   try {
-    s.respond(async request => response({ episodes: [{ content: request.sessionId }] }))
-    s.login(spaceA)
-    const first = s.useSourceEpisodes(true)
+    s.respond(async request => response({
+      message_id: messageId,
+      session_id: sessionId,
+      role: 'user',
+      content: request.sessionId,
+      event_time: null,
+      recorded_at: '2026-12-05T08:00:00Z',
+    }))
+    s.login(validSpaceA)
+    const first = s.useFactSources([messageId], true)
     await s.queryClient.fetchQuery(first)
-    s.login(spaceB)
-    const second = s.useSourceEpisodes(true)
+    s.login(validSpaceB)
+    const second = s.useFactSources([messageId], true)
     assert.notEqual(first.queryKey[1], second.queryKey[1])
     assert.equal(s.queryClient.getQueryData(first.queryKey), undefined)
     const result = await s.queryClient.fetchQuery(second)
-    assert.equal(result.episodes[0].content, spaceB)
+    assert.equal(result.messages[0].content, validSpaceB)
     assert.equal(s.requests.length, 2)
     s.useAuth.getState().clearSession('anonymous')
-    assert.equal(s.useSourceEpisodes(true).enabled, false)
+    assert.equal(s.useFactSources([messageId], true).enabled, false)
   } finally { s.cleanup() }
 })
+
+test('重新打开来源时重新校验所有原文，读取期间隐藏上次部分结果', async () => {
+  const s = setup()
+  const ids = [1, 2].map(resourceId)
+  s.login('a'.repeat(32))
+  s.respond(async ({ url }) => url.endsWith(ids[0]) ? sourceMessage(ids[0]) : Response.json({}, { status: 503 }))
+  const observer = new reactQuery.QueryObserver(s.queryClient, s.useFactSources(ids, true))
+  const unsubscribe = observer.subscribe(() => {})
+  s.observe(observer)
+  try {
+    const first = (await observer.refetch({ cancelRefetch: false })).data
+    assert.deepEqual(Array.from(first.messages, item => item.message_id), [ids[0]])
+    assert.deepEqual(Array.from(first.failedMessageIds), [ids[1]])
+    await s.useFactSources(ids, true).retryFailed()
+    assert.deepEqual(s.requests.slice(2).map(request => request.url.split('/').pop()), [ids[1]])
+    s.useFactSources([], false)
+
+    const replies = new Map()
+    s.respond(({ url }) => new Promise(resolve => replies.set(url.split('/').pop(), resolve)))
+    const reopening = s.useFactSources(ids, true)
+    assert.equal(reopening.isLoading, true)
+    assert.equal(reopening.data, undefined)
+    assert.deepEqual([...replies.keys()], ids)
+
+    const pending = observer.refetch({ cancelRefetch: false })
+    replies.get(ids[0])(Response.json({}, { status: 404 }))
+    replies.get(ids[1])(sourceMessage(ids[1]))
+    await pending
+    const current = s.useFactSources(ids, true)
+    assert.equal(current.isLoading, false)
+    assert.deepEqual(Array.from(current.data.messages, item => item.message_id), [ids[1]])
+  } finally {
+    unsubscribe()
+    s.cleanup()
+  }
+})
+
+test('事实游标 A → B → A 时停止翻页，保留已加载页并返回可显示的错误', async () => {
+  const s = setup()
+  try {
+    s.login('a'.repeat(32))
+    const nextCursor = new Map([[null, 'A'], ['A', 'B'], ['B', 'A']])
+    s.respond(async ({ url }) => {
+      const cursor = new URL(url, 'http://test').searchParams.get('cursor')
+      return response({ items: [], next_cursor: nextCursor.get(cursor), evaluated_at: '2026-12-05T08:00:00Z' })
+    })
+    const observer = new reactQuery.InfiniteQueryObserver(s.queryClient, s.useFacts().options)
+    await observer.refetch()
+    await observer.fetchNextPage()
+    const result = await observer.fetchNextPage()
+    assert.deepEqual(result.data.pageParams, [null, 'A', 'B'])
+    assert.equal(result.hasNextPage, false)
+    assert.match(s.useFacts().paginationError, /重复游标/)
+
+    await observer.fetchNextPage()
+    assert.equal(s.requests.length, 3)
+    s.respond(async () => response({ items: [], next_cursor: null, evaluated_at: '2026-12-05T08:00:00Z' }))
+    await observer.refetch()
+    assert.equal(s.useFacts().paginationError, null)
+  } finally { s.cleanup() }
+})
+
+test('原文溯源同时最多读取四条，保留成功结果且只重试失败的条目', async () => {
+  const s = setup()
+  const ids = [1, 2, 3, 4, 5, 6].map(resourceId)
+  const selection = [...ids, ids[0]]
+  const replies = new Map()
+  s.login('a'.repeat(32))
+  s.respond(({ url }) => new Promise(resolve => replies.set(url.split('/').pop(), resolve)))
+  const observer = new reactQuery.QueryObserver(s.queryClient, s.useFactSources(selection, true))
+  const unsubscribe = observer.subscribe(() => {})
+  s.observe(observer)
+  try {
+    const pending = observer.refetch({ cancelRefetch: false })
+    await turn()
+    assert.deepEqual([...replies.keys()], ids.slice(0, 4))
+
+    replies.get(ids[2])(sourceMessage(ids[2]))
+    await turn()
+    assert.deepEqual([...replies.keys()], ids.slice(0, 5))
+    replies.get(ids[0])(Response.json({}, { status: 503 }))
+    await turn()
+    assert.deepEqual([...replies.keys()], ids)
+    replies.get(ids[1])(Response.json({}, { status: 404 }))
+    for (const id of ids.slice(3)) replies.get(id)(sourceMessage(id))
+
+    const partial = (await pending).data
+    assert.deepEqual(Array.from(partial.messages, item => item.message_id), ids.slice(2))
+    assert.deepEqual(Array.from(partial.failedMessageIds), [ids[0]])
+
+    let finishRetry
+    s.respond(({ url }) => new Promise(resolve => {
+      finishRetry = () => resolve(sourceMessage(url.split('/').pop()))
+    }))
+    const retrying = s.useFactSources(selection, true).retryFailed()
+    await turn()
+    assert.deepEqual(Array.from(s.useFactSources(selection, true).data.messages, item => item.message_id), ids.slice(2))
+    finishRetry()
+    await retrying
+    const complete = observer.getCurrentResult().data
+    assert.deepEqual(Array.from(complete.messages, item => item.message_id), [ids[0], ...ids.slice(2)])
+    assert.deepEqual(Array.from(complete.failedMessageIds), [])
+    assert.equal(s.requests.length, 7)
+    assert.match(s.requests[6].url, new RegExp(`${ids[0]}$`))
+  } finally {
+    unsubscribe()
+    s.cleanup()
+  }
+})
+
+for (const action of ['关闭弹窗', '切换空间']) {
+  test(`${action}后取消正在读取的原文，并停止排队请求`, async () => {
+    const s = setup()
+    const finish = []
+    s.login('a'.repeat(32))
+    s.respond(({ url }) => new Promise(resolve => finish.push(() => resolve(sourceMessage(url.split('/').pop())))))
+    const options = s.useFactSources([1, 2, 3, 4, 5].map(resourceId), true)
+    const observer = new reactQuery.QueryObserver(s.queryClient, options)
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await turn()
+      assert.equal(s.requests.length, 4)
+      if (action === '关闭弹窗') observer.setOptions(s.useFactSources([], false))
+      else s.useAuth.getState().selectSpace('b'.repeat(32))
+      assert.ok(s.requests.every(request => request.signal.aborted))
+      finish.forEach(reply => reply())
+      await turn()
+      assert.equal(s.requests.length, 4)
+      assert.equal(s.queryClient.getQueryData(options.queryKey), undefined)
+    } finally {
+      unsubscribe()
+      s.cleanup()
+    }
+  })
+}
 
 test('登录过程中公共健康请求可以正常完成，不受私有查询隔离影响', async () => {
   const s = setup()

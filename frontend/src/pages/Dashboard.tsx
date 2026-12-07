@@ -9,7 +9,7 @@ export default function Dashboard() {
   const counts = stats.data
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-1 flex-col gap-6">
       <PageHeader title={t.dashboard.title} />
 
       {stats.isError && (
@@ -20,7 +20,7 @@ export default function Dashboard() {
         />
       )}
 
-      {stats.isLoading && <Spinner label={t.dashboard.loading} />}
+      {stats.isLoading && <Spinner fullArea />}
       {counts && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard label={t.dashboard.statLive} value={counts.current_fact_count} accent="mint"

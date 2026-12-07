@@ -8,7 +8,7 @@ const rq = require('@tanstack/react-query')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/hooks/queries.ts')],
   bundle: true, platform: 'node', format: 'cjs', write: false,
-  external: ['@tanstack/react-query', '../lib/api', '../store/auth'],
+  external: ['react', '@tanstack/react-query', '../lib/api', '../store/auth'],
 }).outputFiles[0].text
 const initial = {q:'',live_only:false,include_sensitive:true,limit:120}
 const full = {nodes:[{id:'synthetic-private'}],edges:[],has_more:true}
@@ -21,6 +21,7 @@ function setup() {
   useAuth.getState = () => ({spaceId:namespace})
   const moduleData = {exports:{}}
   vm.runInNewContext(source, {module:moduleData,exports:moduleData.exports,require(name) {
+    if(name==='react') return require('react')
     if(name==='@tanstack/react-query') return {...rq,useQuery:options=>options}
     if(name==='../store/auth') return {useAuth}
     if(name==='../lib/api') return {api:{graph:params=>new Promise((resolve,reject)=>pending.push({params,resolve,reject}))}}

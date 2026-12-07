@@ -151,7 +151,7 @@ export default function Operations() {
           footer={resetControl}
         />
       ) : list.isLoading && !list.data ? (
-        <Spinner label={t.operations.loading} />
+        <Spinner fullArea />
       ) : list.isError && !list.data ? null : items.length > 0 ? (
         <>
           <div className="space-y-3">
@@ -267,7 +267,7 @@ function OperationDetailModal({
   return (
     <Modal open={Boolean(operationId)} onClose={onClose} title={t.operations.detailTitle}>
       <div className="max-h-[70dvh] space-y-5 overflow-y-auto pr-1">
-        {detail.isLoading && !detail.data && <Spinner label={t.operations.detailLoading} />}
+        {detail.isLoading && !detail.data && <Spinner />}
         {detail.isError && (
           <ErrorState
             message={(detail.error as Error).message}
@@ -348,7 +348,7 @@ function OperationDetailModal({
               />
             )}
 
-            {changes.isLoading && <Spinner label={t.operations.factChangesLoading} />}
+            {changes.isLoading && <Spinner />}
             {changeItems.length > 0 && (
               <div className="space-y-2.5">
                 {changeItems.map((change, index) => (

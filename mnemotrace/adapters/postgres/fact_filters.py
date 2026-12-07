@@ -98,4 +98,16 @@ def fact_conditions(
         )
     if filters.exclude_sensitive:
         conditions.add("NOT f.sensitive")
+    if filters.query is not None:
+        # ILIKE 可能走 PGroonga 全文索引，遗漏分词边界内的字面子串。
+        # 显式选择 Unicode 大小写折叠，避免继承数据库的默认区域设置。
+        conditions.add(
+            """
+            strpos(
+                casefold(f.text COLLATE pg_catalog.pg_unicode_fast),
+                casefold(%(query_text)s::text COLLATE pg_catalog.pg_unicode_fast)
+            ) > 0
+            """,
+            query_text=filters.query,
+        )
     return conditions

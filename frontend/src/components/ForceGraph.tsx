@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Maximize2, Minus, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { Spinner } from './ui'
 import type { GraphData } from '../types'
 import { copy as t } from '../lib/copy'
 import { flushPreferences, usePreferences } from '../store/preferences'
@@ -106,7 +107,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
   return <div className="graph-view">
     <div ref={host} className="graph-canvas" tabIndex={hasVisibleNodes ? 0 : -1} role="group" aria-label={t.graph.ariaLabel}
       aria-describedby={helpId} aria-busy={!ready && !error} onKeyDown={keyboard} />
-    {!ready && !error && <div className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-ghost" role="status">{t.graph.loading}</div>}
+    {!ready && !error && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner /></div>}
     {error && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center text-sm">
       <p className="text-sm text-foreground">{t.graph.renderError}</p>
       <p className="max-w-lg break-words text-xs text-ghost">{error}</p>

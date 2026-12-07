@@ -13,11 +13,23 @@ function setup(pageName) {
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'lucide-react', 'react-router-dom', '../components/*', '../hooks/queries', '../store/preferences', '../store/auth', '../lib/api'],
   }).outputFiles[0].text
-  const fact = { id: 'synthetic-fact', subject: 'synthetic-session', predicate: 'decision', object: 'synthetic original', text: 'synthetic original', status: 'live', valid_at: '2026-10-22', provenance: ['synthetic-episode'], categories: ['food'], supersedes: [] }
+  const fact = {
+    fact_id: 'a'.repeat(32),
+    text: 'synthetic original',
+    valid_at: '2026-10-22T08:00:00Z',
+    invalid_at: null,
+    recorded_at: '2026-10-22T08:00:00Z',
+    expired_at: null,
+    sensitive: false,
+    source: 'extracted',
+    source_message_ids: ['b'.repeat(32)],
+    relation: { subject_entity_id: 'e1', predicate: 'decision', object_entity_id: 'e2' },
+    labels: ['food'],
+  }
   const results = {
-    useMemoryPages: { data: { facts: [fact], episodes: [], facts_page: { total: 1 }, fact_categories: [] } },
+    useFacts: { isSuccess: true, data: { pages: [{ items: [fact], next_cursor: null, evaluated_at: '2026-10-22T08:00:00Z' }] } },
     useSpaceStats: {}, useProfile: {}, useRecall: {},
-    useSessions: {}, useSessionMessages: {}, useSourceEpisodes: {},
+    useSessions: {}, useSessionMessages: {}, useFactSources: {},
   }
   let active, hookIndex, nextId = 0, tree
   const instances = new Map(), pendingEffects = [], retries = [], mutations = [], toasts = []
@@ -49,7 +61,11 @@ function setup(pageName) {
   const queries = new Proxy({}, { get: (_, name) => (...args) => {
     if (!(name in results)) return { isPending: false, mutate: (...args) => mutations.push({ name, args }) }
     const result = typeof results[name] === 'function' ? results[name](...args) : results[name]
-    return { ...result, refetch: result.refetch ?? (() => retries.push(name)) }
+    return {
+      ...result,
+      refetch: result.refetch ?? (() => retries.push(name)),
+      retryFailed: () => retries.push(`${name}.retryFailed`),
+    }
   } })
   vm.runInNewContext(source, { module: modules, exports: modules.exports, console, performance, setTimeout, clearTimeout, AbortController,
     window: { setTimeout, clearTimeout, location: { origin: 'http://synthetic' } },
@@ -62,7 +78,7 @@ function setup(pageName) {
       if (name === '../hooks/queries') return queries
       if (name === '../store/auth') return { useAuth: selector => selector({spaceId:'synthetic-space'}) }
       if (name === '../lib/api') return { apiBaseUrl: () => 'http://synthetic' }
-      if (name === '../store/preferences') return { useSpacePreference: (_page, field) => react.useState(field === 'status' ? 'live' : field === 'categories' ? [] : false) }
+      if (name === '../store/preferences') return { useSpacePreference: (_page, field) => react.useState(field === 'state' ? 'current' : field === 'categories' ? [] : false) }
       if (name === '../components/Toast') return { toast: { success: text => toasts.push(text), error() {}, info() {} } }
       if (name.startsWith('../components/')) return new Proxy({}, { get: (_, key) => key === 'cx' ? (...args) => args.filter(Boolean).join(' ') : component(key) })
       return require(name)
@@ -102,21 +118,21 @@ function setup(pageName) {
 
 test('Facts 请求失败使用共享错误条的重新加载按钮，只重试事实请求', () => {
   const s = setup('Facts')
-  Object.assign(s.results.useMemoryPages, { isError: true, isFetching: true, error: new Error('synthetic facts failure') })
+  Object.assign(s.results.useFacts, { isError: true, isFetching: true, error: new Error('synthetic facts failure') })
   const error = s.find(n => n.type === 'ErrorState' && n.props.message.includes('synthetic facts failure'))
   assert.ok(error)
   assert.equal(error.props.isRetrying, true)
   error.props.onRetry()
-  assert.deepEqual(s.retries, ['useMemoryPages'])
+  assert.deepEqual(s.retries, ['useFacts'])
 })
 
-test('Facts 只修改敏感标记，保留事实正文', () => {
+test('Facts 仅保留查看来源和删除操作，不提供编辑或敏感标记修改按钮', () => {
   const s = setup('Facts')
   assert.ok(s.find(n => n.props.children === 'synthetic original'))
   assert.equal(s.find(n => n.props['aria-label'] === '编辑'), undefined)
-  s.find(n => n.props['aria-label'] === '标为敏感').props.onClick()
-  const write = s.mutations.find(m => m.name === 'useSetFactSensitive')
-  assert.deepEqual(JSON.parse(JSON.stringify(write.args[0])), { id: 'synthetic-fact', sensitive: true })
+  assert.equal(s.find(n => n.props['aria-label'] === '标为敏感'), undefined)
+  assert.ok(s.find(n => n.props['aria-label'] === '查看来源'))
+  assert.ok(s.find(n => n.props['aria-label'] === '删除'))
 })
 
 test('会话记录按列表顺序展开指定会话，显示原文并支持分页', () => {
@@ -271,11 +287,11 @@ test('Profile 按协议栏目顺序展示，不依赖响应对象的键顺序', 
 test('来源读取失败显示错误和当前查询重试，不冒充来源缺失', () => {
   const s = setup('Facts')
   s.find(n => n.type === 'button' && n.props['aria-label'] === '查看来源').props.onClick()
-  s.results.useSourceEpisodes = { isError: true, error: new Error('synthetic source failure') }
+  s.results.useFactSources = { isError: true, error: new Error('synthetic source failure') }
   const error = s.find(n => n.type === 'ErrorState' && n.props.message.includes('synthetic source failure'))
   assert.ok(error)
   error.props.onRetry()
-  assert.deepEqual(s.retries, ['useSourceEpisodes'])
+  assert.deepEqual(s.retries, ['useFactSources.retryFailed'])
 })
 
 test('局部错误可被辅助技术识别，重新加载调用当前区域处理器', () => {
@@ -300,13 +316,21 @@ test('局部错误可被辅助技术识别，重新加载调用当前区域处�
 test('来源加载、成功空结果和成功原文分别呈现', () => {
   const s = setup('Facts')
   s.find(n => n.type === 'button' && n.props['aria-label'] === '查看来源').props.onClick()
-  s.results.useSourceEpisodes = { isLoading: true }
+  s.results.useFactSources = { isLoading: true }
   assert.ok(s.find(n => n.type === 'Spinner'))
-  s.results.useSourceEpisodes = { data: { episodes: [] } }
+  s.results.useFactSources = { data: { messages: [], failedMessageIds: [] } }
   assert.equal(s.find(n => n.type === 'Spinner'), undefined)
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '来源对话已不在库中(可能被删除了)。'))
-  s.results.useSourceEpisodes = { data: { episodes: [{ id: 'synthetic-episode', content: 'synthetic provenance original', date: '2026-10-22', session_id: 'synthetic' }] } }
+  const message = { message_id: 'b'.repeat(32), session_id: 'c'.repeat(32), role: 'user', content: 'synthetic provenance original', event_time: null, recorded_at: '2026-10-22T08:00:00Z' }
+  s.results.useFactSources = { data: { messages: [message], failedMessageIds: [] } }
   assert.ok(s.find(n => n.type === 'p' && n.props.children === 'synthetic provenance original'))
+
+  s.results.useFactSources = { data: { messages: [message], failedMessageIds: ['d'.repeat(32)] } }
+  assert.ok(s.find(n => n.type === 'p' && n.props.children === 'synthetic provenance original'))
+  const error = s.find(n => n.type === 'ErrorState' && n.props.message === '有 1 条来源暂时无法读取')
+  assert.equal(error.props.retryLabel, '重试失败项')
+  error.props.onRetry()
+  assert.deepEqual(s.retries, ['useFactSources.retryFailed'])
 })
 
 

@@ -1,4 +1,5 @@
 export { useMemoryPages } from './memoryPages'
+import { useRef } from 'react'
 import {
   hashKey,
   useInfiniteQuery,
@@ -13,13 +14,17 @@ import {
   api,
   ApiError,
   restoreConsoleSession,
+  StaleSessionError,
+  type FactState,
   type GraphQuery,
   type MemoriesQuery,
+  type MessageItem,
   type OperationStatus,
   type RecallOptions,
   type RememberOptions,
   type SpacePatch,
 } from '../lib/api'
+import type { Category } from '../types'
 import { copy as t } from '../lib/copy'
 import { currentSession, isCurrentSession, useAuth } from '../store/auth'
 
@@ -28,6 +33,9 @@ const ns = () => useAuth.getState().spaceId ?? 'unselected'
 export const qk = {
   space: () => ['space', ns()] as const,
   spaceStats: () => ['space-stats', ns()] as const,
+  factsRoot: () => ['facts', ns()] as const,
+  facts: (params: FactsFilterParams = {}) => ['facts', ns(), params] as const,
+  factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
   memoriesRoot: () => ['memories', ns()] as const,
   memories: (params: MemoriesQuery = {}) => ['memories', ns(), params] as const,
   sessionsRoot: () => ['sessions', ns()] as const,
@@ -40,8 +48,122 @@ export const qk = {
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
-  sourceEpisodes: () => ['source-episodes', ns()] as const,
   health: () => ['health'] as const,
+}
+
+export interface FactsFilterParams {
+  state?: FactState
+  labels?: Category[]
+  include_sensitive?: boolean
+  q?: string
+}
+
+function factsScope(params: FactsFilterParams) {
+  return hashKey([{
+    state: params.state ?? 'current',
+    include_sensitive: params.include_sensitive ?? false,
+    labels: params.labels?.length ? [...new Set(params.labels)].sort() : undefined,
+  }])
+}
+
+function repeatsFactCursor(cursor: string | null, loadedCursors: readonly unknown[]) {
+  return cursor !== null && loadedCursors.includes(cursor)
+}
+
+export function useFacts(params: FactsFilterParams = {}) {
+  const spaceId = useAuth((s) => s.spaceId)
+  const query = useInfiniteQuery({
+    queryKey: qk.facts(params),
+    enabled: !!spaceId,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => api.facts({ ...params, cursor: pageParam, limit: 40 }, signal),
+    getNextPageParam: (lastPage, _pages, _lastCursor, loadedCursors) => {
+      const next = lastPage.next_cursor
+      return repeatsFactCursor(next, loadedCursors) ? undefined : next ?? undefined
+    },
+    placeholderData: (previousData, previousQuery) => {
+      const previousParams = previousQuery?.queryKey[2] as FactsFilterParams | undefined
+      return previousQuery?.queryKey[1] === spaceId && previousParams
+        && factsScope(previousParams) === factsScope(params) ? previousData : undefined
+    },
+  })
+  const { pages = [], pageParams = [] } = query.data ?? {}
+  const next = pages[pages.length - 1]?.next_cursor ?? null
+  const paginationError = !query.isPlaceholderData && repeatsFactCursor(next, pageParams)
+    ? t.facts.paginationError
+    : null
+  return { ...query, paginationError }
+}
+
+interface FactSourcesResult {
+  messages: MessageItem[]
+  failedMessageIds: string[]
+}
+
+const FACT_SOURCE_CONCURRENCY = 4
+
+export function useFactSources(messageIds: readonly string[], enabled: boolean) {
+  const spaceId = useAuth((s) => s.spaceId)
+  const uniqueIds = [...new Set(messageIds)]
+  const canRead = enabled && !!spaceId && uniqueIds.length > 0
+  const retryRequest = useRef<FactSourcesResult | null>(null)
+  const query = useQuery({
+    queryKey: qk.factSources(uniqueIds),
+    enabled: canRead,
+    staleTime: 0,
+    retry: false,
+    queryFn: async ({ signal, client, queryKey }): Promise<FactSourcesResult> => {
+      // 只有按钮触发的这一次读取可以复用当前查询的部分结果。
+      const requested = retryRequest.current
+      retryRequest.current = null
+      const partial = requested === client.getQueryData(queryKey) ? requested : null
+      const pending = partial?.failedMessageIds ?? uniqueIds
+      const messages = new Map(partial?.messages.map(message => [message.message_id, message]))
+      const failed = new Set<string>()
+      let next = 0
+      async function readSources() {
+        while (next < pending.length) {
+          signal.throwIfAborted()
+          const messageId = pending[next++]
+          try {
+            messages.set(messageId, await api.message(messageId, signal))
+          } catch (error) {
+            signal.throwIfAborted()
+            if (error instanceof StaleSessionError) {
+              next = pending.length
+              throw error
+            }
+            if (!(error instanceof ApiError && error.status === 404)) failed.add(messageId)
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(FACT_SOURCE_CONCURRENCY, pending.length) }, readSources))
+      signal.throwIfAborted()
+      return {
+        messages: uniqueIds.flatMap(messageId => messages.get(messageId) ?? []),
+        failedMessageIds: pending.filter(messageId => failed.has(messageId)),
+      }
+    },
+  })
+  const validatingSources = canRead && !query.isFetchedAfterMount
+  const retryFailed = async () => {
+    if (!canRead || validatingSources || query.fetchStatus !== 'idle') return
+    const partial = query.data?.failedMessageIds.length ? query.data : null
+    retryRequest.current = partial
+    try {
+      await query.refetch({ cancelRefetch: false })
+    } finally {
+      if (retryRequest.current === partial) retryRequest.current = null
+    }
+  }
+  return {
+    ...query,
+    data: validatingSources || query.error instanceof StaleSessionError ? undefined : query.data,
+    error: validatingSources ? null : query.error,
+    isLoading: validatingSources || query.isLoading,
+    retryFailed,
+  }
 }
 
 export function useHealth() {
@@ -135,19 +257,8 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
 function useInvalidateMemory() {
   const qc = useQueryClient()
   return () => refreshAfterWrite(qc, [
-    qk.memoriesRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
+    qk.factsRoot(), qk.memoriesRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
   ])
-}
-
-/** 原始 episode，仅在需要把某条事实的 provenance id 解析回源文本时才拉取。 */
-export function useSourceEpisodes(enabled: boolean) {
-  const namespace = useAuth((s) => s.spaceId)
-  return useQuery({
-    queryKey: qk.sourceEpisodes(),
-    queryFn: () => api.memories({ facts_limit: 0, episodes_limit: 200, include_sensitive: true }),
-    enabled: enabled && !!namespace,
-    retry: false,
-  })
 }
 
 export function useProfile() {
@@ -181,14 +292,6 @@ export function useRecall() {
   return useMutation({
     mutationFn: (req: string | ({ query: string } & RecallOptions)) =>
       typeof req === 'string' ? api.recall(req) : api.recall(req.query, req),
-  })
-}
-
-export function useSetFactSensitive() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({
-    mutationFn: ({ id, sensitive }: { id: string; sensitive: boolean }) => api.setFactSensitive(id, sensitive),
-    onSuccess: invalidate,
   })
 }
 

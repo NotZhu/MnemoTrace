@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { AlertTriangle, Inbox, Loader2 } from 'lucide-react'
 
 /* ---------- 工具函数 ---------- */
@@ -119,10 +119,60 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 /* ---------- 状态组件 ---------- */
-export function Spinner({ label }: { label?: string }) {
+let activeVisibleSpinners = 0
+let lastVisibleSpinnerAt = 0
+
+function SyncedSpinIcon() {
+  // 在图标真正插入 DOM 的那一帧对齐全局时钟相位，避免跨阶段切换重建时旋转角度跳回 0°。
+  const [spinDelayMs] = useState(() =>
+    typeof performance !== 'undefined' ? -(Math.floor(performance.now()) % 1000) : 0,
+  )
   return (
-    <div className="flex items-center justify-center gap-2 py-12 text-ghost">
-      <Loader2 className="h-5 w-5 animate-spin" />
+    <Loader2
+      className="h-5 w-5 animate-spin"
+      style={{ animationDelay: `${spinDelayMs}ms` }}
+      aria-hidden="true"
+    />
+  )
+}
+
+export function Spinner({
+  label = '正在加载…',
+  delayMs = 200,
+  fullArea = false,
+}: {
+  label?: string
+  delayMs?: number
+  fullArea?: boolean
+}) {
+  const [visible, setVisible] = useState(
+    () => delayMs <= 0 || activeVisibleSpinners > 0 || Date.now() - lastVisibleSpinnerAt < 100,
+  )
+
+  useEffect(() => {
+    if (visible) return
+    const timer = window.setTimeout(() => setVisible(true), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [delayMs, visible])
+
+  useEffect(() => {
+    if (!visible) return
+    activeVisibleSpinners += 1
+    lastVisibleSpinnerAt = Date.now()
+    return () => {
+      activeVisibleSpinners = Math.max(0, activeVisibleSpinners - 1)
+      lastVisibleSpinnerAt = Date.now()
+    }
+  }, [visible])
+
+  if (!visible) return null
+
+  return (
+    <div
+      role="status"
+      className={cx('flex items-center justify-center gap-2 py-12 text-ghost', fullArea && 'flex-1')}
+    >
+      <SyncedSpinIcon />
       {label && <span className="text-sm">{label}</span>}
     </div>
   )
@@ -150,10 +200,12 @@ export function ErrorBanner({ message, action }: { message: string; action?: Rea
   )
 }
 
-export function ErrorState({ message, onRetry, isRetrying }: { message: string; onRetry?: () => void; isRetrying?: boolean }) {
+export function ErrorState({ message, onRetry, isRetrying, retryLabel = '重新加载' }: {
+  message: string; onRetry?: () => void; isRetrying?: boolean; retryLabel?: string
+}) {
   return <ErrorBanner message={message} action={onRetry && (
     <button type="button" disabled={isRetrying} className="shrink-0 rounded-lg border border-brand-rose/30 px-2.5 py-1 text-xs disabled:cursor-wait disabled:opacity-50" onClick={onRetry}>
-      重新加载
+      {retryLabel}
     </button>
   )} />
 }

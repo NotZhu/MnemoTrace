@@ -380,6 +380,10 @@ class FakeSpaceSession:
             and (filters.source is None or fact.source == filters.source)
             and (not provenance or not provenance.isdisjoint(fact.provenance))
             and (not filters.exclude_sensitive or not fact.sensitive)
+            and (
+                filters.query is None
+                or filters.query.casefold() in fact.text.casefold()
+            )
             and _matches_time(fact, filters, at)
         )
 

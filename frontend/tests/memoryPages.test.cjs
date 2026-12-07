@@ -8,7 +8,7 @@ const rq = require('@tanstack/react-query')
 const source = esbuild.buildSync({
   stdin: { contents: "export * from './hooks/memoryPages'; export * from './hooks/queries'", resolveDir: path.resolve(__dirname, '../src'), loader: 'ts' },
   bundle: true, platform: 'node', format: 'cjs', write: false,
-  external: ['@tanstack/react-query', '../lib/api', '../store/auth'],
+  external: ['react', '@tanstack/react-query', '../lib/api', '../store/auth'],
 }).outputFiles[0].text
 class RevisionError extends Error {}
 class SessionError extends Error {}
@@ -38,6 +38,7 @@ function setup({ episodes = false, count = 601, holdInitial = false } = {}) {
   } }
   const mod = { exports: {} }
   vm.runInNewContext(source, { module: mod, exports: mod.exports, require(name) {
+    if (name === 'react') return require('react')
     if (name === '@tanstack/react-query') return { ...rq,
       useQueryClient: () => client,
       useQuery: options => options,
@@ -65,15 +66,14 @@ function setup({ episodes = false, count = 601, holdInitial = false } = {}) {
     rows.unshift({ id, predicate: 'decision', categories: ['food', 'music'] })
     return { id }
   }
-  Object.assign(api, { setFactSensitive: commit, deleteFact: commit, remember: commit })
+  Object.assign(api, { deleteFact: commit, remember: commit })
   const h = mod.exports
   let params = episodes ? { facts_limit: 0, episodes_limit: 20 } : { facts_limit: 60, episodes_limit: 0, kind: 'outcomes' }
   observer = new rq.InfiniteQueryObserver(client, h.memoryPagesOptions(namespace, params))
   const off = observer.subscribe(() => {})
   const actions = () => h.useMemoryPages(params)
   return { h, client, observer, calls, errors, rows, api, actions, releaseInitial,
-    write: (entry = 'useSetFactSensitive') => h[entry]().mutateAsync(entry === 'useRemember' ? 'Synthetic write' :
-      { id: 'synthetic-existing', sensitive: true }),
+    write: (entry = 'useDeleteFact') => h[entry]().mutateAsync(entry === 'useRemember' ? 'Synthetic write' : 'synthetic-existing'),
     async ready() { await observer.refetch() },
     current: () => observer.getCurrentResult(),
     change(patch, key = namespace) { params = { ...params, ...patch }; namespace = key; observer.setOptions(h.memoryPagesOptions(namespace, params)); return observer.getCurrentResult() },
@@ -377,7 +377,7 @@ test('a login cycle change during the cancellation barrier leaves the new cache 
   } finally { release?.(); s.close() }
 })
 
-for (const entry of ['useRemember', 'useSetFactSensitive', 'useDeleteFact']) {
+for (const entry of ['useRemember', 'useDeleteFact']) {
   test(`${entry} refreshes an uncached first page through the shared barrier`, async () => {
     const s = setup({ holdInitial: true })
     try {

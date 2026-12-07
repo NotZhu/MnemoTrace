@@ -5597,6 +5597,7 @@ export interface operations {
                 include_sensitive?: boolean;
                 labels?: ("entertainment" | "family" | "fashion" | "food" | "health" | "hobbies" | "milestones" | "misc" | "music" | "personal_details" | "professional_details" | "sports" | "technology" | "travel" | "user_preferences")[];
                 source?: components["schemas"]["Source"] | null;
+                q?: string | null;
             };
             header?: never;
             path: {

@@ -24,6 +24,7 @@ class FactListScope(BaseModel):
     include_sensitive: bool
     labels: tuple[str, ...]
     source: Source | None
+    q: str | None
 
 
 class FactPageCursor(PageCursor):

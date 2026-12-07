@@ -47,6 +47,7 @@ export type FactListQuery = PageQuery & {
   include_sensitive?: boolean
   labels?: readonly FactLabel[]
   source?: FactSource | null
+  q?: string | null
 }
 
 export interface OperationHandle {

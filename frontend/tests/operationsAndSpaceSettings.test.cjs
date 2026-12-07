@@ -439,7 +439,7 @@ test('详情保持打开时，等待任务成功后读取并展示事实变更',
   assert.equal(requestedIds.size, 0)
 
   s.operation.status = 'succeeded'
-  assert(s.find((n) => n.type === 'Spinner' && n.props.label === '正在加载事实变更…'))
+  assert(s.find((n) => n.type === 'Spinner'))
   assert(!s.textOf(modal()).includes('该任务没有产生可见的事实变更。'))
   assert.deepEqual([...requestedIds], [s.opId])
 

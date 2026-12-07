@@ -873,3 +873,72 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
             other.id.value,
         }
         assert all(entry["valid_at"] == item["valid_at"] for entry in evidence)
+
+
+@pytest.mark.anyio
+async def test_list_facts_query_filter_validation_and_cursor_scope() -> None:
+    """事实列表支持 q 子串筛选，校验边界并将 q 绑定到分页游标。"""
+    storage = FakeStorage()
+    space = Space(SpaceId("b" * 32), "owner", "检索空间", 10.0)
+    await storage.create_space(space)
+    subject = Entity(space.id, "用户")
+
+    def make_fact(fact_id: str, obj: str, text: str, recorded_at: float) -> Fact:
+        return Fact(
+            id=FactId(fact_id),
+            space_id=space.id,
+            subject=EntityRef(subject.id),
+            predicate=Predicate("偏好"),
+            object=LiteralValue(obj),
+            text=text,
+            valid_at=None,
+            invalid_at=None,
+            recorded_at=recorded_at,
+            expired_at=None,
+            source=Source.MANUAL,
+            provenance=(),
+            labels=(),
+            sensitive=False,
+        )
+
+    first = make_fact(
+        "1" * 32, "100%_Python\\Async", "喜欢 100%_Python\\Async 开发", 30.0
+    )
+    second = make_fact("2" * 32, "Python", "也在用 python 写脚本", 20.0)
+    other = make_fact("3" * 32, "Rust", "学习 Rust 语言", 10.0)
+    async with storage.session(space.id, write=True) as writer:
+        await writer.upsert_entity(subject)
+        await writer.save_facts((first, second, other), changed_at=30.0)
+
+    app = create_app(
+        Settings(RuntimeSettings("dbname=unused")), clock=FakeClock(at=30.0)
+    )
+    app.dependency_overrides[authorized_storage] = lambda: storage
+    url = f"/v1/spaces/{space.id.value}/facts"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        page1 = await client.get(url, params={"q": "  PYTHON  ", "limit": 1})
+        assert page1.status_code == 200
+        assert [item["fact_id"] for item in page1.json()["items"]] == [first.id.value]
+        cursor = page1.json()["next_cursor"]
+        assert cursor
+
+        page2 = await client.get(
+            url, params={"q": "PYTHON", "cursor": cursor, "limit": 1}
+        )
+        assert page2.status_code == 200
+        assert [item["fact_id"] for item in page2.json()["items"]] == [second.id.value]
+        assert page2.json()["next_cursor"] is None
+
+        mismatched = await client.get(
+            url, params={"q": "rust", "cursor": cursor, "limit": 1}
+        )
+        _assert_problem(mismatched, 422, "invalid_cursor")
+
+        dropped_q = await client.get(url, params={"cursor": cursor, "limit": 1})
+        _assert_problem(dropped_q, 422, "invalid_cursor")
+
+        for invalid_q in ("", "   ", "a" * 257, "python\x00"):
+            invalid = await client.get(url, params={"q": invalid_q})
+            _assert_problem(invalid, 422, "invalid_request")

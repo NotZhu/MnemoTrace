@@ -494,7 +494,7 @@ def test_fact_filter_cursor_canonicalizes_and_requires_filters(
             token = unfiltered.json()["next_cursor"]
             assert ids(await page((("cursor", token),))) == ["b", "c", "d"]
             payload = json.loads(urlsafe_b64decode(token + "=" * (-len(token) % 4)))
-            for field in ("labels", "source"):
+            for field in ("labels", "source", "q"):
                 incomplete = {**payload, "scope": dict(payload["scope"])}
                 del incomplete["scope"][field]
                 invalid = (
@@ -516,6 +516,54 @@ def test_fact_filter_cursor_canonicalizes_and_requires_filters(
             assert (response.status_code, response.json()["code"]) == (
                 422,
                 "invalid_cursor",
+            )
+
+    run(exercise())
+
+
+def test_fact_text_search_matches_literal_substrings(
+    database: PgDatabase, corpus: Corpus
+) -> None:
+    """真实 PostgreSQL 按 Unicode 规则忽略大小写，并按字面匹配子串。"""
+
+    async def exercise() -> None:
+        settings = Settings(RuntimeSettings(database.runtime))
+        scope = corpus.sibling
+        subject = Entity(scope.id, "正文搜索")
+        literal = fact(subject, "literal", text=r"100%_Python\Async")
+        decoy = fact(subject, "decoy", text="100XYPythonAsync")
+        unicode_text = fact(subject, "unicode", text="CAFÉ 位于 Hauptstraße")
+        async with pool(database.runtime) as connections, _http(settings) as client:
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((literal, decoy, unicode_text), changed_at=10.0)
+
+            url = f"/v1/spaces/{scope.id.value}/facts"
+            for query, expected in (
+                ("  PYTHON  ", {"literal", "decoy"}),
+                ("café", {"unicode"}),
+                ("STRASSE", {"unicode"}),
+                ("cafe", set()),
+                ("%", {"literal"}),
+                ("_", {"literal"}),
+                ("\\", {"literal"}),
+                (r"100%_python\async", {"literal"}),
+            ):
+                response = await client.get(
+                    url, headers=corpus.headers, params={"q": query}
+                )
+                assert response.status_code == 200, response.text
+                assert {
+                    item["fact_id"] for item in response.json()["items"]
+                } == expected, repr(query)
+
+            invalid = await client.get(
+                url, headers=corpus.headers, params={"q": "\x00"}
+            )
+            assert (invalid.status_code, invalid.json()["code"]) == (
+                422,
+                "invalid_request",
             )
 
     run(exercise())

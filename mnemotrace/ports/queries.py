@@ -43,6 +43,7 @@ class FactFilter:
         exclude_sensitive: 是否排除敏感事实。受限读取由服务端设为真。
         overlap_start: 查询区间的有效起点。排除在此时或更早已截止的事实。
         overlap_end: 查询区间的有效截止。排除在此时或更晚才生效的事实。
+        query: 事实正文须包含的子串（大小写不敏感），省略时不限。
 
     Raises:
         ValueError: 时点无效，完整时间线指定了有效时点，或区间起点未早于截止。
@@ -58,6 +59,7 @@ class FactFilter:
     overlap_start: float | None = None
     overlap_end: float | None = None
     source: Source | None = None
+    query: str | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -66,6 +68,13 @@ class FactFilter:
             ("overlap_end", self.overlap_end),
         ):
             object.__setattr__(self, name, optional_timestamp(value, name, DomainError))
+        if self.query is not None:
+            if not isinstance(self.query, str):
+                raise ValueError("query 须为字符串")
+            normalized_query = self.query.strip()
+            if not normalized_query:
+                raise ValueError("query 不能为空白")
+            object.__setattr__(self, "query", normalized_query)
         if self.state == "all" and self.valid_at is not None:
             raise ValueError("state 为 all 时须省略 valid_at")
         if (

@@ -53,15 +53,23 @@ export default function SpaceSettings() {
   }, [space, dirty])
 
   if (!space && spaceQuery.isLoading) {
-    return <Spinner label={t.spaceSettings.loading} />
+    return (
+      <div className="flex flex-1 flex-col gap-6">
+        <PageHeader title={t.spaceSettings.title} />
+        <Spinner fullArea />
+      </div>
+    )
   }
   if (!space) {
     return spaceQuery.isError ? (
-      <ErrorState
-        message={(spaceQuery.error as Error).message}
-        isRetrying={spaceQuery.isFetching}
-        onRetry={() => { void spaceQuery.refetch() }}
-      />
+      <div className="flex flex-1 flex-col gap-6">
+        <PageHeader title={t.spaceSettings.title} />
+        <ErrorState
+          message={(spaceQuery.error as Error).message}
+          isRetrying={spaceQuery.isFetching}
+          onRetry={() => { void spaceQuery.refetch() }}
+        />
+      </div>
     ) : null
   }
 

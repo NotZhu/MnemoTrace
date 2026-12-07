@@ -10,7 +10,6 @@ import {
   Share2,
   SlidersHorizontal,
   UserRound,
-  X,
 } from 'lucide-react'
 
 import { copy as t } from '../lib/copy'
@@ -39,11 +38,8 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           open ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex items-center justify-between px-5 pb-6 pt-10">
+        <div className="flex items-center px-5 pb-6 pt-10">
           <Brand />
-          <button onClick={onClose} className="rounded-lg p-1.5 text-ghost lg:hidden">
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
         <nav className="mt-2 flex-1 space-y-1 overflow-y-auto px-3">
@@ -81,10 +77,7 @@ export function Brand() {
       <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan" aria-hidden="true">
         <BrainCircuit className="h-6 w-6" strokeWidth={1.5} />
       </span>
-      <div className="leading-tight">
-        <div className="text-base font-medium text-brand-cyan">{t.meta.brand}</div>
-        <div className="text-[10px] tracking-[0.18em] text-ghost">{t.nav.consoleSub}</div>
-      </div>
+      <div className="text-base font-medium leading-none text-brand-cyan">{t.meta.brand}</div>
     </div>
   )
 }

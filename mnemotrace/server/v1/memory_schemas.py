@@ -126,6 +126,13 @@ class FactListQuery(PageQuery):
     include_sensitive: bool = False
     labels: list[_LabelText] = Field(default_factory=list)
     source: Source | None = None
+    q: (
+        Annotated[
+            NonblankText,
+            StringConstraints(strip_whitespace=True, min_length=1, max_length=256),
+        ]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def validate_state_time(self) -> Self:

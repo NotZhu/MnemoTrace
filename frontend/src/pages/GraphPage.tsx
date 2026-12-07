@@ -110,7 +110,7 @@ export default function GraphPage() {
 
             <ForceGraph data={data ?? emptyGraph} dataScope={JSON.stringify([searchQuery, hideSensitive])}
               liveOnly={liveOnly} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
-            {pending && !hasGraph && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner label={t.graph.loading} /></div>}
+            {pending && !hasGraph && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner /></div>}
             {isError && <div className="absolute inset-x-4 top-16 z-20"><ErrorState message={(error as Error).message} onRetry={() => void refetch()} /></div>}
             {settled && !hasGraph && !data.has_more && <div className="graph-empty-state" role="status">
               <EmptyState title={filteredEmpty ? t.graph.noResultsTitle : t.graph.emptyTitle}

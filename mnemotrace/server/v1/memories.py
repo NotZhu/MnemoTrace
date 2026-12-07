@@ -117,6 +117,7 @@ async def list_facts(
         include_sensitive=query.include_sensitive,
         labels=tuple(sorted(set(query.labels))),
         source=query.source,
+        q=query.q,
     )
     async with storage.session(SpaceId(space_id)) as reader:
         cursor = (
@@ -136,6 +137,7 @@ async def list_facts(
                 exclude_sensitive=not query.include_sensitive,
                 labels=tuple(map(Label, scope.labels)),
                 source=scope.source,
+                query=scope.q,
             ),
             after=cursor.position() if cursor is not None else None,
             limit=query.limit + 1,

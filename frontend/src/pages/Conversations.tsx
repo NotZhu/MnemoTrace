@@ -13,9 +13,9 @@ export default function Conversations() {
   const items = sessions.data?.pages.flatMap(page => page.items) ?? []
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-1 flex-col gap-6">
       <PageHeader title={t.nav.conversations} />
-      {sessions.isPending && <Spinner label={t.conversations.sessionsLoading} />}
+      {sessions.isPending && <Spinner fullArea />}
       {sessions.isError && (
         <ErrorState
           message={sessions.isFetchNextPageError ? t.conversations.moreSessionsError : t.conversations.sessionsError}
@@ -69,7 +69,7 @@ function SessionMessages({ id, sessionId }: { id: string; sessionId: string }) {
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="space-y-3 border-t border-line px-4 py-4">
       <h3 id={`${id}-title`} className="text-sm font-medium">{t.conversations.messagesTitle}</h3>
-      {messages.isPending && <Spinner label={t.conversations.messagesLoading} />}
+      {messages.isPending && <Spinner />}
       {messages.isError && (
         <ErrorState
           message={messages.isFetchNextPageError ? t.conversations.moreMessagesError : t.conversations.messagesError}

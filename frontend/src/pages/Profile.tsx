@@ -35,8 +35,22 @@ export default function Profile() {
   const sections: [ProfileSection, ProfileEntry[]][] = data
     ? PROFILE_SECTIONS.map(section => [section, data.profile[section] ?? []]) : []
   const empty = sections.every(([, entries]) => entries.length === 0)
-  if (profile.isLoading) return <Spinner label="正在读取画像…" />
-  if (!data) return <ErrorState message={String(profile.error)} onRetry={() => { void profile.refetch() }} />
+  if (profile.isLoading) {
+    return (
+      <div className="flex flex-1 flex-col gap-6">
+        <PageHeader title={t.profile.title} />
+        <Spinner fullArea />
+      </div>
+    )
+  }
+  if (!data) {
+    return (
+      <div className="flex flex-1 flex-col gap-6">
+        <PageHeader title={t.profile.title} />
+        <ErrorState message={String(profile.error)} onRetry={() => { void profile.refetch() }} />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6">

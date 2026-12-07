@@ -346,7 +346,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 列表接口返回 `items` 和 `next_cursor`。首页可传 `limit`（1–100，默认 50）。获取下一页时保留原查询的资源范围和筛选条件，把响应中的 `next_cursor` 原样作为 `cursor` 传入；`next_cursor` 为 `null` 时已到末页。
 
-`GET /v1/spaces/{space_id}/facts` 支持 `state`、`as_of`、`include_sensitive`、`labels` 和 `source`：
+`GET /v1/spaces/{space_id}/facts` 支持以下筛选参数。使用游标续页时保留原搜索词和其他筛选条件。
 
 
 | 参数                | 用法                                                                                                       |
@@ -355,6 +355,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `as_of`             | 按业务有效时间筛选；省略时使用当前时点。                                                                   |
 | `include_sensitive` | 默认 `false`；设为 `true` 纳入敏感事实。                                                                   |
 | `labels`、`source`  | 按标签和创建来源筛选。                                                                                     |
+| `q`                 | 按正文匹配字面子串，大小写不敏感。去除首尾空白后须为 1–256 个字符。`%`、`_` 和反斜杠按原字符匹配。 |
 
 `GET /v1/spaces/{space_id}/operations` 支持按 `status`（`queued`、`running`、`succeeded`、`failed`）和 `session_id` 筛选。
 

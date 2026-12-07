@@ -2,7 +2,8 @@ import { useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 
 import Layout from './components/Layout'
-import { Button } from './components/ui'
+import { Sidebar } from './components/Sidebar'
+import { Button, Spinner } from './components/ui'
 import { restoreConsoleSession } from './lib/api'
 import { useAuth } from './store/auth'
 import { copy as t } from './lib/copy'
@@ -28,17 +29,37 @@ export default function App() {
     if (useAuth.getState().status === 'checking') void restoreConsoleSession()
   }, [])
 
-  if (status === 'checking' || status === 'unavailable') {
+  if (status === 'checking') {
+    const isLoginPath = typeof window !== 'undefined' && window.location?.pathname === '/login'
+    if (isLoginPath) {
+      return (
+        <main className="grid min-h-screen place-items-center px-4">
+          <Spinner />
+        </main>
+      )
+    }
+    return (
+      <div className="min-h-screen">
+        <Sidebar open={false} onClose={() => {}} />
+        <div className="flex min-h-screen flex-col lg:pl-64">
+          <header className="sticky top-0 z-20 border-b border-line bg-ink">
+            <div className="mx-auto flex h-[72px] max-w-[1600px] items-center px-4 sm:px-6 lg:px-8" />
+          </header>
+          <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+            <Spinner fullArea />
+          </main>
+        </div>
+      </div>
+    )
+  }
+
+  if (status === 'unavailable') {
     return (
       <main className="grid min-h-screen place-items-center px-4">
-        {status === 'checking' ? (
-          <p role="status" className="text-sm text-ghost">正在检查登录状态…</p>
-        ) : (
-          <div className="space-y-4 text-center">
-            <p role="alert">暂时无法确认登录状态，请重试。</p>
-            <Button onClick={() => void restoreConsoleSession()}>重试</Button>
-          </div>
-        )}
+        <div className="space-y-4 text-center">
+          <p role="alert">暂时无法确认登录状态，请重试。</p>
+          <Button onClick={() => void restoreConsoleSession()}>重试</Button>
+        </div>
       </main>
     )
   }

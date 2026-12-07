@@ -83,7 +83,6 @@ export const copy = {
   },
 
   dashboard: {
-    loading: '正在读取空间统计…',
     title: '总览',
     statLive: '当前事实',
     statHistorical: '历史事实',
@@ -129,7 +128,6 @@ export const copy = {
   },
 
   timeline: {
-    loading: '加载时间线…',
     title: '记忆时间线',
     legendLive: '有效',
     legendOld: '已替代',
@@ -140,7 +138,6 @@ export const copy = {
   },
 
   graph: {
-    loading: '构建关系图谱…',
     updating: '正在更新图谱…',
     truncated: (n: number) => `已展示 ${n} 条关系，还有更多，请缩小搜索范围。`,
     title: '关系图谱',
@@ -184,13 +181,11 @@ export const copy = {
   },
 
   conversations: {
-    sessionsLoading: '正在加载会话…',
     sessionsEmptyTitle: '这个空间还没有会话',
     sessionsError: '读取会话列表失败。',
     moreSessionsError: '加载更多会话失败。',
     createdAt: '创建于',
     messagesTitle: '会话原文',
-    messagesLoading: '正在加载原文…',
     messagesEmptyTitle: '这个会话暂无原文',
     messagesError: '读取会话原文失败。',
     moreMessagesError: '加载更多原文失败。',
@@ -212,18 +207,16 @@ export const copy = {
     sourceTitle: '记忆来源',
     sourceUser: '这是你自己确认的 —— 自动抽取不会覆盖它。',
     sourceExtracted: '根据下方原始记录整理。',
-    sourceLoading: '正在加载原始对话…',
     sourceMissing: '来源对话已不在库中(可能被删除了)。',
+    sourceLoadFailed: (count: number) => `有 ${count} 条来源暂时无法读取`,
+    retryFailedSources: '重试失败项',
     sourceFrom: (n: number) => `来自 ${n} 段已存对话:`,
-    loading: '加载事实…',
-    countPending: '正在统计…',
     updating: '正在更新事实…',
     retry: '重新加载',
     title: '事实管理',
     addManual: '添加事实',
     searchPlaceholder: '搜索事实…',
     clearSearch: '清空事实搜索',
-    factCount: (n: number) => `共 ${n} 条事实`,
     categoryFilter: '事实分类',
     allCategories: '全部分类',
     otherCategory: '其他',
@@ -236,8 +229,8 @@ export const copy = {
     hideSensitive: '隐藏敏感内容',
     loadMore: '加载更多事实',
     actions: '操作',
-    statusLive: '有效',
-    statusOld: '已失效',
+    validity: { current: '有效', upcoming: '尚未生效', expired: '已失效' },
+    paginationError: '事实列表返回了重复游标，请重新加载。',
     relationLabel: '关系类型',
     sessionLabel: '会话标识',
     sensitive: '敏感',
@@ -263,7 +256,6 @@ export const copy = {
 
   operations: {
     title: '写入任务',
-    loading: '正在加载写入任务…',
     refresh: '刷新列表',
     statusFilter: '任务状态',
     statusAll: '全部状态',
@@ -296,14 +288,12 @@ export const copy = {
     viewDetail: '查看详情',
     loadMore: '加载更多任务',
     detailTitle: '任务详情',
-    detailLoading: '正在加载任务详情…',
     operationIdLabel: '任务 ID',
     messagesCount: (n: number) => `关联原文 ${n} 条`,
     factChangesCount: (n: number) => `事实变更 ${n} 项`,
     factChangesTitle: '本次发布的事实变更',
     includeSensitive: '包含敏感事实',
     factChangesWaiting: '任务成功后可查看事实变更。',
-    factChangesLoading: '正在加载事实变更…',
     factChangesEmpty: '该任务没有产生可见的事实变更。',
     loadMoreChanges: '加载更多变更',
     validityRange: (validAt: string | null, invalidAt: string | null) =>
@@ -314,7 +304,6 @@ export const copy = {
 
   spaceSettings: {
     title: '空间设置',
-    loading: '正在读取空间设置…',
     infoTitle: '基本信息与记忆策略',
     spaceIdLabel: '空间 ID',
     copySpaceId: '复制空间 ID',

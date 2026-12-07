@@ -82,7 +82,7 @@ test('所有长期筛选立即保存，页面重建/刷新可恢复，账号和�
   assert.equal(reload.state().spaces[a].ask.digests,9)
   assert.equal(reload.state().spaces[a].facts.hideSensitive,true)
   assert.deepEqual(Array.from(reload.state().spaces[a].facts.categories),['food','music'])
-  assert.equal(reload.state().spaces[a].facts.status,'live')
+  assert.equal(reload.state().spaces[a].facts.state,'current')
   assert.equal(reload.state().spaces[a].graph.liveOnly,false)
   assert.equal(reload.state().spaces[a].graph.hideSensitive,true)
   assert.equal(reload.state().spaces[a].ask.redactSensitive,true)
@@ -98,12 +98,12 @@ test('所有长期筛选立即保存，页面重建/刷新可恢复，账号和�
 test('更换空间或账号立即切换偏好，退出后忽略空间修改',()=>{
   const s=load()
   const a=s.login('synthetic-owner')
-  s.state().setSpace('facts','status','all')
+  s.state().setSpace('facts','state','all')
   const b=s.login('synthetic-owner','b'.repeat(32))
   assert.notEqual(b,a)
   assert.equal(s.state().spaces[b],undefined)
   s.state().setSpace('ask','digests',8)
-  assert.equal(s.state().spaces[a].facts.status,'all')
+  assert.equal(s.state().spaces[a].facts.state,'all')
   assert.equal(s.state().spaces[b].ask.digests,8)
   assert.notEqual(s.login('synthetic-other-owner','b'.repeat(32)),b)
   s.login(null)
@@ -116,7 +116,7 @@ test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默�
   const base=load(),scope=await base.login('synthetic-validation')
   const s=load({version:3,state:{
     graph:{nodeScale:999,lineWidth:0.7,showRelations:'true',enableRadial:true},
-    spaces:{[scope]:{ask:{digests:99,redactSensitive:true},facts:{status:'invalid',topic:'Music',undeclared:'x'},query:'不应保存的搜索'},'raw-credential':{ask:{digests:4}}},
+    spaces:{[scope]:{ask:{digests:99,redactSensitive:true},facts:{state:'invalid',topic:'Music',undeclared:'x'},query:'不应保存的搜索'},'raw-credential':{ask:{digests:4}}},
     apiKey:'must-not-restore',query:'must-not-restore',
   }})
   assert.equal(s.state().graph.nodeScale,1.4)
@@ -125,7 +125,7 @@ test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默�
   assert.equal(s.state().graph.enableRadial,undefined)
   assert.equal(s.state().spaces[scope].ask.digests,20)
   assert.equal(s.state().spaces[scope].ask.redactSensitive,true)
-  assert.equal(s.state().spaces[scope].facts.status,'live')
+  assert.equal(s.state().spaces[scope].facts.state,'current')
   assert.deepEqual(Array.from(s.state().spaces[scope].facts.categories),[])
   s.flush()
   assert.ok(!s.values.get(KEY).includes('must-not-restore'))
@@ -163,7 +163,7 @@ test('旧版包含历史开关不再转换成三态筛选',async()=>{
   }
   const current=load({version:3,state:{spaces:{[scope]:{facts:{showOld:true}}}}})
   await current.login(credential)
-  assert.equal(current.state().spaces[scope].facts.status,'live','未声明字段回落到默认值')
+  assert.equal(current.state().spaces[scope].facts.state,'current','未声明字段回落到默认值')
   current.state().setSpace('facts','hideSensitive',true)
   current.flush()
   assert.ok(!savedState(current).spaces[scope].facts.showOld,'下次写入不带未声明字段')
@@ -175,11 +175,11 @@ test('旧版本重置后仍可写入并在刷新后恢复',async()=>{
   await s.login(credential)
   assert.equal(s.state().spaces[scope],undefined)
   s.state().setSpace('ask','digests',8)
-  s.state().setSpace('facts','status','superseded')
+  s.state().setSpace('facts','state','history')
   const reloaded=load(s.values.get(KEY))
   await reloaded.login(credential)
   assert.equal(reloaded.state().spaces[scope].ask.digests,8)
-  assert.equal(reloaded.state().spaces[scope].facts.status,'superseded')
+  assert.equal(reloaded.state().spaces[scope].facts.state,'history')
   await reloaded.login('synthetic-reset-other')
   assert.equal(reloaded.state().spaces[reloaded.state().activeScope],undefined,'重置不破坏账号隔离')
 })
@@ -203,23 +203,23 @@ test('问答摘要非法输入使用当前默认值并保持其他设置，有�
 
 test('事实分类与三态筛选按空间持久化',async()=>{
   const base=load(),credential='synthetic-fact-filters',scope=await base.login(credential)
-  for(const status of ['live','superseded','all']) {
-    const s=load({version:3,state:{spaces:{[scope]:{facts:{status,hideSensitive:true}}}}})
+  for(const state of ['current','history','all']) {
+    const s=load({version:3,state:{spaces:{[scope]:{facts:{state,hideSensitive:true}}}}})
     await s.login(credential)
-    assert.equal(s.state().spaces[scope].facts.status,status)
+    assert.equal(s.state().spaces[scope].facts.state,state)
     assert.equal(s.state().spaces[scope].facts.hideSensitive,true)
-    s.state().setSpace('facts','status','superseded')
+    s.state().setSpace('facts','state','history')
     s.state().setSpace('facts','categories',['technology'])
     const raw=s.values.get(KEY),reloaded=load(raw)
     await reloaded.login(credential)
-    assert.equal(reloaded.state().spaces[scope].facts.status,'superseded')
+    assert.equal(reloaded.state().spaces[scope].facts.state,'history')
     assert.deepEqual(Array.from(reloaded.state().spaces[scope].facts.categories),['technology'])
     assert.ok(!raw.includes('showOld'))
     await reloaded.login('synthetic-other-fact-filters')
     assert.equal(reloaded.state().spaces[reloaded.state().activeScope],undefined)
   }
-  const invalid=load({version:3,state:{spaces:{[scope]:{facts:{status:'invalid',category:[],hideSensitive:false}}}}})
-  assert.equal(invalid.state().spaces[scope].facts.status,'live')
+  const invalid=load({version:3,state:{spaces:{[scope]:{facts:{state:'invalid',category:[],hideSensitive:false}}}}})
+  assert.equal(invalid.state().spaces[scope].facts.state,'current')
   assert.deepEqual(Array.from(invalid.state().spaces[scope].facts.categories),[])
 })
 
