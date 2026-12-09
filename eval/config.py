@@ -56,7 +56,7 @@ class ModelSettings(Record):
     model: str = Field(min_length=1)
     max_output_tokens: PositiveInt = 512
     token_limit_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
-    disable_thinking: Literal["deepseek"] | None = None
+    disable_thinking: Literal["deepseek", "dashscope"] | None = None
     input_usd_per_million: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     output_usd_per_million: float | None = Field(
         default=None, ge=0, allow_inf_nan=False

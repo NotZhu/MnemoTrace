@@ -32,7 +32,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
    uv run --locked python -m eval run --config .artifacts/longmemeval.toml
    ```
 
-`run` 打印 `run_dir`，格式为 `.artifacts/eval/<run_id>`。在运行目录查看 `report.json` 和逐题记录。首次使用某些 tiktoken 编码时，tokenizer 可能下载经校验的编码表，后续运行复用本地缓存。
+`run` 打印 `run_dir`，格式为 `.artifacts/eval/<run_id>`。运行完成后在运行目录查看 `report.json`。需要逐题记录时执行下文的 `report` 命令。首次使用某些 tiktoken 编码时，tokenizer 可能下载经校验的编码表，后续运行复用本地缓存。
 
 ## 基准与运行配置
 
@@ -55,7 +55,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
 
-LongMemEval_S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口时，可在对应模型段设置 `disable_thinking = "deepseek"`。 [配置模板](longmemeval.example.toml)
+LongMemEval_S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口或阿里云百炼 DashScope 兼容接口时，可在对应模型段分别设置 `disable_thinking = "deepseek"` 或 `disable_thinking = "dashscope"`。 [配置模板](longmemeval.example.toml)
 
 五题并发试跑使用 5 个独立历史、`history_concurrency = 5` 和评测实例的 `MNEMOTRACE_WORKER_CONCURRENCY=5`。用同一份题单分别新建历史并发为 1 和 5 的运行，固定写入消费者、答评并发和模型配置。记录命令总耗时，并核对各阶段时延、429、超时、三组完成率和待清理空间数。补全并发首轮使用服务端默认值 4。 [写入消费者配置](../deploy/README.md#配置)
 
@@ -76,17 +76,17 @@ LongMemEval_S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写�
 | LongMemEval_S | 会话 | 470 道有证据题进入检索指标的适用范围。按候选顺序对会话 ID 去重，再计算前 K 个会话的任一命中、全部命中和 NDCG。 |
 | LoCoMo | 原始发言 | 把组合证据 ID 拆成独立发言 ID。Recall@K 检查前 K 个候选覆盖的原始发言，NDCG@K 按含金标发言的候选位置计算。仍无法映射的标注写入 `unmapped_evidence`，对应题目仅参加问答评分。 |
 
-排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`retrieve.jsonl` 使用 `payload.is_ranked` 和 `payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
+排名指标仅在题目有完整的检索标注、召回结果有排名且来源可完整映射时计算。`results.jsonl` 使用 `retrieve.payload.is_ranked` 和 `retrieve.payload.sources_mappable` 分别记录排名与来源映射状态。空的排名召回在证据指标适用时计为零。来源无法完整映射时保留问答成绩，相应证据指标留空。`evidence_coverage.mapped` 记录可计算排名指标的题数，只有全部适用题都可计算时才汇总排名指标。
 
 LongMemEval_S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
 
-LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。只保留部分文本的候选单列，逐题覆盖写入 `score.jsonl`。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
+LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。重算时区分完整保留与部分保留的候选。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
 
 ### 时延、费用与失败
 
 - 报告给出各阶段的样本数及 p50、p95 时延，单位为秒。`query_to_answer` 按同题召回和回答耗时之和计算。
 - 回答和裁判费用按 `events.jsonl` 中已返回的 token 用量和配置价格估算，包含重跑及无效响应。用量不完整时，总费用留空，`measured_cost_usd` 记录可估算的部分。写入和嵌入费用字段留空。
-- `historical_stage_failures` 按对照组和阶段累计失败。续跑时恢复保留空间的失败计入 MnemoTrace 写入阶段。空间或原写入回执返回 404 时计一次，后续重建成功后仍保留这条历史记录。
+- `historical_stage_failures` 按对照组和阶段累计失败，包含续跑前已记录的失败。
 
 ## 产物与发布校验
 
@@ -94,15 +94,14 @@ LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金�
 | --- | --- |
 | `manifest.json` | 脱敏运行清单，记录协议版本、数据修订与校验和、配置声明的模型和服务版本、选题及源码指纹。 |
 | `questions.jsonl` | 冻结的逐题输入和评分标注。 |
-| `retrieve.jsonl` | 逐题候选、排名和来源映射状态。MnemoTrace 记录包含实际召回的 `space_id`。 |
-| `answer.jsonl`、`score.jsonl` | 实际回答上下文、提示词、模型响应，以及逐题评分和适用的证据覆盖。 |
+| `results.jsonl` | 按对照组和题目 ID 排序，每行包含该题已提交的召回、回答、评分与各阶段耗时。MnemoTrace 召回包含实际使用的 `space_id`。评分保留判定和适用的裁判响应，裁判提示可用冻结题单、实际回答和版本化模板重建。 |
 | `events.jsonl` | 写入、失败、清理和模型调用事件，包含重跑过程中的已返回响应与用量。 |
 | `report.json` | 各组的汇总指标、模型实际返回名称、运行完整性、空间状态和发布校验结果。 |
 | `run.sqlite3` | 本地续跑与清理的原始记录，包含实际端点和凭据变量名，供维护者保留。 |
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令仅接受当前协议 `mnemotrace-eval-2`。此前运行若仍有空间待清理，请用创建该运行时的代码版本执行 `cleanup`。将下面的 `<run_id>` 替换为运行输出的 ID。`validate --run-dir` 在本地从 SQLite 重算并输出报告。`report` 同时刷新运行目录中的导出文件和 `report.json`。
+评测命令使用协议 `mnemotrace-eval-1`。此前的开发期运行或公开包使用创建时的代码处理，包括仍需清理空间的旧运行。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"
@@ -124,7 +123,7 @@ uv run --locked python -m eval export --run-dir ".artifacts/eval/<run_id>"
 uv run --locked python -m eval validate --for-publication "<bundle_dir>"
 ```
 
-公开包包含脱敏的 `manifest.json`、五份 JSONL、`report.json`，以及 `bundle.json`。`bundle.json` 记录公开包格式版本、运行 ID、登记空间数量、各文件的 SHA-256 和记录数。校验只读公开包及本地 Git 提交，逐题检查阶段覆盖与已保存评分，重算并核对包内报告。接收者须在含有所记录 Git 提交的仓库环境中运行校验。每次导出生成新的公开目录，续跑后可导出新的快照。
+公开包包含脱敏的 `manifest.json`、三份 JSONL、`report.json`，以及 `bundle.json`。公开包沿用 `manifest.json` 的评测协议版本。`bundle.json` 记录运行 ID、登记空间数量、各文件的 SHA-256 和记录数。校验只读公开包及本地 Git 提交，顺序读取逐题记录，同时核对校验和、题目顺序、阶段覆盖与已保存判定，并重算包内报告。接收者须在含有所记录 Git 提交的仓库环境中运行校验。每次导出生成新的公开目录，续跑后可导出新的快照。
 
 发布前，按数据许可和仓库规则人工复核公开包中的原始模型响应和证据文本。公开包的校验和用于检查归档内容的一致性。 [发布包实现](results/bundle.py) · [仓库评测规则](../AGENTS.md#验证与评测)
 
@@ -132,9 +131,9 @@ uv run --locked python -m eval validate --for-publication "<bundle_dir>"
 
 `resume` 先核对配置、源码指纹、锁定数据和题目清单，并重新预检输入预算，再补跑缺失阶段。指定 `--from-stage answer` 可重跑回答和评分，指定 `--from-stage score` 可使用已保存的回答重新评分。已有召回结果可直接用于回答和评分。
 
-按 Ctrl+C 后停止派发历史和答评任务。正在写入的历史在会话或批次边界停止，已受理的批次继续轮询至结束或超时。已启动的答评完成或超时后，评测回收待清理空间并导出报告。续跑时，已落盘但未评分的题与缺失历史并行调度，已保存的答案用于补评分。
+按 Ctrl+C 后停止派发历史和答评任务。正在写入的历史在会话或批次边界停止，已受理的批次继续轮询至结束或超时。已启动的答评完成或超时后，评测回收待清理空间并更新报告。续跑时，已落盘但未评分的题与缺失历史并行调度，已保存的答案用于补评分。
 
-默认在评测中自动回收空间。调试时可用 `run --keep-spaces` 保留已完整写入的空间，写入未完成的空间会自动回收。控制台可通过 `report.json` 的 `retained_spaces` 找到对应空间。该列表的 `question_ids` 只列出已在对应空间成功召回并保存结果的题目，可能为空。
+`run` 默认保留已完整写入的空间，写入未完成的空间会自动回收。可在 `report.json` 的 `retained_spaces` 中找到对应空间的 ID。该列表的 `question_ids` 只列出已在对应空间成功召回并保存结果的题目，可能为空。需要自动回收本次运行创建的空间时，用 `run --no-keep-spaces`。若运行时已保留空间，正式导出前须执行 `cleanup`。
 
 ```sh
 uv run --locked python -m eval resume --run-dir ".artifacts/eval/<run_id>"
@@ -142,7 +141,7 @@ uv run --locked python -m eval cleanup --run-dir ".artifacts/eval/<run_id>"
 ```
 
 - **账号核对。** 清理或续跑需要访问远端空间时，先通过 `GET /v1/me` 核对运行开始时登记的账号。同一账号轮换密钥后可以继续。账号无法确认时保留运行记录与空间登记。
-- **空间复用。** 续跑按原空间 ID 检查原写入回执，空间改名后仍可补查。若空间或回执已经消失，确认旧空间清理后重新写入历史并补查。默认模式下已回收的空间也通过原始历史重建。
+- **补跑召回。** 召回齐全的历史可直接补跑答评。如果缺召回的历史仍有保留空间，先运行 `cleanup`，然后续跑。旧空间确认清理后，续跑为该历史新建空间并重写原始历史。同一历史的全部 MnemoTrace 题目重新召回、答评，之前的调用和用量仍记入运行事件。
 - **清理重试。** `cleanup` 优先按登记的空间 ID 删除。创建结果未知且缺少 ID 时，按评测生成的名称分页查找。唯一匹配先登记 ID，再删除。查找失败、存在多个匹配或删除结果未确认时保留登记。确认原创建请求已结束而仍无匹配时，可使用 `cleanup --confirm-settled` 解除待确认的登记。
 - **报告刷新。** 清理开始时报告标记清理结果待确认，结束后更新 `retained_spaces` 和 `pending_cleanup_count`。清理中断后，可重跑 `cleanup`，或用 `report` 从 SQLite 刷新报告状态。
 
@@ -151,5 +150,5 @@ uv run --locked python -m eval cleanup --run-dir ".artifacts/eval/<run_id>"
 - 命令解析、预检、执行和续跑入口。 [命令入口](__main__.py) · [运行流程](runner.py)
 - 静态注册表指向各基准定义。新增基准时，基准类型、注册表和数据锁使用同一名称。每个基准声明数据加载、判分、排名截断、适用的 BM25 切块和报告指标。基准扩展字段须与所在报告的核心字段名称互异。 [基准注册表](benchmarks/registry.py) · [基准定义](benchmarks/definition.py)
 - 全文与 BM25 的原文候选、MnemoTrace 的 HTTP 请求和统一的回答输入。 [本地对照组](backends.py) · [MnemoTrace HTTP 适配器](mnemotrace.py) · [回答模块](reader.py)
-- 远端空间的登记、回执恢复与清理。确认清理后，SQLite 在同一事务中撤销登记并保存清理事件。 [评测空间生命周期](spaces.py) · [本地记录](results/artifacts.py)
+- 远端空间的登记、保留与清理。确认清理后，SQLite 在同一事务中撤销登记并保存清理事件。 [评测空间生命周期](spaces.py) · [本地记录](results/artifacts.py)
 - 逐题记录、源码指纹和报告重算。 [结果模块](results/) · [离线评测测试](../tests/eval/)

@@ -18,6 +18,7 @@ from eval.contracts import (
     Turn,
 )
 from eval.http import Chat, Http
+from eval.mnemotrace import MnemoTrace, PreparedSpace
 from eval.runner import (
     preflight,
     reader_for,
@@ -105,9 +106,9 @@ def test_personamem_bm25_ranks_source_chunks_per_query(config: Config) -> None:
     assert len(full) == 1 and full[0].turn_ids == ("first", "long", "last")
 
 
-@pytest.mark.parametrize("provider", [None, "deepseek"])
+@pytest.mark.parametrize("provider", [None, "deepseek", "dashscope"])
 def test_chat_can_opt_out_of_deepseek_thinking(provider: str | None) -> None:
-    """仅在显式配置时关闭 DeepSeek 思考，保留短裁判输出上限。"""
+    """仅在显式配置时关闭思考，保留短裁判输出上限。"""
     config = Model.model_validate(
         {
             "base_url": "https://judge.example.test",
@@ -120,10 +121,15 @@ def test_chat_can_opt_out_of_deepseek_thinking(provider: str | None) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         assert body["max_tokens"] == 10
-        if provider:
+        if provider == "deepseek":
             assert body["thinking"] == {"type": "disabled"}
+            assert "enable_thinking" not in body
+        elif provider == "dashscope":
+            assert body["enable_thinking"] is False
+            assert "thinking" not in body
         else:
             assert "thinking" not in body
+            assert "enable_thinking" not in body
         return httpx.Response(
             200, json={"model": "judge", "choices": [{"message": {"content": "yes"}}]}
         )
@@ -136,3 +142,54 @@ def test_chat_can_opt_out_of_deepseek_thinking(provider: str | None) -> None:
             == "yes"
         )
     assert calls[0].status == 200
+
+
+def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None:
+    """召回证据按 valid_at 与 invalid_at 组合添加时间前缀。"""
+    assert config.mnemotrace is not None
+    mid = "a" * 32
+    sid = "b" * 32
+    payload = {
+        "evidence": [
+            {
+                "text": "Visited museum.",
+                "valid_at": "2023-01-08T12:49:00Z",
+                "invalid_at": None,
+                "source_message_ids": [mid],
+            },
+            {
+                "text": "Lived in Seattle.",
+                "valid_at": "2022-01-01T00:00:00Z",
+                "invalid_at": "2023-01-01T00:00:00Z",
+                "source_message_ids": [mid],
+            },
+            {
+                "text": "Old membership.",
+                "valid_at": None,
+                "invalid_at": "2023-03-01T00:00:00Z",
+                "source_message_ids": [mid],
+            },
+            {
+                "text": "Prefers concise replies.",
+                "valid_at": None,
+                "invalid_at": None,
+                "source_message_ids": [mid],
+            },
+        ],
+        "degraded_reason": None,
+    }
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    prepared = PreparedSpace(sid, {mid: ("s1", "t1")}, [])
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        backend = MnemoTrace(Http(client, "mnemotrace", config.mnemotrace), config, "u")
+        retrieved = backend.retrieve(prepared, "museum", 10)
+
+    assert [item.text for item in retrieved.evidence] == [
+        "[2023-01-08T12:49:00Z] Visited museum.",
+        "[2022-01-01T00:00:00Z to 2023-01-01T00:00:00Z] Lived in Seattle.",
+        "[until 2023-03-01T00:00:00Z] Old membership.",
+        "Prefers concise replies.",
+    ]

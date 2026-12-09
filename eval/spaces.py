@@ -1,6 +1,6 @@
-"""管理一次评测的 MnemoTrace 空间登记、恢复和清理。"""
+"""管理一次评测的 MnemoTrace 空间登记、保留和清理。"""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from time import monotonic
@@ -8,7 +8,7 @@ from typing import Literal, Self
 
 import httpx
 
-from .contracts import EvaluationError, ResourceId, scoped_name
+from .contracts import Case, EvaluationError, ResourceId, scoped_name
 from .mnemotrace import MnemoTrace, PreparedSpace
 from .results.artifacts import IngestRecord, Store
 from .retrieval import PendingHistory, record_retrievals
@@ -41,6 +41,18 @@ class RunSpaces:
             and _BACKEND in config.backends
             and store.needs_stage(_BACKEND, "retrieve")
         )
+        if needs_retrieval and store.manifest.keep_spaces:
+            retained = store.retained_spaces()
+            stages = store.stage_keys()
+            if any(
+                (_BACKEND, case.history_id) in retained
+                and (_BACKEND, case.id, "retrieve") not in stages
+                for case in store.questions()
+            ):
+                raise EvaluationError(
+                    "缺少召回的历史仍有保留空间，请先执行 "
+                    f'python -m eval cleanup --run-dir "{store.directory}" 再续跑'
+                )
         if not needs_cleanup and not needs_retrieval:
             return cls(store, None)
         owner_id = store.manifest.mnemotrace_owner_id
@@ -59,24 +71,40 @@ class RunSpaces:
         finally:
             self.cleanup(include_retained=False)
 
+    def rewind_partial_histories(
+        self,
+        histories: Mapping[str, Sequence[Case]],
+        stages: set[tuple[str, str, str]],
+    ) -> set[tuple[str, str, str]]:
+        """回退即将重建空间的部分历史，返回可用于调度的阶段键。"""
+        if self._backend is None:
+            return stages
+        store = self._store
+        active = store.active()
+        rewind_ids: list[str] = []
+        for history_id, cases in histories.items():
+            if (_BACKEND, history_id) in active:
+                continue
+            recalled = sum((_BACKEND, case.id, "retrieve") in stages for case in cases)
+            if 0 < recalled < len(cases):
+                rewind_ids.extend(case.id for case in cases)
+        if not rewind_ids:
+            return stages
+        store.rewind_questions(_BACKEND, rewind_ids)
+        return store.stage_keys()
+
     def retrieve(
         self, histories: Iterable[PendingHistory], work: EvaluationWork
     ) -> None:
-        """为待召回题目恢复或写入历史，保存结果后按策略回收空间。"""
+        """为待召回题目写入历史，保存结果后按策略回收空间。"""
         backend = self._backend
         if backend is None:
             raise EvaluationError("MnemoTrace 账号尚未核对")
-        states = self._store.space_resume_states(_BACKEND)
+        active = self._store.active()
         work.retrieve_histories(
-            partial(
-                self._retrieve_history,
-                backend,
-                history,
-                work,
-                retained=states.get(history.id) == "retained",
-            )
+            partial(self._retrieve_history, backend, history, work)
             for history in histories
-            if states.get(history.id) != "pending_cleanup"
+            if (_BACKEND, history.id) not in active
         )
 
     def _retrieve_history(
@@ -84,12 +112,10 @@ class RunSpaces:
         backend: MnemoTrace,
         history: PendingHistory,
         work: EvaluationWork,
-        *,
-        retained: bool,
     ) -> None:
         if work.stopped:
             return
-        with self._prepare(backend, history, work, retained=retained) as space:
+        with self._prepare(backend, history, work) as space:
             if space is not None:
                 record_retrievals(
                     self._store,
@@ -106,37 +132,9 @@ class RunSpaces:
         backend: MnemoTrace,
         history: PendingHistory,
         work: EvaluationWork,
-        *,
-        retained: bool,
     ) -> Iterator[PreparedSpace | None]:
         store = self._store
         scope = scoped_name(store.manifest.id, history.id)
-        if retained:
-            receipt = store.retained_ingest(_BACKEND, history.id)
-            try:
-                if receipt.scope != scope or receipt.remote_id is None:
-                    raise EvaluationError("写入回执与本次运行登记不一致")
-                prepared = backend.restore(
-                    receipt.remote_id, receipt.source_ids, receipt.receipts
-                )
-            except EvaluationError as exc:
-                self._failed(history.id, "ingest", exc, restore=True)
-                yield None
-                return
-            if prepared is not None:
-                yield prepared
-                return
-            self._failed(
-                history.id,
-                "ingest",
-                EvaluationError("保留空间或原写入回执已不存在（HTTP 404）"),
-                restore=True,
-            )
-            store.request_cleanup(_BACKEND, (history.id,))
-            if history.id not in self._cleanup_histories(backend, {history.id: scope}):
-                yield None
-                return
-
         if work.stopped:
             yield None
             return
@@ -205,7 +203,7 @@ class RunSpaces:
         scopes: dict[str, str],
         *,
         confirm_uncertain: bool = False,
-    ) -> set[str]:
+    ) -> None:
         store = self._store
         registered = store.registered_spaces(_BACKEND, scopes)
         unknown = {
@@ -221,7 +219,6 @@ class RunSpaces:
                 for history_id in unknown:
                     self._failed(history_id, "cleanup", exc)
 
-        released = set()
         for history_id, scope in scopes.items():
             resource = registered[history_id]
             space_id = resource.space_id
@@ -251,21 +248,17 @@ class RunSpaces:
                     self._failed(history_id, "cleanup", exc)
                     continue
             store.complete_cleanup(_BACKEND, history_id, scope)
-            released.add(history_id)
-        return released
 
     def _failed(
         self,
         history_id: str,
         stage: Literal["ingest", "cleanup"],
         error: EvaluationError,
-        *,
-        restore: bool = False,
     ) -> None:
         self._store.event(
             _BACKEND,
             history_id,
             stage,
-            "restore_failed" if restore else "failed",
+            "failed",
             {"error": str(error), "raw": error.raw},
         )

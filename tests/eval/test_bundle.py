@@ -93,13 +93,22 @@ def test_public_manifest_omits_new_local_only_model_settings(
 def test_validate_exported_copy(
     published_bundle: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert not list(published_bundle.glob("*.sqlite3"))
+    assert {path.name for path in published_bundle.iterdir()} == {
+        "bundle.json",
+        "manifest.json",
+        "questions.jsonl",
+        "events.jsonl",
+        "results.jsonl",
+        "report.json",
+    }
+    index = json.loads((published_bundle / "bundle.json").read_bytes())
+    assert index.keys() == {"run_id", "registered_spaces", "files"}
     manifest = json.loads(
         (published_bundle / "manifest.json").read_text(encoding="utf-8")
     )
     assert "mnemotrace_owner_id" not in manifest
     assert "data_dir" not in manifest["config"]
-    assert manifest["protocol_version"] == "mnemotrace-eval-2"
+    assert manifest["protocol_version"] == "mnemotrace-eval-1"
     assert manifest["config"]["history_concurrency"] == 1
     assert manifest["config"]["answer_score_concurrency"] == 2
     assert manifest["config"]["answer_score_queue_capacity"] == 10
@@ -116,21 +125,29 @@ def test_validate_exported_copy(
 
 
 @pytest.mark.parametrize(
-    "change", ["missing_file", "empty_file", "wrong_count", "other_report"]
+    "change",
+    ["missing_file", "empty_file", "wrong_count", "old_protocol", "other_report"],
 )
 def test_validate_rejects_invalid_bundle_files(
     published_bundle: Path, capsys: pytest.CaptureFixture[str], change: str
 ) -> None:
-    scores = published_bundle / "score.jsonl"
+    scores = published_bundle / "results.jsonl"
     if change == "missing_file":
         scores.unlink()
         message = "文件清单不完整"
     elif change == "empty_file":
         scores.write_bytes(b"")
-        message = "校验和或记录数不匹配 score.jsonl"
+        message = "校验和或记录数不匹配 results.jsonl"
     elif change == "wrong_count":
-        _refresh_digest(published_bundle, "score.jsonl", records=4)
-        message = "校验和或记录数不匹配 score.jsonl"
+        _refresh_digest(published_bundle, "results.jsonl", records=4)
+        message = "校验和或记录数不匹配 results.jsonl"
+    elif change == "old_protocol":
+        path = published_bundle / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["protocol_version"] = "mnemotrace-eval-2"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        _refresh_digest(published_bundle, "manifest.json", records=1)
+        message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1"
     else:
         path = published_bundle / "report.json"
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -142,17 +159,41 @@ def test_validate_rejects_invalid_bundle_files(
     assert message in capsys.readouterr().out
 
 
-def test_validate_checks_same_run_stage_coverage_even_with_valid_digest(
-    published_bundle: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("missing_row", "缺少 3 条阶段记录"),
+        ("missing_stage", "缺少 1 条阶段记录"),
+        ("duplicate", "逐题记录重复或顺序错误"),
+        ("out_of_order", "逐题记录重复或顺序错误"),
+        ("wrong_verdict", "评分与原始输出不一致"),
+    ],
+)
+def test_validate_checks_results_even_with_valid_digest(
+    published_bundle: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    message: str,
 ) -> None:
-    path = published_bundle / "score.jsonl"
-    lines = path.read_bytes().splitlines(keepends=True)
-    path.write_bytes(b"".join(lines[1:]))
-    _refresh_digest(published_bundle, "score.jsonl", records=len(lines) - 1)
+    path = published_bundle / "results.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    if change == "missing_row":
+        rows.pop(0)
+    elif change == "missing_stage":
+        del rows[0]["score"]
+    elif change == "duplicate":
+        rows.insert(0, rows[0])
+    elif change == "out_of_order":
+        rows[0], rows[1] = rows[1], rows[0]
+    else:
+        score = rows[0]["score"]["payload"]
+        score["correct"] = not score["correct"]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    _refresh_digest(published_bundle, "results.jsonl", records=len(rows))
     assert cli.main() == 1
     result = json.loads(capsys.readouterr().out)
     assert result["publishable"] is False
-    assert result["errors"] == ["缺少 1 条阶段记录"]
+    assert any(message in error for error in result["errors"])
 
 
 def test_validate_rejects_insufficient_rank_budget_even_with_valid_digest(

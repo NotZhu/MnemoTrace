@@ -15,7 +15,6 @@ from ..benchmarks.scoring import score_answer
 from ..config import ALL_BACKENDS, ModelSettings, PublicConfig
 from ..contracts import (
     Answer,
-    BackendName,
     Benchmark,
     Case,
     ContextEvidence,
@@ -23,12 +22,15 @@ from ..contracts import (
     ModelCall,
     Retrieval,
     Score,
-    Stage,
 )
-from .artifacts import RESULT_STAGES, Event, PublicManifest, RetainedSpace, StageRecord
+from .artifacts import (
+    RESULT_STAGES,
+    Event,
+    PublicManifest,
+    QuestionResult,
+    RetainedSpace,
+)
 from .provenance import committed_fingerprint
-
-type _StageKey = tuple[str, str, str]
 
 
 class ReportSource(Protocol):
@@ -38,22 +40,13 @@ class ReportSource(Protocol):
 
     def questions(self) -> Iterator[Case]: ...
 
-    def stage_keys(self) -> set[_StageKey]: ...
-
-    def get(
-        self, backend: BackendName, question: str, stage: Stage
-    ) -> StageRecord | None: ...
+    def results(self) -> Iterator[QuestionResult]:
+        """按对照组和题目 ID 的升序逐题返回已提交阶段。"""
+        ...
 
     def events(self) -> Iterator[Event]: ...
 
     def space_status(self) -> tuple[list[RetainedSpace], int]: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _RunCoverage:
-    expected_stages: set[_StageKey]
-    retained_spaces: list[RetainedSpace]
-    pending_cleanup_count: int
 
 
 @dataclass
@@ -134,12 +127,22 @@ def build_report(source: ReportSource) -> dict[str, object]:
     errors: list[str] = []
     if error := definition.ranking_budget_error(config.backends, config.top_k):
         errors.append(error)
-    coverage = _check_run_coverage(source, manifest, cases, errors)
+    questions = {case.id: case for case in cases}
+    if (
+        tuple(case.id for case in cases) != manifest.question_ids
+        or len(cases) != manifest.expected_questions
+        or len(questions) != len(cases)
+    ):
+        errors.append("实际题目清单与冻结清单不一致")
+    retained_spaces, pending_cleanup_count = source.space_status()
+    if pending_cleanup_count:
+        errors.append(f"有 {pending_cleanup_count} 个资源未确认清理")
+    eligible = sum(case.reference.has_retrieval_labels for case in cases)
     groups: dict[str, _BackendMetrics] = {
-        name: _BackendMetrics() for name in config.backends
+        name: _BackendMetrics(retrieval_eligible=eligible) for name in config.backends
     }
-    event_failures = _summarize_events(source, coverage.expected_stages, groups, errors)
-    _recompute_questions(source, config, cases, groups, errors)
+    event_failures = _summarize_events(source, questions, groups, errors)
+    _recompute_questions(source, config.benchmark, questions, groups, errors)
 
     reader_models = {
         model for group in groups.values() for model in group.reader_models
@@ -154,7 +157,7 @@ def build_report(source: ReportSource) -> dict[str, object]:
     complete = not errors
     publishable = (
         complete
-        and not coverage.retained_spaces
+        and not retained_spaces
         and len(cases) == manifest.dataset.question_count
         and all_required_backends
         and source_verified
@@ -173,8 +176,8 @@ def build_report(source: ReportSource) -> dict[str, object]:
         "verdict_format": definition.verdict.format,
         "complete": complete,
         "publishable": publishable,
-        "retained_spaces": coverage.retained_spaces,
-        "pending_cleanup_count": coverage.pending_cleanup_count,
+        "retained_spaces": retained_spaces,
+        "pending_cleanup_count": pending_cleanup_count,
         "errors": errors,
         "all_required_backends": all_required_backends,
         "expected_questions_per_backend": manifest.expected_questions,
@@ -193,46 +196,9 @@ def build_report(source: ReportSource) -> dict[str, object]:
     return result
 
 
-def _check_run_coverage(
-    source: ReportSource,
-    manifest: PublicManifest,
-    cases: tuple[Case, ...],
-    errors: list[str],
-) -> _RunCoverage:
-    question_ids = tuple(case.id for case in cases)
-    if (
-        question_ids != manifest.question_ids
-        or len(cases) != manifest.expected_questions
-        or len(set(question_ids)) != len(question_ids)
-    ):
-        errors.append("实际题目清单与冻结清单不一致")
-    expected_stages: set[_StageKey] = {
-        (name, case.id, stage)
-        for name in manifest.config.backends
-        for case in cases
-        for stage in RESULT_STAGES
-    }
-    actual_stages = source.stage_keys()
-    missing_count = len(expected_stages - actual_stages)
-    unexpected_count = len(actual_stages - expected_stages)
-    if missing_count:
-        errors.append(f"缺少 {missing_count} 条阶段记录")
-    if unexpected_count:
-        errors.append(f"出现 {unexpected_count} 条未声明的阶段记录")
-
-    retained_spaces, pending_cleanup_count = source.space_status()
-    if pending_cleanup_count:
-        errors.append(f"有 {pending_cleanup_count} 个资源未确认清理")
-    return _RunCoverage(
-        expected_stages=expected_stages,
-        retained_spaces=retained_spaces,
-        pending_cleanup_count=pending_cleanup_count,
-    )
-
-
 def _summarize_events(
     source: ReportSource,
-    expected_stages: set[_StageKey],
+    questions: dict[str, Case],
     groups: dict[str, _BackendMetrics],
     errors: list[str],
 ) -> Counter[str]:
@@ -241,7 +207,7 @@ def _summarize_events(
         name = event["backend"]
         stage = event["stage"]
         kind = event["kind"]
-        if kind in {"failed", "restore_failed"}:
+        if kind == "failed":
             failures[f"{name}:{stage}"] += 1
         elif kind == "succeeded" and stage == "ingest":
             value = event["value"]
@@ -249,10 +215,11 @@ def _summarize_events(
             if name in groups and isinstance(seconds, float):
                 groups[name].latency_seconds["ingest"].append(seconds)
         elif kind == "model_call":
-            if (name, event["subject"], stage) not in expected_stages or stage not in {
-                "answer",
-                "score",
-            }:
+            if (
+                name not in groups
+                or event["subject"] not in questions
+                or stage not in {"answer", "score"}
+            ):
                 errors.append("模型调用记录超出冻结的题目或阶段范围")
                 continue
             try:
@@ -268,34 +235,55 @@ def _summarize_events(
 
 def _recompute_questions(
     source: ReportSource,
-    config: PublicConfig,
-    cases: tuple[Case, ...],
+    benchmark: Benchmark,
+    questions: dict[str, Case],
     groups: dict[str, _BackendMetrics],
     errors: list[str],
 ) -> None:
-    for name in config.backends:
-        group = groups[name]
-        for case in cases:
-            try:
-                error = _recompute_question(source, config.benchmark, name, case, group)
-            except (EvaluationError, ValidationError):
-                error = f"{name}/{case.id} 的阶段记录无效"
+    definition = benchmark_definition(benchmark)
+    previous: tuple[str, str] | None = None
+    recorded = unexpected = 0
+    for result in source.results():
+        key = (result.backend, result.question_id)
+        if previous is not None and key <= previous:
+            errors.append(f"{key[0]}/{key[1]} 的逐题记录重复或顺序错误")
+            continue
+        previous = key
+        count = sum(
+            record is not None
+            for record in (result.retrieve, result.answer, result.score)
+        )
+        case = questions.get(result.question_id)
+        group = groups.get(result.backend)
+        if case is None or group is None:
+            unexpected += count
+            continue
+        recorded += count
+        try:
+            error = _recompute_question(benchmark, definition, case, result, group)
             if error is not None:
-                errors.append(error)
+                errors.append(f"{key[0]}/{key[1]} 的{error}")
+        except (EvaluationError, ValidationError):
+            errors.append(f"{key[0]}/{key[1]} 的阶段记录无效")
+
+    missing = len(questions) * len(groups) * len(RESULT_STAGES) - recorded
+    if missing:
+        errors.append(f"缺少 {missing} 条阶段记录")
+    if unexpected:
+        errors.append(f"出现 {unexpected} 条未声明的阶段记录")
 
 
 def _recompute_question(
-    source: ReportSource,
     benchmark: Benchmark,
-    name: BackendName,
+    definition: BenchmarkDefinition,
     case: Case,
+    result: QuestionResult,
     group: _BackendMetrics,
 ) -> str | None:
-    definition = benchmark_definition(benchmark)
-    if case.reference.has_retrieval_labels:
-        group.retrieval_eligible += 1
     retrieval_record, answer_record, score_record = (
-        source.get(name, case.id, stage) for stage in ("retrieve", "answer", "score")
+        result.retrieve,
+        result.answer,
+        result.score,
     )
     if retrieval_record is None:
         return None
@@ -320,24 +308,21 @@ def _recompute_question(
     if score_record is None:
         return None
     stored = Score.model_validate(score_record.payload)
-    score = score_answer(
-        benchmark,
-        case,
-        retrieved,
-        answer,
-        judge=stored.judge,
-        full=name == "full-context",
-        retrieval_metrics=metrics,
-    )
-    if score != stored:
-        return f"{name}/{case.id} 的评分与原始输出不一致"
+    score = score_answer(benchmark, case, answer.completion.text, judge=stored.judge)
+    if score.correct != stored.correct:
+        return "评分与原始输出不一致"
 
-    group.categories[score.category].append(score.correct)
-    if score.context_evidence is not None:
-        group.context_evidence.append(score.context_evidence)
-    if not score.abstention or definition.include_abstentions_in_accuracy:
+    reference = case.reference
+    group.categories[reference.category].append(score.correct)
+    if definition.context_evidence is not None:
+        coverage = definition.context_evidence(
+            case, retrieved, answer.context, result.backend == "full-context"
+        )
+        if coverage is not None:
+            group.context_evidence.append(coverage)
+    if not reference.abstention or definition.include_abstentions_in_accuracy:
         group.qa_results.append(score.correct)
-    if score.abstention:
+    if reference.abstention:
         group.abstentions.append(score.correct)
     group.latency_seconds["score"].append(score_record.seconds)
     if score.judge is not None:

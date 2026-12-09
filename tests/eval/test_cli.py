@@ -29,6 +29,7 @@ from tests.eval.support import (
     OWNER_ID,
     SECOND_SPACE_ID,
     SPACE_ID,
+    THIRD_SPACE_ID,
     FakeEvalApi,
     execute,
     make_manifest,
@@ -176,13 +177,13 @@ def test_personamem_does_not_call_judge_when_rescoring(
     assert group["qa"]["correct"] == 1 and group["judge_usage"]["requests"] == 0
 
 
-def test_cli_keeps_spaces_for_the_whole_run(
+def test_cli_keeps_spaces_by_default(
     tmp_path: Path,
     config: Config,
     dataset: Dataset,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """召回超时后仍可查看两个空间，续跑补查后可显式清理。"""
+    """召回超时后可检查保留空间，清理后只续跑缺失召回。"""
     first = dataset.cases[0]
     dataset = replace(
         dataset,
@@ -205,7 +206,6 @@ def test_cli_keeps_spaces_for_the_whole_run(
         encoding="utf-8",
     )
     api = FakeEvalApi(fail_recall=False)
-    second_recall_available = False
     identity_available = False
     account_key = "fixture-original-key"
     key_env = "EVAL_FIXTURE_MNEMOTRACE_KEY"
@@ -222,10 +222,7 @@ def test_cli_keeps_spaces_for_the_whole_run(
                     return httpx.Response(404)
                 # 同一命令的空间请求继续使用已核对的凭据。
                 monkeypatch.setenv(key_env, "fixture-unrelated-key")
-        if (
-            request.url.path == f"/v1/spaces/{SECOND_SPACE_ID}/recall"
-            and not second_recall_available
-        ):
+        if request.url.path == f"/v1/spaces/{SECOND_SPACE_ID}/recall":
             raise httpx.ReadTimeout("second recall timeout", request=request)
         return api.handle(request)
 
@@ -243,9 +240,7 @@ def test_cli_keeps_spaces_for_the_whole_run(
         report, "committed_fingerprint", lambda _: provenance.code_fingerprint()
     )
 
-    monkeypatch.setattr(
-        "sys.argv", ["eval", "run", "--config", str(file), "--keep-spaces"]
-    )
+    monkeypatch.setattr("sys.argv", ["eval", "run", "--config", str(file)])
     assert cli.main() == 2
     assert memory_calls == ["/v1/me"] and not run_root.exists()
     memory_calls.clear()
@@ -253,6 +248,19 @@ def test_cli_keeps_spaces_for_the_whole_run(
     assert cli.main() == 1
     assert memory_calls[0] == "/v1/me" and memory_calls.count("/v1/me") == 1
     (directory,) = run_root.iterdir()
+    assert {p.name for p in directory.iterdir() if p.name != ".lock"} == {
+        "run.sqlite3",
+        "report.json",
+    }
+    monkeypatch.setattr("sys.argv", ["eval", "report", "--run-dir", str(directory)])
+    assert cli.main() == 1
+    results_file = directory / "results.jsonl"
+    snapshot = results_file.read_bytes()
+    rows = [json.loads(line) for line in snapshot.splitlines()]
+    assert len(rows) == 5 and all(row["question_id"] in {"q1", "q2"} for row in rows)
+    assert all(
+        row["question_id"] == "q1" for row in rows if row["backend"] == "mnemotrace"
+    )
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["keep_spaces"] is True
     assert "mnemotrace_owner_id" not in manifest and OWNER_ID not in json.dumps(
@@ -279,20 +287,16 @@ def test_cli_keeps_spaces_for_the_whole_run(
         },
     ]
 
-    second_recall_available = True
     api.spaces[SECOND_SPACE_ID] = "renamed-after-ingest"
     account_key = "fixture-rotated-key"
     monkeypatch.setenv(key_env, account_key)
     memory_calls.clear()
-    monkeypatch.setattr("sys.argv", ["eval", "resume", "--run-dir", str(directory)])
-    assert cli.main() == 0
-    assert memory_calls[0] == "/v1/me" and memory_calls.count("/v1/me") == 1
-    resumed = json.loads(report_file.read_text(encoding="utf-8"))
-    assert resumed["complete"] is True
-    assert resumed["retained_spaces"] == [
-        original["retained_spaces"][0],
-        {**original["retained_spaces"][1], "question_ids": ["q2"]},
-    ]
+    resume = ["eval", "resume", "--run-dir", str(directory)]
+    monkeypatch.setattr("sys.argv", [*resume, "--from-stage", "answer"])
+    assert cli.main() == 2
+    assert not memory_calls
+    assert json.loads(report_file.read_text(encoding="utf-8")) == original
+    assert len(api.reader_prompts) == 5
     assert len(api.remember_keys) == 3 and not api.deleted
 
     export = ["eval", "export", "--run-dir", str(directory)]
@@ -315,15 +319,62 @@ def test_cli_keeps_spaces_for_the_whole_run(
     assert cli.main() == 0
     assert memory_calls[0] == "/v1/me" and memory_calls.count("/v1/me") == 1
     cleaned = json.loads(report_file.read_text(encoding="utf-8"))
-    assert cleaned["complete"] is True
+    assert cleaned["complete"] is False
     assert cleaned["retained_spaces"] == []
     assert cleaned["pending_cleanup_count"] == 0
     assert set(api.deleted) == {
         f"/v1/spaces/{SPACE_ID}",
         f"/v1/spaces/{SECOND_SPACE_ID}",
     }
+    monkeypatch.setenv(key_env, account_key)
+    monkeypatch.setattr("sys.argv", resume)
+    assert cli.main() == 0
+    resumed = json.loads(report_file.read_text(encoding="utf-8"))
+    assert resumed["complete"] is True
+    assert resumed["retained_spaces"] == [
+        {
+            "question_ids": ["q2"],
+            "space_name": original["retained_spaces"][1]["space_name"],
+            "space_id": THIRD_SPACE_ID,
+        }
+    ]
+    assert api.created == [SPACE_ID, SECOND_SPACE_ID, THIRD_SPACE_ID]
+    assert len(api.reader_prompts) == 6 and len(api.remember_keys) == 4
+    assert results_file.read_bytes() == snapshot
+
+    monkeypatch.setattr("sys.argv", export)
+    assert cli.main() == 1
+    monkeypatch.setenv(key_env, account_key)
+    monkeypatch.setattr("sys.argv", cleanup_command)
+    assert cli.main() == 0
     monkeypatch.setattr("sys.argv", export)
     assert cli.main() == 0
+
+
+def test_cli_can_automatically_clean_spaces(
+    tmp_path: Path, config: Config, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """显式关闭保留时，成功运行的空间自动清理。"""
+    api = FakeEvalApi(fail_recall=False)
+    client_type = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **opts: client_type(transport=httpx.MockTransport(api.handle), **opts),
+    )
+    monkeypatch.setattr(cli, "load_config", lambda _: config)
+    monkeypatch.setattr(cli, "load_dataset", lambda *_: dataset)
+    monkeypatch.setattr(cli, "_RUNS", tmp_path)
+    monkeypatch.setattr(
+        "sys.argv", ["eval", "run", "--config", "fixture.toml", "--no-keep-spaces"]
+    )
+
+    assert cli.main() == 0
+    (directory,) = tmp_path.iterdir()
+    with Store.open(directory) as store:
+        assert store.manifest.keep_spaces is False
+        assert not store.active()
+    assert api.deleted == [f"/v1/spaces/{SPACE_ID}"]
 
 
 @pytest.mark.parametrize("command", ["cleanup", "resume"])
@@ -340,8 +391,10 @@ def test_cli_preserves_run_when_account_cannot_be_verified(
     identity: str,
 ) -> None:
     """账号未核实前禁止远端空间请求和本地清理、回退。"""
-    api = FakeEvalApi(fail_recall=command == "resume")
-    manifest = make_manifest(config, dataset, dataset.cases, keep_spaces=True)
+    api = FakeEvalApi(fail_recall=command == "resume", fail_delete=command == "resume")
+    manifest = make_manifest(
+        config, dataset, dataset.cases, keep_spaces=command == "cleanup"
+    )
     client_type = httpx.Client
     with (
         client_type(transport=httpx.MockTransport(api.handle)) as client,
@@ -475,9 +528,9 @@ def test_cli_cleanup_invalidates_report_before_deleting_renamed_space(
     ("update", "exclude", "message"),
     [
         pytest.param(
-            {"protocol_version": "mnemotrace-eval-1"},
+            {"protocol_version": "mnemotrace-eval-2"},
             set(),
-            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-2",
+            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1",
             id="old-protocol",
         ),
         pytest.param({}, {"keep_spaces"}, "keep_spaces", id="missing-keep-spaces"),
@@ -523,7 +576,7 @@ def test_cli_rejects_incompatible_manifest_before_processing(
         assert message in capsys.readouterr().out
     assert database.read_bytes() == previous_database
     assert not (directory / "report.json").exists()
-    assert not (directory / "retrieve.jsonl").exists()
+    assert not (directory / "results.jsonl").exists()
 
 
 def test_cli_failed_rewind_invalidates_previous_report(
@@ -560,4 +613,4 @@ def test_cli_failed_rewind_invalidates_previous_report(
     report = json.loads(path.read_text(encoding="utf-8"))
     assert not report["complete"] and not report["publishable"]
     assert report["errors"] == ["缺少 2 条阶段记录"]
-    assert (directory / "answer.jsonl").read_text(encoding="utf-8") == ""
+    assert not (directory / "results.jsonl").exists()

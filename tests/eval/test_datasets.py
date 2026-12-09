@@ -14,7 +14,6 @@ from eval.benchmarks import _upstream, data, locomo, longmemeval, registry
 from eval.benchmarks.registry import benchmark_definition
 from eval.benchmarks.scoring import judge_prompt, score_answer
 from eval.contracts import (
-    Answer,
     Benchmark,
     Case,
     Completion,
@@ -52,15 +51,6 @@ def test_load_dataset_reports_missing_release(
         data.load_dataset("locomo", tmp_path)
 
 
-def _answer(text: str, *, context: str = "") -> Answer:
-    return Answer(
-        context=context,
-        prompt=context,
-        context_tokens=0,
-        completion=Completion(text=text, model="reader"),
-    )
-
-
 @pytest.mark.parametrize("benchmark", ["longmemeval-s", "locomo"])
 @pytest.mark.parametrize(
     ("verdict", "correct"),
@@ -70,16 +60,12 @@ def test_judge_verdict_allows_at_most_one_period(
     benchmark: Benchmark, verdict: str, correct: bool | None
 ) -> None:
     case = Case("q", "h", Query("Where?"), Reference("multi-session", "park"))
-    retrieved = Retrieval(evidence=(), is_ranked=False, sources_mappable=True)
-    answer = _answer("park")
     judge = Completion(text=verdict, model="judge")
     if correct is None:
         with pytest.raises(EvaluationError, match="裁判未返回有效的 yes/no"):
-            score_answer(benchmark, case, retrieved, answer, judge=judge)
+            score_answer(benchmark, case, "park", judge=judge)
         return
-    assert (
-        score_answer(benchmark, case, retrieved, answer, judge=judge).correct is correct
-    )
+    assert score_answer(benchmark, case, "park", judge=judge).correct is correct
 
 
 def test_locomo_recall_cuts_at_candidate_rank() -> None:
@@ -169,18 +155,16 @@ def test_longmemeval_locked_ids_and_scoring(
         sources_mappable=True,
     )
     verdict = Completion(text="no", model="judge")
-    score = score_answer(
-        "longmemeval-s", first, retrieved, _answer("wrong"), judge=verdict
-    )
-    assert not score.correct and score.retrieval is not None
-    assert score.retrieval["recall_all@5"] == 1
-    assert score.retrieval["ndcg_any@5"] == 1
-    assert score.judge_prompt == longmemeval.judge_prompt(first, "wrong")
+    score = score_answer("longmemeval-s", first, "wrong", judge=verdict)
+    assert not score.correct and score.judge == verdict
+    definition = benchmark_definition("longmemeval-s")
+    ranking = definition.retrieval_metrics(first, retrieved)
+    assert ranking is not None
+    assert ranking["recall_all@5"] == 1
+    assert ranking["ndcg_any@5"] == 1
     assert "gold-answer" in judge_prompt("longmemeval-s", first, "wrong")
-    abstention = score_answer(
-        "longmemeval-s", last, retrieved, _answer("unknown"), judge=verdict
-    )
-    assert abstention.retrieval is None and abstention.abstention
+    assert definition.retrieval_metrics(last, retrieved) is None
+    assert last.reference.abstention
     (tmp_path / name).write_text("[]", encoding="utf-8")
     with pytest.raises(ValueError, match="校验和"):
         data.load_dataset("longmemeval-s", tmp_path)
@@ -333,13 +317,7 @@ def test_personamem_public_csv_shapes(
     assert dataset.histories["history.json"][0].turns[0].role == "system"
     assert dataset == data.load_dataset("personamem-v2", tmp_path)
     choice = "ABCD"[case.query.choices.index("choice gold")]
-    result = score_answer(
-        "personamem-v2",
-        case,
-        Retrieval(evidence=(), is_ranked=False, sources_mappable=True),
-        _answer(choice),
-        judge=None,
-    )
+    result = score_answer("personamem-v2", case, choice, judge=None)
     assert result.correct and result.judge is None
     with pytest.raises(EvaluationError, match="选项字母判分"):
         judge_prompt("personamem-v2", case, choice)

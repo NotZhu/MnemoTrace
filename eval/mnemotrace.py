@@ -60,7 +60,19 @@ class _Operation(BaseModel):
 
 class _Fact(BaseModel):
     text: str
+    valid_at: str | None = None
+    invalid_at: str | None = None
     source_message_ids: list[str]
+
+
+def _evidence_text(fact: _Fact) -> str:
+    if fact.valid_at and fact.invalid_at:
+        return f"[{fact.valid_at} to {fact.invalid_at}] {fact.text}"
+    if fact.valid_at:
+        return f"[{fact.valid_at}] {fact.text}"
+    if fact.invalid_at:
+        return f"[until {fact.invalid_at}] {fact.text}"
+    return fact.text
 
 
 class _Recall(BaseModel):
@@ -266,38 +278,6 @@ class MnemoTrace:
                 receipts.append(receipt)
         return PreparedSpace(space.space_id, source_ids, receipts)
 
-    def restore(
-        self,
-        space_id: ResourceId,
-        source_ids: dict[ResourceId, tuple[str, str]],
-        receipts: list[JsonValue],
-    ) -> PreparedSpace | None:
-        """核对空间及原写入回执，空间或回执消失时返回 None。"""
-        base = f"/v1/spaces/{space_id}"
-        try:
-            space = _response(_Space, self._http.request("GET", base))
-            if space.space_id != space_id:
-                raise EvaluationError("保留空间与本次运行登记不一致")
-            if source_ids and not receipts:
-                raise EvaluationError("保留空间缺少原写入回执")
-            for receipt in receipts:
-                expected = _response(_Operation, receipt)
-                if expected.status != "succeeded" or not expected.message_ids:
-                    raise EvaluationError("原写入回执缺少成功记录或消息标识")
-                current = _response(
-                    _Operation,
-                    self._http.request(
-                        "GET", f"{base}/operations/{expected.operation_id}"
-                    ),
-                )
-                if current != expected:
-                    raise EvaluationError("保留空间的写入回执已变化")
-        except RequestFailed as exc:
-            if exc.status == 404:
-                return None
-            raise
-        return PreparedSpace(space_id, source_ids, receipts)
-
     def retrieve(self, prepared: PreparedSpace, query: str, top_k: int) -> Retrieval:
         """召回事实并映射到数据集既有来源标识。"""
         raw = self._http.request(
@@ -320,7 +300,7 @@ class MnemoTrace:
                 sources_mappable = False
             evidence.append(
                 Evidence(
-                    text=fact.text,
+                    text=_evidence_text(fact),
                     session_ids=tuple(dict.fromkeys(sid for sid, _ in known)),
                     turn_ids=tuple(dict.fromkeys(tid for _, tid in known)),
                 )

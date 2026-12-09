@@ -37,7 +37,10 @@ def _arguments() -> argparse.Namespace:
         command.add_argument("--config", required=True, type=Path)
         if name == "run":
             command.add_argument(
-                "--keep-spaces", action="store_true", help="保留已完成写入的评测空间"
+                "--keep-spaces",
+                action=argparse.BooleanOptionalAction,
+                default=True,
+                help="默认保留已完成写入的评测空间，可用 --no-keep-spaces 自动清理",
             )
     for name in ("resume", "report", "cleanup", "export"):
         command = sub.add_parser(name)
@@ -76,7 +79,6 @@ def _execute(
     try:
         execute(store, dataset, reader, client, spaces=spaces)
     finally:
-        store.export()
         result = build_report(store)
         store.write_json("report.json", result)
     return _print_report(result)
@@ -146,7 +148,6 @@ def _existing_run(args: argparse.Namespace) -> int:
             ) as client:
                 spaces = RunSpaces.connect(store, client, cleanup_only=True)
                 spaces.cleanup(confirm_uncertain=args.confirm_settled)
-            store.export()
             store.write_json("report.json", build_report(store))
             pending = len(store.active())
             print(f"remaining_resources={pending}")

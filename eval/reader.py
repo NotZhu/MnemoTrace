@@ -67,10 +67,7 @@ class Reader:
                 for letter, choice in zip("ABCD", query.choices, strict=True)
             )
         else:
-            instruction += (
-                "Give a concise answer based on the best available evidence. "
-                "Briefly note any important uncertainty."
-            )
+            instruction += "Give a concise answer based on the best available evidence."
         date = f"\nQuestion time: {query.event_time}" if query.event_time else ""
         prompt = f"{instruction}\n\nEvidence:\n{context}\n\nQuestion: {query.text}{date}{options}"
         if len(self._tokens(prompt)) + _CHAT_OVERHEAD > self._input_limit:

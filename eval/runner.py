@@ -82,7 +82,7 @@ def make_manifest(
     dataset: Dataset,
     cases: tuple[Case, ...],
     *,
-    keep_spaces: bool = False,
+    keep_spaces: bool,
     mnemotrace_owner_id: str | None = None,
 ) -> Manifest:
     """冻结本次运行的代码、输入和题目顺序。"""
@@ -173,12 +173,12 @@ def _answer_and_score(
     chat: Chat,
     judge: Chat | None,
 ) -> None:
-    entry = store.get(name, case.id, "retrieve")
-    if entry is None:
-        raise ValueError("答评队列中的题目缺少已提交的召回结果")
-    retrieved = Retrieval.model_validate(entry.payload)
     cached = store.get(name, case.id, "answer")
     if cached is None:
+        entry = store.get(name, case.id, "retrieve")
+        if entry is None:
+            raise ValueError("答评队列中的题目缺少已提交的召回结果")
+        retrieved = Retrieval.model_validate(entry.payload)
         start = monotonic()
         try:
             answer = reader.answer(
@@ -206,12 +206,7 @@ def _answer_and_score(
             else None
         )
         score = score_answer(
-            benchmark,
-            case,
-            retrieved,
-            answer,
-            judge=judge_response,
-            full=name == "full-context",
+            benchmark, case, answer.completion.text, judge=judge_response
         )
     except EvaluationError as exc:
         _failed(store, name, case.id, "score", exc)
@@ -233,7 +228,6 @@ def execute(
     histories: dict[str, list[Case]] = defaultdict(list)
     for case in cases:
         histories[case.history_id].append(case)
-    stages = store.stage_keys()
     with spaces.during_run(), store.during_execution():
         chat = Chat(Http(client, "回答模型", config.reader), config.reader)
         definition = benchmark_definition(config.benchmark)
@@ -242,6 +236,7 @@ def execute(
             if definition.requires_judge and config.judge is not None
             else None
         )
+        stages = spaces.rewind_partial_histories(histories, store.stage_keys())
         work = EvaluationWork(
             config,
             partial(_answer_and_score, store, reader=reader, chat=chat, judge=judge),

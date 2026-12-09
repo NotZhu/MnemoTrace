@@ -1,4 +1,4 @@
-"""验证评测空间的登记、清理、复用与重建。"""
+"""验证评测空间的登记、保留、清理与重建。"""
 
 import json
 import sqlite3
@@ -14,10 +14,9 @@ from eval import mnemotrace
 from eval.benchmarks.data import Dataset
 from eval.config import Config
 from eval.contracts import (
+    EvaluationError,
     Evidence,
     Retrieval,
-    Session,
-    Turn,
     scoped_name,
 )
 from eval.results.artifacts import IngestRecord, Store
@@ -27,7 +26,6 @@ from eval.runner import (
     reader_for,
 )
 from tests.eval.support import (
-    EVENT_TIME,
     MESSAGE_ID,
     OPERATION_ID,
     OTHER_SPACE_ID,
@@ -90,7 +88,7 @@ def test_cleanup_retries_if_local_confirmation_cannot_commit(
         db.execute("DROP TRIGGER fail_cleanup_audit")
         cleanup(store, client)
         assert not store.active()
-        assert [event["kind"] for event in store.events()] == ["requested", "succeeded"]
+        assert [event["kind"] for event in store.events()] == ["succeeded"]
 
 
 @pytest.mark.parametrize(
@@ -431,200 +429,23 @@ def test_resume_keeps_shared_space_after_recall_was_saved(
     assert not api.remember_keys and not api.deleted
 
 
-@pytest.mark.parametrize("verify_status", [503, 200])
-def test_resume_reuses_space_after_recall_timeout(
-    tmp_path: Path, config: Config, dataset: Dataset, verify_status: int
-) -> None:
-    """召回超时后保留原空间，查验不可用或 ID 不匹配时等待重试。"""
-    config = config.model_copy(update={"backends": ("mnemotrace",)})
-    manifest = make_manifest(config, dataset, dataset.cases, keep_spaces=True)
-    api = FakeEvalApi(fail_recall=False)
-    recall_paths = []
-    verify_available = False
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/recall"):
-            recall_paths.append(request.url.path)
-            if len(recall_paths) == 1:
-                raise httpx.ReadTimeout("recall timeout", request=request)
-        if (
-            request.method == "GET"
-            and request.url.path == f"/v1/spaces/{SPACE_ID}"
-            and not verify_available
-        ):
-            return httpx.Response(
-                verify_status, json={"space_id": OTHER_SPACE_ID, "name": "unrelated"}
-            )
-        return api.handle(request)
-
-    reader = reader_for(config)
-    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        with Store.create(tmp_path, manifest, dataset.cases) as store:
-            directory = store.directory
-            execute(store, dataset, reader, client)
-            initial = build_report(store)
-            assert (
-                initial["complete"] is False and initial["pending_cleanup_count"] == 0
-            )
-            assert initial["retained_spaces"] == [
-                {
-                    "question_ids": [],
-                    "space_name": api.spaces[SPACE_ID],
-                    "space_id": SPACE_ID,
-                }
-            ]
-
-        with Store.open(directory) as store:
-            execute(store, dataset, reader, client)
-            assert build_report(store)["retained_spaces"] == initial["retained_spaces"]
-            assert len(recall_paths) == 1 and api.created == [SPACE_ID]
-
-            verify_available = True
-            execute(store, dataset, reader, client)
-            result = build_report(store)
-            assert result["complete"] is True
-            assert result["retained_spaces"] == [
-                {
-                    "question_ids": ["q1"],
-                    "space_name": api.spaces[SPACE_ID],
-                    "space_id": SPACE_ID,
-                }
-            ]
-            entry = store.get("mnemotrace", "q1", "retrieve")
-            assert entry is not None
-            recalled = Retrieval.model_validate(entry.payload)
-            assert recalled.is_ranked and recalled.sources_mappable
-            assert recalled.evidence[0].turn_ids == ("t1",)
-    assert api.created == [SPACE_ID] and len(api.remember_keys) == 2 and not api.deleted
-    assert recall_paths == [f"/v1/spaces/{SPACE_ID}/recall"] * 2
-
-
-@pytest.mark.parametrize("outcome", ["timeout", "unauthorized", "mismatch", "valid"])
-def test_resume_checks_write_receipt_before_accepting_empty_recall(
-    tmp_path: Path, config: Config, dataset: Dataset, outcome: str
-) -> None:
-    """仅在回执核对成功时提交空召回。"""
-    config = config.model_copy(update={"backends": ("mnemotrace",)})
-    manifest = make_manifest(config, dataset, dataset.cases, keep_spaces=True)
-    api = FakeEvalApi()
-    reader = reader_for(config)
-    resume = False
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        if resume and path.endswith(f"/operations/{OPERATION_ID}"):
-            if outcome == "timeout":
-                raise httpx.ReadTimeout("receipt check timeout", request=request)
-            if outcome == "unauthorized":
-                return httpx.Response(401)
-            if outcome == "mismatch":
-                return httpx.Response(
-                    200,
-                    json={
-                        "operation_id": OPERATION_ID,
-                        "status": "succeeded",
-                        "message_ids": ["9" * 32],
-                    },
-                )
-        if resume and path.endswith("/recall"):
-            assert outcome == "valid"
-            return httpx.Response(200, json={"evidence": [], "degraded_reason": None})
-        return api.handle(request)
-
-    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        with Store.create(tmp_path, manifest, dataset.cases) as store:
-            directory = store.directory
-            execute(store, dataset, reader, client)
-            assert not store.has("mnemotrace", "q1", "retrieve")
-        resume = True
-        with Store.open(directory) as store:
-            execute(store, dataset, reader, client)
-            retrieval = store.get("mnemotrace", "q1", "retrieve")
-            assert store.active() == {("mnemotrace", "history")}
-            expected_failures = {"mnemotrace:retrieve": 1}
-            if outcome == "valid":
-                assert retrieval is not None
-                recalled = Retrieval.model_validate(retrieval.payload)
-                assert recalled.evidence == ()
-                assert recalled.is_ranked and recalled.sources_mappable
-                assert store.has("mnemotrace", "q1", "score")
-            else:
-                assert retrieval is None and not store.has("mnemotrace", "q1", "score")
-                assert any(
-                    event["kind"] == "restore_failed" for event in store.events()
-                )
-                expected_failures["mnemotrace:ingest"] = 1
-            result = json.loads(json.dumps(build_report(store)))
-            assert result["historical_stage_failures"] == expected_failures
-            if outcome == "valid":
-                group = result["backends"]["mnemotrace"]
-                assert group["retrieval"]["recall_all@5"] == 0.0
-                assert group["context_evidence_coverage"]["all_complete_rate"] == 0.0
-    assert api.created == [SPACE_ID] and not api.deleted
-
-
 @pytest.mark.parametrize(
-    ("erasure", "fail_cleanup"),
-    [("space", False), ("purge", False), ("session", False), ("purge", True)],
+    "keep_spaces", [True, False], ids=["retained", "cleanup-retry"]
 )
-def test_resume_rebuilds_erased_history_and_preserves_recall_sources(
-    tmp_path: Path, config: Config, dataset: Dataset, erasure: str, fail_cleanup: bool
+def test_resume_rebuilds_all_results_for_a_partial_history(
+    tmp_path: Path, config: Config, dataset: Dataset, keep_spaces: bool
 ) -> None:
-    """空间或任一回执消失后重写历史，并保留已落盘的召回。"""
+    """旧空间清理后，同一历史的全部题目在新空间重新召回和答评。"""
     config = config.model_copy(update={"backends": ("mnemotrace",)})
     first = dataset.cases[0]
     cases = (first, replace(first, id="q2"))
-    dataset = replace(
-        dataset,
-        release=dataset.release.model_copy(update={"question_count": 2}),
-        cases=cases,
-    )
-    manifest = make_manifest(config, dataset, cases, keep_spaces=True)
-    api = FakeEvalApi(fail_recall=False)
+    dataset = replace(dataset, cases=cases)
+    manifest = make_manifest(config, dataset, cases, keep_spaces=keep_spaces)
+    api = FakeEvalApi(fail_recall=False, fail_delete=not keep_spaces)
     recall_paths: list[str] = []
-    operation_reads: list[str] = []
-    second_session, second_op, second_message = "7" * 32, "8" * 32, "9" * 32
-    erased = False
-    if erasure == "session":
-        dataset = replace(
-            dataset,
-            histories={
-                first.history_id: (
-                    *dataset.histories[first.history_id],
-                    Session(
-                        "s2",
-                        (Turn("t2", "user", "format XLSX", EVENT_TIME),),
-                        EVENT_TIME,
-                    ),
-                )
-            },
-        )
-    session_counts: dict[str, int] = {}
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if erasure == "session" and path.endswith("/sessions"):
-            space_id = path.split("/")[3]
-            session_counts[space_id] = session_counts.get(space_id, 0) + 1
-            if session_counts[space_id] == 2:
-                return httpx.Response(201, json={"session_id": second_session})
-        if path.endswith(f"/sessions/{second_session}/remember"):
-            return httpx.Response(
-                202, json={"operation_id": second_op, "status": "queued"}
-            )
-        if "/operations/" in path and erased and path.split("/")[3] == SPACE_ID:
-            operation_reads.append(path.rsplit("/", 1)[1])
-            if erasure == "purge" or path.endswith(second_op):
-                return httpx.Response(404)
-        if path.endswith(f"/operations/{second_op}"):
-            return httpx.Response(
-                200,
-                json={
-                    "operation_id": second_op,
-                    "status": "succeeded",
-                    "message_ids": [second_message],
-                },
-            )
         if path.endswith("/recall"):
             recall_paths.append(path)
             if len(recall_paths) == 2:
@@ -636,58 +457,49 @@ def test_resume_rebuilds_erased_history_and_preserves_recall_sources(
         with Store.create(tmp_path, manifest, cases) as store:
             directory = store.directory
             execute(store, dataset, reader, client)
-            assert build_report(store)["retained_spaces"] == [
-                {
-                    "question_ids": ["q1"],
-                    "space_name": api.spaces[SPACE_ID],
-                    "space_id": SPACE_ID,
-                }
-            ]
+            assert store.has("mnemotrace", "q1", "score")
+            assert not store.has("mnemotrace", "q2", "retrieve")
 
-        scope = api.spaces[SPACE_ID]
-        erased = True
-        if erasure == "space":
-            del api.spaces[SPACE_ID]
         with Store.open(directory) as store:
-            if fail_cleanup:
-                api.fail_delete = True
-                # 第二次续跑开始时，旧空间已标记为待清理。
-                for _ in range(2):
+            if keep_spaces:
+                with pytest.raises(EvaluationError, match="请先执行.*cleanup"):
                     execute(store, dataset, reader, client)
-                    assert build_report(store)["pending_cleanup_count"] == 1
-                    assert not store.has("mnemotrace", "q2", "retrieve")
-                    assert api.created == [SPACE_ID] and not api.deleted
+                cleanup(store, client)
+            else:
+                execute(store, dataset, reader, client)
+                assert store.has("mnemotrace", "q1", "score")
+                assert len(recall_paths) == 2
                 api.fail_delete = False
             execute(store, dataset, reader, client)
             result = build_report(store)
             assert result["complete"] is True
             failures = result["historical_stage_failures"]
-            assert isinstance(failures, dict) and failures.get("mnemotrace:ingest") == 1
-            assert result["retained_spaces"] == [
-                {
-                    "question_ids": ["q2"],
-                    "space_name": scope,
-                    "space_id": SECOND_SPACE_ID,
-                }
-            ]
+            assert isinstance(failures, dict) and failures["mnemotrace:retrieve"] == 1
+            assert result["retained_spaces"] == (
+                [
+                    {
+                        "question_ids": ["q1", "q2"],
+                        "space_name": api.spaces[SECOND_SPACE_ID],
+                        "space_id": SECOND_SPACE_ID,
+                    }
+                ]
+                if keep_spaces
+                else []
+            )
+            for row in store.results():
+                assert row.retrieve is not None
+                evidence = Retrieval.model_validate(row.retrieve.payload).evidence
+                assert evidence[0].turn_ids == ("t1",)
             store.export()
-    rows = (directory / "retrieve.jsonl").read_text(encoding="utf-8").splitlines()
+
+    rows = (directory / "results.jsonl").read_text(encoding="utf-8").splitlines()
     assert [(row["question_id"], row["space_id"]) for row in map(json.loads, rows)] == [
-        ("q1", SPACE_ID),
+        ("q1", SECOND_SPACE_ID),
         ("q2", SECOND_SPACE_ID),
     ]
-    assert (
-        operation_reads
-        == {
-            "space": [],
-            "purge": [OPERATION_ID],
-            "session": [OPERATION_ID, second_op],
-        }[erasure]
-    )
-    assert api.spaces == {SECOND_SPACE_ID: scope}
-    assert api.deleted == ([] if erasure == "space" else [f"/v1/spaces/{SPACE_ID}"])
-    if erasure == "session":
-        assert session_counts == {SPACE_ID: 2, SECOND_SPACE_ID: 2}
-    assert recall_paths == [f"/v1/spaces/{SPACE_ID}/recall"] * 2 + [
-        f"/v1/spaces/{SECOND_SPACE_ID}/recall"
-    ]
+    deleted = [SPACE_ID] if keep_spaces else [SPACE_ID, SECOND_SPACE_ID]
+    assert api.deleted == [f"/v1/spaces/{space_id}" for space_id in deleted]
+    assert len(api.reader_prompts) == 3
+    old_recall = f"/v1/spaces/{SPACE_ID}/recall"
+    new_recall = f"/v1/spaces/{SECOND_SPACE_ID}/recall"
+    assert recall_paths == [old_recall, old_recall, new_recall, new_recall]

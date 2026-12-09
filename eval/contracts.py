@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 
-PROTOCOL_VERSION = "mnemotrace-eval-2"
+PROTOCOL_VERSION = "mnemotrace-eval-1"
 EVIDENCE_SEPARATOR = "\n\n"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
@@ -160,12 +160,7 @@ class ContextEvidence(Record):
 
 
 class Score(Record):
-    """记录可重算的逐题评分及其原始裁判输出。"""
+    """记录逐题判定及用于重算的原始裁判响应。"""
 
-    correct: bool
-    category: str
-    abstention: bool
-    retrieval: dict[str, float] | None = None
-    context_evidence: ContextEvidence | None = None
-    judge_prompt: str | None = None
+    correct: StrictBool
     judge: Completion | None = None

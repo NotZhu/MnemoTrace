@@ -83,12 +83,13 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                 persisted["backends"]["mnemotrace"]["retrieval"]["recall_all@5"] == 1.0
             )
             assert persisted["backends"]["bm25"]["retrieval"]["recall_all@5"] == 1.0
-            assert persisted["protocol_version"] == "mnemotrace-eval-2"
+            assert persisted["protocol_version"] == "mnemotrace-eval-1"
             rows = (
-                (directory / "retrieve.jsonl").read_text(encoding="utf-8").splitlines()
+                (directory / "results.jsonl").read_text(encoding="utf-8").splitlines()
             )
             retrievals = {
-                row["backend"]: row["payload"] for row in map(json.loads, rows)
+                row["backend"]: row["retrieve"]["payload"]
+                for row in map(json.loads, rows)
             }
             assert {
                 name: (payload["is_ranked"], payload["sources_mappable"])
@@ -121,7 +122,8 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                 encoding="utf-8"
             )
             assert (
-                sum(1 for _ in (directory / "score.jsonl").open(encoding="utf-8")) == 3
+                sum(1 for _ in (directory / "results.jsonl").open(encoding="utf-8"))
+                == 3
             )
             with pytest.raises(EvaluationError, match="配置"):
                 resume_dataset(store, config.model_copy(update={"top_k": 25}))
@@ -257,10 +259,10 @@ def test_context_evidence_reports_cutoff_from_actual_input(
         assert "Evidence:\nfull item\n\ncut \n\nQuestion:" in api.reader_prompts[0]
         saved = store.get("bm25", "q1", "score")
         assert saved is not None
-        coverage = Score.model_validate(saved.payload).context_evidence
-        assert coverage is not None
-        assert coverage.covered_session_ids == ("first",)
-        assert coverage.partial_session_ids == ("second",)
+        assert Score.model_validate(saved.payload).model_dump().keys() == {
+            "correct",
+            "judge",
+        }
 
 
 @pytest.mark.parametrize("source_ids", [[], [MESSAGE_ID, "9" * 32]])

@@ -163,6 +163,8 @@ class Chat:
         }
         if self._config.disable_thinking == "deepseek":
             body["thinking"] = {"type": "disabled"}
+        elif self._config.disable_thinking == "dashscope":
+            body["enable_thinking"] = False
         raw = self._http.request(
             "POST",
             "/chat/completions",

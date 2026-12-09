@@ -6,17 +6,16 @@ from contextlib import ExitStack
 from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, BinaryIO, Literal
+from typing import Annotated, BinaryIO
 
 from pydantic import Field, JsonValue, TypeAdapter
 
-from ..contracts import BackendName, Case, EvaluationError, Record, ResourceId, Stage
+from ..contracts import Case, EvaluationError, Record
 from .artifacts import (
-    RESULT_STAGES,
     Event,
     PublicManifest,
+    QuestionResult,
     RetainedSpace,
-    StageRecord,
     Store,
     run_id,
     write_json,
@@ -28,7 +27,7 @@ _FILES = (
     "manifest.json",
     "questions.jsonl",
     "events.jsonl",
-    *(f"{stage}.jsonl" for stage in RESULT_STAGES),
+    "results.jsonl",
     "report.json",
 )
 _CASE = TypeAdapter(Case)
@@ -42,16 +41,9 @@ class _FileEntry(Record):
 
 
 class _BundleIndex(Record):
-    format_version: Literal[1]
     run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     registered_spaces: Annotated[int, Field(strict=True, ge=0)]
     files: dict[str, _FileEntry]
-
-
-class _StageRow(StageRecord):
-    backend: BackendName
-    question_id: str
-    space_id: ResourceId | None = None
 
 
 def export_bundle(store: Store) -> tuple[Path | None, dict[str, object]]:
@@ -66,7 +58,6 @@ def export_bundle(store: Store) -> tuple[Path | None, dict[str, object]]:
         store.export(staging)
         write_json(staging / "report.json", result)
         index = _BundleIndex(
-            format_version=1,
             run_id=store.manifest.id,
             registered_spaces=len(store.active()),
             files={name: _file_entry(staging / name) for name in _FILES},
@@ -95,38 +86,23 @@ def _checked_json(file: BinaryIO, name: str, entry: _FileEntry) -> bytes:
     return raw
 
 
-def _checked_lines(
-    file: BinaryIO, name: str, entry: _FileEntry
-) -> Iterator[tuple[int, bytes]]:
-    digest = sha256()
-    offset = count = 0
-    for line in file:
-        digest.update(line)
-        count += 1
-        yield offset, line
-        offset += len(line)
-    if digest.hexdigest() != entry.sha256 or count != entry.records:
-        raise EvaluationError(f"公开评测包校验和或记录数不匹配 {name}")
-
-
 class _Bundle:
-    """保留阶段行的位置，按题读取，避免把全部上下文载入内存。"""
+    """在顺序读取记录时验证校验和与记录数。"""
 
     def __init__(self, index: _BundleIndex, files: Mapping[str, BinaryIO]) -> None:
         self._index = index
         self._files = files
-        self._stage_rows: dict[tuple[str, str, str], tuple[int, bytes]] = {}
-        for stage in RESULT_STAGES:
-            name = f"{stage}.jsonl"
-            for offset, line in self._lines(name):
-                row = _StageRow.model_validate_json(line)
-                key = (row.backend, row.question_id, stage)
-                if key in self._stage_rows:
-                    raise EvaluationError(f"公开评测包包含重复阶段记录 {name}")
-                self._stage_rows[key] = (offset, sha256(line).digest())
 
-    def _lines(self, name: str) -> Iterator[tuple[int, bytes]]:
-        return _checked_lines(self._files[name], name, self._index.files[name])
+    def _lines(self, name: str) -> Iterator[bytes]:
+        entry = self._index.files[name]
+        digest = sha256()
+        count = 0
+        for line in self._files[name]:
+            digest.update(line)
+            count += 1
+            yield line
+        if digest.hexdigest() != entry.sha256 or count != entry.records:
+            raise EvaluationError(f"公开评测包校验和或记录数不匹配 {name}")
 
     def read_json(self, name: str) -> bytes:
         return _checked_json(self._files[name], name, self._index.files[name])
@@ -138,30 +114,16 @@ class _Bundle:
         return manifest
 
     def questions(self) -> Iterator[Case]:
-        for _, line in self._lines("questions.jsonl"):
+        for line in self._lines("questions.jsonl"):
             yield _CASE.validate_json(line)
 
     def events(self) -> Iterator[Event]:
-        for _, line in self._lines("events.jsonl"):
+        for line in self._lines("events.jsonl"):
             yield _EVENT.validate_json(line)
 
-    def stage_keys(self) -> set[tuple[str, str, str]]:
-        return set(self._stage_rows)
-
-    def get(
-        self, backend: BackendName, question: str, stage: Stage
-    ) -> StageRecord | None:
-        position = self._stage_rows.get((backend, question, stage))
-        if position is None:
-            return None
-        offset, expected = position
-        name = f"{stage}.jsonl"
-        file = self._files[name]
-        file.seek(offset)
-        line = file.readline()
-        if sha256(line).digest() != expected:
-            raise EvaluationError(f"公开评测包在校验期间发生变化 {name}")
-        return _StageRow.model_validate_json(line)
+    def results(self) -> Iterator[QuestionResult]:
+        for line in self._lines("results.jsonl"):
+            yield QuestionResult.model_validate_json(line)
 
     def space_status(self) -> tuple[list[RetainedSpace], int]:
         return [], self._index.registered_spaces

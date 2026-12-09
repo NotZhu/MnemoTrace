@@ -19,6 +19,7 @@ SESSION_ID = "3" * 32
 OPERATION_ID = "4" * 32
 MESSAGE_ID = "5" * 32
 SECOND_SPACE_ID = "6" * 32
+THIRD_SPACE_ID = "7" * 32
 EVENT_TIME = "2020-01-01T10:00:00+00:00"
 OWNER_ID = "fixture-eval-owner"
 
@@ -64,7 +65,7 @@ class FakeEvalApi:
             assert method == "GET"
             return httpx.Response(200, json={"owner_id": OWNER_ID})
         if path == "/v1/spaces" and method == "POST":
-            space_id = (SPACE_ID, SECOND_SPACE_ID)[len(self.created)]
+            space_id = (SPACE_ID, SECOND_SPACE_ID, THIRD_SPACE_ID)[len(self.created)]
             assert space_id not in self.spaces
             self.created.append(space_id)
             self.spaces[space_id] = body["name"]
@@ -99,14 +100,6 @@ class FakeEvalApi:
             self.deleted.append(path)
             del self.spaces[space_id]
             return httpx.Response(204)
-        if method == "GET" and path.count("/") == 3:
-            space_id = path.rsplit("/", 1)[1]
-            assert path == f"/v1/spaces/{space_id}"
-            if space_id not in self.spaces:
-                return httpx.Response(404)
-            return httpx.Response(
-                200, json={"space_id": space_id, "name": self.spaces[space_id]}
-            )
         if path.endswith("/sessions"):
             return httpx.Response(201, json={"session_id": SESSION_ID})
         if path.endswith("/remember"):
