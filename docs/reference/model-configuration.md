@@ -26,13 +26,15 @@ HTTP 端点限无密钥的本机回环地址。使用容器部署时，回环地
 | `json_object` | 请求 JSON 对象，并在系统提示中给出 Schema。 | 上游支持 JSON 对象模式。 |
 | `prompt` | 在系统提示中给出 Schema。 | 上游依靠提示词返回 JSON。 |
 
-三种模式均在 MnemoTrace 内验证 JSON 与 Schema，调用方提供领域解析器时还会验证应用约束。适配器使用配置的模式发请求，符合条件的输出错误可在同一请求预算内纠错重试。
+三种模式均在 MnemoTrace 内验证完整 JSON 与 Schema，调用方提供领域解析器时还会验证应用约束。`json_schema` 模式在 JSON 或 Schema 校验失败时直接结束，只对领域错误发起生成纠错。`json_object` 和 `prompt` 模式也会对 JSON 和 Schema 错误发起纠错。事实抽取最多生成三轮，合计最多额外重发一次 HTTP 请求。生成纠错和 HTTP 重发各自计数，共用同一个截止时间。其他结构化补全最多纠错一次、发送两次 HTTP 请求。
+
+纠错保留原始输入，附上最近一轮错答和当前校验阶段的完整错误。兼容模式的枚举反馈给出允许值。放不下时省去错答，完整错误反馈仍超出本地预算时返回该轮校验失败。若上游已经接受超出本地估算的初始请求，则提交省略错答的版本，由上游判断是否超限。拒答和明确截断直接结束。事实抽取在 Schema 校验后规整合法标签和画像分组、重复的合法引用、空白用户端点值及含义确定的时间格式。未知枚举和带空白的标签属于 Schema 错误。所有候选事实通过校验后才进入后续写入流程。
 
 生成长度字段通过 `MNEMOTRACE_LLM_TOKEN_LIMIT_FIELD` 选择，按上游契约使用 `max_completion_tokens` 或 `max_tokens`。 [补全适配器](../../mnemotrace/adapters/inference/openai_chat.py)
 
 上游 Chat Completions 端点支持 `reasoning_effort` 时，可用 `MNEMOTRACE_LLM_REASONING_EFFORT` 设置补全模型的思考深度。可填 `low`、`medium`、`high`、`xhigh` 或 `max`，具体档位取决于上游模型。省略变量时使用上游默认行为。它与 `MNEMOTRACE_LLM_DISABLE_THINKING` 互斥。
 
-启用补全时必须设置 `MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS`，填写供应商对该模型和端点公布的总上下文 token 容量。事实抽取按组装后的请求字节保守估算输入，预留 `MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS`（默认 2048）、256 个封装 token 和 512 个纠错 token。优先保留本批完整原文，再加入预算内的最近原文和会话摘要。兼容端点的实际 token 数可能与估算不同。
+启用补全时必须设置 `MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS`，填写供应商对该模型和端点公布的总上下文 token 容量。事实抽取按组装后的请求字节保守估算输入，预留 `MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS`（默认 2048）、256 个封装 token 和 512 个纠错 token。优先保留本批完整原文，再加入预算内的最近原文和会话摘要。每轮纠错还会按实际请求内容再次检查上下文容量。兼容端点的实际 token 数可能与估算不同。
 
 ## 嵌入维度与版本切换
 

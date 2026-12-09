@@ -87,9 +87,11 @@ class RequestBudget:
     """在一次补全或单个嵌入子批内计数，共用操作的绝对时限。"""
 
     deadline: float
+    max_attempts: int = 2
     attempts: int = 0
+    transport_retries: int = 0
 
-    def allows_retry(self, delay: float = 0) -> bool:
+    def allows_request(self, delay: float = 0) -> bool:
         """判断是否还能在剩余时限内再次请求。
 
         Args:
@@ -99,7 +101,7 @@ class RequestBudget:
             仍有请求次数和时间时为 True。
         """
         return (
-            self.attempts < 2
+            self.attempts < self.max_attempts
             and asyncio.get_running_loop().time() + delay < self.deadline
         )
 
@@ -150,21 +152,31 @@ class InferenceHTTP:
             InferenceRequestError: 请求被拒绝、上游故障或响应不是合法对象。
             TimeoutError: 请求已超时。
         """
+        is_retry = False
         while True:
             try:
-                return await self._post_once(path, payload, budget, mode)
+                return await self._post_once(
+                    path, payload, budget, mode, is_retry=is_retry
+                )
             except _RetryableFailure as failure:
                 delay = (
                     failure.retry_after
                     if failure.retry_after is not None
                     else uniform(0, 0.5)
                 )
-                if not budget.allows_retry(delay):
+                if budget.transport_retries or not budget.allows_request(delay):
                     raise failure.error from None
             await asyncio.sleep(delay)
+            is_retry = True
 
     async def _post_once(
-        self, path: str, payload: dict[str, object], budget: RequestBudget, mode: str
+        self,
+        path: str,
+        payload: dict[str, object],
+        budget: RequestBudget,
+        mode: str,
+        *,
+        is_retry: bool,
     ) -> dict[str, object]:
         loop = asyncio.get_running_loop()
         async with self._slots:
@@ -173,6 +185,7 @@ class InferenceHTTP:
             if remaining <= 0:
                 raise TimeoutError("推理总时限已用完")
             budget.attempts += 1
+            budget.transport_retries += int(is_retry)
             attempt_id = uuid4().hex
             headers = {"Accept-Encoding": "gzip, identity"}
             if self._send_attempt_id:

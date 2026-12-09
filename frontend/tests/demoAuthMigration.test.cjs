@@ -42,13 +42,13 @@ test('清除旧凭证并等待 Cookie 检查，保留主题与空间偏好', () 
     const auth = loadAuth({
       'mnemotrace.auth': JSON.stringify({ state: { apiKey: 'synthetic-private-key' }, version }),
       'mnemotrace.theme': 'synthetic-theme',
-      'mnemotrace.preferences': 'synthetic-preferences',
+      'mnemotrace.console.preferences': 'synthetic-preferences',
     })
     assert.equal(auth.useAuth.getState().status, 'checking')
     assert.equal(auth.currentSession().consoleSessionId, null)
     assert.equal(auth.local.has('mnemotrace.auth'), false)
     assert.equal(auth.local.get('mnemotrace.theme'), 'synthetic-theme')
-    assert.equal(auth.local.get('mnemotrace.preferences'), 'synthetic-preferences')
+    assert.equal(auth.local.get('mnemotrace.console.preferences'), 'synthetic-preferences')
     assert.equal(auth.writes.length, 0)
   }
 })

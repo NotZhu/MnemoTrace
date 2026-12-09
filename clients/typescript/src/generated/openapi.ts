@@ -834,7 +834,7 @@ export interface components {
          */
         RecallFilterRequest: {
             /** Labels */
-            labels?: ("entertainment" | "family" | "fashion" | "food" | "health" | "hobbies" | "milestones" | "misc" | "music" | "personal_details" | "professional_details" | "sports" | "technology" | "travel" | "user_preferences")[];
+            labels?: ("entertainment" | "family" | "fashion" | "food" | "health" | "hobbies" | "milestones" | "music" | "personal_details" | "professional_details" | "sports" | "technology" | "travel" | "user_preferences")[];
             source?: components["schemas"]["Source"] | null;
         };
         /**
@@ -5639,7 +5639,7 @@ export interface operations {
                 state?: components["schemas"]["FactState"];
                 as_of?: string | null;
                 include_sensitive?: boolean;
-                labels?: ("entertainment" | "family" | "fashion" | "food" | "health" | "hobbies" | "milestones" | "misc" | "music" | "personal_details" | "professional_details" | "sports" | "technology" | "travel" | "user_preferences")[];
+                labels?: ("entertainment" | "family" | "fashion" | "food" | "health" | "hobbies" | "milestones" | "music" | "personal_details" | "professional_details" | "sports" | "technology" | "travel" | "user_preferences")[];
                 source?: components["schemas"]["Source"] | null;
                 q?: string | null;
             };

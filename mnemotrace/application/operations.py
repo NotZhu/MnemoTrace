@@ -163,13 +163,17 @@ class OperationRunner:
                 if stage == "extraction" and isinstance(exc, InferenceInputTooLarge)
                 else self._classify_failure(exc)
             )
+            validation = exc if isinstance(exc, InvalidStructuredOutput) else None
             _LOG.warning(
-                "任务执行失败 operation_id=%s code=%s stage=%s type=%s validation=%s",
+                "任务执行失败 operation_id=%s code=%s stage=%s type=%s "
+                "validation=%s validation_phase=%s validation_issue_count=%d",
                 job.operation_id,
                 code,
                 stage,
                 type(exc).__name__,
-                str(exc) if isinstance(exc, InvalidStructuredOutput) else None,
+                validation,
+                validation.phase if validation else None,
+                len(validation.issues) if validation else 0,
             )
             await self._record_attempt_failure(job, code, stage, retry=retry)
         return True

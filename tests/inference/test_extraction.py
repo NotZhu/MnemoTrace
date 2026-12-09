@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from mnemotrace.adapters.inference._http import InferenceRequestError
 from mnemotrace.application.adjudication import (
     ComparisonCandidates,
     build_batch_pairs,
@@ -30,7 +31,7 @@ from mnemotrace.application.operations import (
 )
 from mnemotrace.application.remember import MessageInput, Remember
 from mnemotrace.application.sessions import create_session
-from mnemotrace.domain.enums import Role
+from mnemotrace.domain.enums import ProfileGroup, Role
 from mnemotrace.domain.ids import MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
@@ -150,7 +151,10 @@ def test_extraction_keeps_a_contiguous_suffix_with_new_evidence_numbers(
     asyncio.run(exercise())
 
 
-def test_structured_correction_that_exceeds_budget_preserves_validation_error() -> None:
+@pytest.mark.parametrize("enforce_context_budget", [True, False])
+def test_structured_correction_that_exceeds_budget_preserves_validation_error(
+    enforce_context_budget: bool,
+) -> None:
     """无法放入纠错反馈时保留首次结构错误，并释放剩余请求预算。"""
     calls = 0
 
@@ -179,30 +183,71 @@ def test_structured_correction_that_exceeds_budget_preserves_validation_error() 
                     prompt="输入",
                     schema=schema,
                     parse=parse,
-                    enforce_context_budget=True,
+                    enforce_context_budget=enforce_context_budget,
                 )
         assert calls == 1
 
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("enforce_context_budget", [True, False])
+def test_structured_correction_omits_only_the_answer_when_context_is_full(
+    enforce_context_budget: bool,
+) -> None:
+    """完整问题列表仍能装入上下文时，省去错答并继续纠错。"""
+    requests: list[list[dict[str, str]]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content)["messages"])
+        if len(requests) == 1:
+            return chat_response(json.dumps({"one": "x" * 4000, "two": None}))
+        return chat_response('{"one": 1, "two": 2}')
+
+    async def exercise() -> None:
+        schema = {
+            "type": "object",
+            "properties": {name: {"type": "integer"} for name in ("one", "two")},
+            "required": ["one", "two"],
+            "additionalProperties": False,
+        }
+        env = {
+            **CHAT_ENV,
+            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "4096",
+            "MNEMOTRACE_LLM_JSON_MODE": "json_object",
+        }
+        async with configured_chat(respond, env) as llm:
+            assert await llm.complete_json(
+                system="规则",
+                prompt="输入",
+                schema=schema,
+                enforce_context_budget=enforce_context_budget,
+            ) == {"one": 1, "two": 2}
+        initial, corrected = requests
+        assert corrected[:2] == initial
+        assert len(corrected) == 3 and corrected[2]["role"] == "user"
+        assert corrected[2]["content"].splitlines()[1:] == [
+            f'- Field path ["{name}"]: Violates the JSON Schema type rule.'
+            for name in ("one", "two")
+        ]
+
+    asyncio.run(exercise())
+
+
 def test_upstream_correction_input_limit_preserves_validation_error() -> None:
-    """上游拒绝追加纠错反馈后的请求时，保留原始结构错误。"""
+    """上游拒绝追加纠错反馈后的请求时，保留原始领域错误。"""
     calls = 0
 
     def respond(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         if calls == 1:
-            return chat_response("合成无效 JSON")
+            return chat_response(json.dumps({"facts": [_fact(source_numbers=[99])]}))
         return httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})
 
     async def exercise() -> None:
         new = (_message("new", Role.USER, "合成新原文", _RECEIVED_AT),)
         async with configured_chat(respond) as llm:
-            with pytest.raises(
-                InvalidStructuredOutput, match="single valid JSON object"
-            ):
+            with pytest.raises(InvalidStructuredOutput, match="valid message numbers"):
                 await extract_facts(llm, (), new)
         assert calls == 2
 
@@ -645,7 +690,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
     ("overrides", "error"),
     [
         ({"source_numbers": [1, 99]}, "valid message numbers"),
-        ({"source_numbers": [1, 3, 3]}, "distinct"),
+        ({"source_numbers": []}, "valid message numbers"),
         ({"source_numbers": [1, 2]}, "user message from the current batch"),
         ({"source_numbers": [1, 4]}, "user message from the current batch"),
         ({"source_numbers": [3]}, "one of this fact's source messages"),
@@ -683,14 +728,51 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
             },
             "must precede the end time",
         ),
-        ({"labels": ["fabricated"]}, "JSON Schema enum rule"),
+        ({"labels": [42]}, "JSON Schema"),
+        ({"labels": ["unlisted"]}, "JSON Schema enum rule"),
+        ({"labels": [" sports "]}, "JSON Schema enum rule"),
         ({"profile_groups": ["fabricated"]}, "JSON Schema enum rule"),
-        ({"profile_groups": ["basic", "basic"]}, "must not contain duplicates"),
-        ({"profile_groups": ["basic"], "sensitive": True}, "non-sensitive facts"),
+        (
+            {"profile_groups": ["fabricated"], "sensitive": True},
+            "JSON Schema enum rule",
+        ),
+        (
+            {
+                "profile_groups": ["fabricated"],
+                "subject": {"kind": "entity", "value": "合成实体"},
+            },
+            "JSON Schema enum rule",
+        ),
+        ({"profile_groups": [42], "sensitive": True}, "JSON Schema"),
+        ({"subject": {"kind": "user", "value": "其他人"}}, "Set value to null"),
+        ({"object": {"kind": "literal", "value": "  "}}, "nonempty text"),
+        ({"sensitive": "false"}, "JSON Schema type rule"),
+        (
+            {
+                "valid_at_evidence": {
+                    "kind": "relative_date",
+                    "source_number": 3,
+                    "value": " ",
+                    "days": 0,
+                }
+            },
+            "time format or evidence is invalid",
+        ),
+        (
+            {
+                "valid_at_evidence": {
+                    "kind": "message_time",
+                    "source_number": 3,
+                    "value": "",
+                    "days": 0,
+                }
+            },
+            "time format or evidence is invalid",
+        ),
     ],
     ids=[
         "unknown-reference",
-        "duplicate-reference",
+        "no-reference",
         "only-history",
         "assistant-only",
         "unreferenced-anchor",
@@ -698,10 +780,18 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         "week-only-date",
         "invalid-time",
         "invalid-interval",
-        "schema",
+        "nonstring-label",
+        "unknown-label",
+        "padded-label",
         "unknown-profile-group",
-        "repeated-profile-group",
-        "sensitive-profile-group",
+        "unknown-sensitive-profile-group",
+        "unknown-entity-profile-group",
+        "nonstring-profile-group",
+        "conflicting-user-value",
+        "blank-literal",
+        "nonboolean-sensitive",
+        "blank-relative-time",
+        "message-time-with-days",
     ],
 )
 def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
@@ -736,7 +826,7 @@ def test_extraction_corrects_domain_errors(
     calls: list[list[dict[str, str]]] = []
     original = _fact(text="合成的首轮输出")
     corrected = _fact()
-    outputs = iter(((original, _fact(**overrides)), (corrected,)))
+    outputs = iter(((original, _fact(**overrides)), (original, corrected)))
 
     def respond(request: httpx.Request) -> httpx.Response:
         calls.append(json.loads(request.content)["messages"])
@@ -746,14 +836,15 @@ def test_extraction_corrects_domain_errors(
         async with configured_chat(
             respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         ) as llm:
-            (fact,) = await extract_facts(llm, *_batch())
+            kept, fact = await extract_facts(llm, *_batch())
+        assert kept.text == original["text"]
         assert fact.text == corrected["text"]
         first, retry = calls
-        assert retry[1] == first[1]
-        correction = retry[0]["content"].removeprefix(first[0]["content"])
-        assert correction.startswith(
-            "\nRegenerate the JSON object. Validation feedback: "
-        )
+        assert retry[:2] == first
+        assert [message["role"] for message in retry[2:]] == ["assistant", "user"]
+        assert "合成的首轮输出" in json.loads(retry[2]["content"])["facts"][0]["text"]
+        correction = retry[3]["content"]
+        assert correction.startswith("Regenerate the complete JSON object")
         assert correction.isascii()
         assert f"facts[1].{feedback}" in correction
         assert "合成的首轮输出" not in correction
@@ -761,20 +852,33 @@ def test_extraction_corrects_domain_errors(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("mode", ["json_object", "prompt"])
 @pytest.mark.parametrize(
-    ("first", "second", "feedback", "error"),
+    ("first", "second", "feedback", "phase"),
     [
         (
             "{",
             {"facts": [_fact(text=" ")]},
             "single valid JSON object",
-            r"facts\[0\]\.text",
+            "domain",
         ),
         (
             {"facts": [_fact(text=" ")]},
-            {"facts": [_fact(labels=["fabricated"])]},
+            {
+                "facts": [
+                    _fact(labels=["unlisted"], profile_groups=["fabricated"]),
+                    _fact(
+                        valid_at_evidence={
+                            "kind": "unlisted",
+                            "source_number": 3,
+                            "value": None,
+                            "days": None,
+                        }
+                    ),
+                ]
+            },
             "facts[0].text",
-            "JSON Schema enum rule",
+            "schema",
         ),
     ],
 )
@@ -782,24 +886,218 @@ def test_extraction_shares_retry_budget_across_validation_layers(
     first: str | dict[str, object],
     second: dict[str, object],
     feedback: str,
-    error: str,
+    phase: str,
+    mode: str,
 ) -> None:
-    """不同校验层连续失败时仍最多请求两次。"""
-    outputs = iter(
-        (first if isinstance(first, str) else json.dumps(first), json.dumps(second))
-    )
-    calls: list[str] = []
+    """兼容模式各校验层共享纠错机会，并完整反馈跨条目的 schema 问题。"""
+    first_text = first if isinstance(first, str) else json.dumps(first)
+    second_text = json.dumps(second)
+    outputs = iter((first_text, second_text, second_text))
+    calls: list[list[dict[str, str]]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content)["messages"][0]["content"])
+        calls.append(json.loads(request.content)["messages"])
         return chat_response(next(outputs))
 
     async def exercise() -> None:
-        async with configured_chat(respond) as llm:
-            with pytest.raises(InvalidStructuredOutput, match=error):
+        async with configured_chat(
+            respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
+        ) as llm:
+            with pytest.raises(InvalidStructuredOutput) as caught:
                 await extract_facts(llm, *_batch())
-        initial, retry = calls
-        assert feedback in retry.removeprefix(initial)
+        assert caught.value.phase == phase
+        initial, first_retry, second_retry = calls
+        assert first_retry[:2] == second_retry[:2] == initial
+        assert first_retry[2]["content"] == first_text
+        assert second_retry[2]["content"] == second_text
+        assert feedback in first_retry[3]["content"]
+        if phase == "schema":
+            schema_feedback = second_retry[3]["content"]
+            assert '["facts", 0, "labels", 0]' in schema_feedback
+            assert '["facts", 0, "profile_groups", 0]' in schema_feedback
+            assert '["facts", 1, "valid_at_evidence", "kind"]' in schema_feedback
+            assert (
+                'Allowed values: ["basic", "communication_preferences", "preferences", "constraints"]'
+                in schema_feedback
+            )
+            assert (
+                'Allowed values: ["message_time", "absolute", "relative_date"]'
+                in schema_feedback
+            )
+            assert (
+                "fabricated" not in schema_feedback
+                and "unlisted" not in schema_feedback
+            )
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("retry_round", [0, 1], ids=["initial", "correction"])
+def test_extraction_reasks_twice_even_after_http_retry(
+    retry_round: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """传输重发不消耗严格模式的领域纠错机会。"""
+    caplog.set_level("INFO")
+    valid = _fact()
+    private_endpoint = "fixture-private-endpoint"
+    first_answer = json.dumps(
+        {
+            "facts": [
+                _fact(labels=["sports", "sports"]),
+                _fact(
+                    subject={"kind": "user", "value": private_endpoint},
+                    text=" ",
+                ),
+            ]
+        }
+    )
+    second_answer = json.dumps(
+        {
+            "facts": [
+                _fact(source_numbers=[99], text=" "),
+                _fact(object={"kind": "literal", "value": None}),
+            ]
+        }
+    )
+    final_answer = json.dumps(
+        {
+            "facts": [
+                valid,
+                _fact(text="第二条合成事实。", labels=["sports", "sports"]),
+            ]
+        }
+    )
+    answers = iter((first_answer, second_answer, final_answer))
+    calls: list[dict[str, object]] = []
+    messages: list[list[dict[str, str]]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(payload)
+        if len(calls) == retry_round + 1:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        messages.append(payload["messages"])
+        return chat_response(next(answers))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            facts = await extract_facts(llm, *_batch())
+        assert [fact.text for fact in facts] == [valid["text"], "第二条合成事实。"]
+        assert len(calls) == 4
+        assert calls[retry_round] == calls[retry_round + 1]
+        initial, retry_one, retry_two = messages
+        assert all(
+            payload["response_format"] == calls[0]["response_format"]
+            for payload in calls
+        )
+        assert retry_one[:2] == retry_two[:2] == initial
+        assert retry_one[2]["content"] == first_answer
+        assert retry_two[2]["content"] == second_answer
+        assert retry_one[3]["content"].splitlines()[1:] == [
+            "- Field path facts[1].subject.value: Set value to null for the space user.",
+            "- Field path facts[1].text: Provide valid, nonempty text.",
+        ]
+        assert retry_two[3]["content"].splitlines()[1:] == [
+            "- Field path facts[0].source_numbers: Use only valid message numbers for evidence.",
+            "- Field path facts[0].text: Provide valid, nonempty text.",
+            "- Field path facts[1].object.value: Provide valid, nonempty text.",
+        ]
+        assert "correction_rounds=2 transport_retries=1" in caplog.text
+        assert "phase=domain correction_round=0 issue_count=2" in caplog.text
+        assert "phase=domain correction_round=1 issue_count=3" in caplog.text
+        assert caplog.text.count("field=labels rule=deduplicated count=1") == 1
+        assert all(
+            value not in caplog.text for value in (private_endpoint, "对，就按这个来。")
+        )
+
+    asyncio.run(exercise())
+
+
+def test_extraction_http_retry_limit_is_shared_between_rounds() -> None:
+    statuses = iter((503, 200, 503))
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        if next(statuses) == 503:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return chat_response(json.dumps({"facts": [_fact(source_numbers=[99])]}))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            with pytest.raises(InferenceRequestError) as caught:
+                await extract_facts(llm, *_batch())
+        assert caught.value.status_code == 503
+        assert next(statuses, None) is None
+
+    asyncio.run(exercise())
+
+
+def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
+    """字段规整保留原始正文、身份、实际证据集合以及区间。"""
+    user = _fact(
+        subject={"kind": "user", "value": " \t"},
+        object={"kind": "user", "value": ""},
+        text=" 合成用户事实。 ",
+        labels=["user_preferences", "sports", "sports"],
+        profile_groups=["preferences", "basic", "basic"],
+        source_numbers=[3, 1, 3.0],
+        valid_at_evidence={
+            "kind": "message_time",
+            "source_number": 3,
+            "value": " ",
+            "days": None,
+        },
+        invalid_at_evidence={
+            "kind": "absolute",
+            "source_number": 3,
+            "value": " 2026-11-23 09:00+08:00 ",
+            "days": None,
+        },
+    )
+    entity = _fact(
+        subject={"kind": "entity", "value": " 合成实体 "},
+        object={"kind": "literal", "value": " 合成值 "},
+        profile_groups=["basic"],
+        valid_at_evidence={
+            "kind": "relative_date",
+            "source_number": 1,
+            "value": " 10:00 ",
+            "days": 7,
+        },
+    )
+    sensitive = _fact(sensitive=True, profile_groups=["preferences"])
+    calls = 0
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return chat_response(json.dumps({"facts": [user, entity, sensitive]}))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            first, second, third = await extract_facts(llm, *_batch(), timezone=_ZONE)
+        assert calls == 1
+        assert first.subject == first.object == SpaceUserMention()
+        assert first.text == user["text"]
+        assert first.labels == (Label("sports"), Label("user_preferences"))
+        assert first.profile_groups == (ProfileGroup.BASIC, ProfileGroup.PREFERENCES)
+        assert first.provenance == (MessageId("proposal"), MessageId("confirmation"))
+        assert first.valid_at_evidence == TimeEvidence(
+            "message_time", MessageId("confirmation"), _CONFIRMED_AT
+        )
+        assert first.invalid_at_evidence == TimeEvidence(
+            "absolute",
+            MessageId("confirmation"),
+            datetime(2026, 11, 23, 1, tzinfo=UTC).timestamp(),
+        )
+        assert second.subject == EntityMention(" 合成实体 ")
+        assert second.object == LiteralValue(" 合成值 ")
+        assert second.valid_at_evidence == TimeEvidence(
+            "relative_date",
+            MessageId("proposal"),
+            datetime(2026, 11, 23, 2, tzinfo=UTC).timestamp(),
+        )
+        assert third.sensitive is True
+        assert second.profile_groups == third.profile_groups == ()
 
     asyncio.run(exercise())
 
@@ -812,8 +1110,31 @@ def test_remember_publishes_only_after_valid_extraction(
     private_input = "合成用户输入"
     private_output = "合成的无效端点名称"
     valid = _fact(source_numbers=[1], valid_at_evidence=None)
-    invalid = {**valid, "subject": {"kind": "user", "value": private_output}}
-    outputs = iter(([valid, invalid], [valid] if corrected else [valid, invalid]))
+    second = _fact(
+        subject={"kind": "entity", "value": "合成实体"},
+        predicate="fictional_preference",
+        text="合成实体偏好第二种选项。",
+        source_numbers=[1],
+        valid_at_evidence=None,
+    )
+    invalid = {
+        **second,
+        "subject": {"kind": "user", "value": private_output},
+        "text": " ",
+    }
+    outputs = iter(
+        ([valid, invalid], [valid, invalid], [valid, second if corrected else invalid])
+    )
+    comparison_calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal comparison_calls
+        payload = json.loads(request.content)
+        schema = payload["response_format"]["json_schema"]["schema"]
+        if "decisions" in schema["properties"]:
+            comparison_calls += 1
+            return chat_response('{"decisions":[{"id":"1","verdict":"coexists"}]}')
+        return chat_response(json.dumps({"facts": next(outputs)}))
 
     async def exercise() -> None:
         storage = FakeStorage()
@@ -834,9 +1155,7 @@ def test_remember_publishes_only_after_valid_extraction(
         )
         queue = Mock(spec=OperationQueue)
         queue.claim.return_value = job
-        async with configured_chat(
-            lambda _: chat_response(json.dumps({"facts": next(outputs)}))
-        ) as llm:
+        async with configured_chat(respond) as llm:
             remember = Remember(
                 space_id=space.id,
                 storage=storage,
@@ -852,17 +1171,22 @@ def test_remember_publishes_only_after_valid_extraction(
             facts = await reader.query_facts(FactQuery(), reference_time=clock.now())
 
         if corrected:
+            assert comparison_calls == 1
             queue.complete.assert_awaited_once()
             queue.record_attempt_failure.assert_not_awaited()
             assert [message.content for message in messages] == [private_input]
-            assert [fact.text for fact in facts] == [valid["text"]]
+            assert {fact.text for fact in facts} == {valid["text"], second["text"]}
         else:
+            assert comparison_calls == 0
             queue.complete.assert_not_awaited()
             queue.record_attempt_failure.assert_awaited_once_with(
                 job, "invalid_model_output", "extraction", None
             )
             assert not messages and not facts
             assert "facts[1].subject.value" in caplog.text
+            assert "validation_phase=domain" in caplog.text
+            assert "validation_issue_count=2" in caplog.text
+            assert "facts[1].text" not in caplog.text
             assert private_input not in caplog.text
             assert private_output not in caplog.text
 

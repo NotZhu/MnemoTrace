@@ -35,8 +35,9 @@ and the conflict cannot be resolved, omit the corresponding entry. Preferences w
 different conditions can coexist. A later recording time alone cannot establish that
 one supersedes the other.
 
-The combined length of all text values in a group must be at most 300 characters. Return
-an empty array for a group with no supporting evidence."""
+Write each entry's text in the language of its cited facts; never translate it into another
+language. The combined length of all text values in a group must be at most 300 characters.
+Return an empty array for a group with no supporting evidence."""
 _ENTRIES = {
     "type": "array",
     "items": {

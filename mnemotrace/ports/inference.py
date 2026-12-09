@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from math import isfinite
 from numbers import Real
-from typing import NamedTuple, Protocol, overload
+from typing import Literal, NamedTuple, Protocol, overload
 
 
 class Completion(NamedTuple):
@@ -26,18 +26,38 @@ class CompletionRefused(RuntimeError):
     """模型拒绝执行本次请求。"""
 
 
+class ValidationIssue(NamedTuple):
+    """保存可用于纠错的规则、受控字段路径和 schema 枚举值。"""
+
+    rule: str
+    path: str | None = None
+    allowed_values: tuple[object, ...] = ()
+
+    def __str__(self) -> str:
+        return f"Field path {self.path}: {self.rule}" if self.path else self.rule
+
+
 class InvalidStructuredOutput(RuntimeError):
     """模型输出违反 JSON、schema 或应用契约。
 
     Args:
-        rule: 违反的规则，不含原始输入或模型输出。用于模型纠错时使用英文。
-        path: 可选的字段路径，只使用 schema 字段名和数组索引。
+        rule: 单条规则或按字段顺序排列的问题。不含原始输入或模型输出。
+        path: 单条规则的字段路径，只使用 schema 字段名和数组索引。
+        phase: 发现问题的校验阶段，应用解析默认报告 domain。
     """
 
-    def __init__(self, rule: str, *, path: str | None = None) -> None:
-        self.rule = rule
-        self.path = path
-        super().__init__(f"Field path {path}: {rule}" if path else rule)
+    def __init__(
+        self,
+        rule: str | Sequence[ValidationIssue],
+        *,
+        path: str | None = None,
+        phase: Literal["json", "schema", "domain"] = "domain",
+    ) -> None:
+        self.phase = phase
+        self.issues = (
+            (ValidationIssue(rule, path),) if isinstance(rule, str) else tuple(rule)
+        )
+        super().__init__(str(self.issues[0]))
 
 
 class InferenceError(RuntimeError):
@@ -86,6 +106,7 @@ class LLM(Protocol):
         schema: Mapping[str, object],
         parse: None = None,
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> Mapping[str, object]: ...
 
     @overload
@@ -97,6 +118,7 @@ class LLM(Protocol):
         schema: Mapping[str, object],
         parse: Callable[[Mapping[str, object]], T],
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> T: ...
 
     async def complete_json[T](
@@ -107,6 +129,7 @@ class LLM(Protocol):
         schema: Mapping[str, object],
         parse: Callable[[Mapping[str, object]], T] | None = None,
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> Mapping[str, object] | T:
         """生成符合请求 schema 的 JSON 对象。
 
@@ -122,7 +145,10 @@ class LLM(Protocol):
             schema: 描述结构化输出的受支持 JSON Schema 子集。
             parse: 在 schema 校验后解析应用对象。其 InvalidStructuredOutput
                 参与同一次补全的纠错预算。
-            enforce_context_budget: 为真时在每次发送前检查完整结构化输入。
+            enforce_context_budget: 为真时在首次发送前检查完整结构化输入。
+                纠错始终估算预算。若上游已接受超出本地估算的首次请求，
+                可将省略错答的纠错请求交由上游判断。
+            max_corrections: 适用纠错时的额外生成轮数上限。
 
         Returns:
             直接返回已通过 schema 校验的对象，或 parse 转换后的结果。

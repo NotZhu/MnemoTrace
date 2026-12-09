@@ -28,12 +28,12 @@ from ..ports.storage import SpaceReader
 from .extraction import EntityMention, ExtractedFact, SpaceUserMention, TimeEvidence
 from .ranking import rrf_scores
 
-_OLD_CANDIDATE_LIMIT = 10
+_OLD_CANDIDATE_LIMIT = 6
 _RRF_OFFSET = 60
-_BATCH_PEER_LIMIT = 5
+_BATCH_PEER_LIMIT = 3
 _OLD_CANDIDATE_MIN_COSINE = 0.80
-_BATCH_MIN_COSINE = 0.70
-_COMPARISON_PAIR_LIMIT = 30
+_BATCH_MIN_COSINE = 0.80
+_COMPARISON_PAIR_LIMIT = 8
 _COMPARISON_CONCURRENCY = 4
 
 type FactPair = tuple[FactId, FactId]
@@ -64,10 +64,11 @@ identities. A shared name alone is insufficient to establish that they are the s
 - Use coexists when the facts are clearly unrelated or can both hold. This includes
   different attributes, different scopes, multiple values that can coexist, and separate
   occurrences of an event.
-- Use conflict when the facts are explicitly mutually exclusive within the same scope.
+- Use conflict when the facts are mutually exclusive within the same scope.
   Examples include an explicit end, a handoff of a role, or incompatible values for a
-  single-valued setting. An explicit switch to a different value in the same scope is
-  still a conflict if invalid_at is null for the old state.
+  single-valued attribute, setting, or current state. A differing value for the same
+  single-valued state in the same scope is still a conflict if invalid_at is null for
+  the old fact, even without explicit switch wording.
 - Use unknown when the facts may describe the same thing but identity, role, or scope
   is insufficient to determine their relationship.
 

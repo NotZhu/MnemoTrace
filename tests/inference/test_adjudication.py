@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from math import sqrt
 
 import httpx
 import pytest
@@ -117,30 +116,30 @@ def test_prepare_facts_binds_space_user_and_embeds_text_once() -> None:
 
 
 def test_batch_pairs_include_threshold_and_cap_each_selection() -> None:
-    """余弦达到 0.70 时入选，同分按输入顺序，任一端选中即生成一对。"""
+    """余弦达到 0.80 时入选，同分按输入顺序，任一端选中即生成一对。"""
 
     async def exercise() -> None:
         extracted = (
             candidate("anchor"),
-            *(candidate(str(i), predicate=f"related_{i}") for i in range(6)),
+            *(candidate(str(i), predicate=f"related_{i}") for i in range(4)),
             candidate("below_threshold"),
         )
         prepared = await prepare_facts(
             extracted,
             space_id=SPACE,
-            embedder=_Vectors(((1.0, 0.0), *((7.0, sqrt(51)),) * 6, (3.0, -4.0))),
+            embedder=_Vectors(((1.0, 0.0), *((4.0, 3.0),) * 4, (3.0, -4.0))),
             ids=FakeIdGenerator(),
             received_at=100.0,
         )
         ids = [item.fact.id for item in prepared]
         pairs = tuple(pair for group in build_batch_pairs(prepared) for pair in group)
-        # 六个近邻各自先选另外五个相同向量，锚点与它们只有单向命中。
+        # 四个近邻各自先选另外三个相同向量，锚点与它们只有单向命中。
         assert tuple(pair for pair in pairs if ids[0] in pair) == tuple(
-            (ids[0], peer) for peer in ids[1:6]
+            (ids[0], peer) for peer in ids[1:4]
         )
         assert pairs.count((ids[1], ids[2])) == 1
         assert all(ids[-1] not in pair for pair in pairs)
-        assert len(pairs) == len({frozenset(pair) for pair in pairs}) == 20
+        assert len(pairs) == len({frozenset(pair) for pair in pairs}) == 9
 
     asyncio.run(exercise())
 
@@ -303,8 +302,10 @@ def test_comparison_shards_each_anchor_and_bounds_concurrency() -> None:
         decisions = await compare_facts(llm, prepared, ComparisonCandidates({}, pairs))
         assert decisions == tuple(FactComparison(pair, "coexists") for pair in pairs)
         assert sorted(llm.calls) == [
-            ("候选 0", 1),
-            ("候选 0", 30),
+            ("候选 0", 7),
+            ("候选 0", 8),
+            ("候选 0", 8),
+            ("候选 0", 8),
             *((f"候选 {index}", 1) for index in range(1, 6)),
         ]
         assert llm.peak == 4

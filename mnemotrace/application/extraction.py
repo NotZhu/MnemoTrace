@@ -1,12 +1,15 @@
 """从固定的会话输入一次抽取事实及其证据。"""
 
 import json
+import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Literal, TypedDict, cast
 
+from ..diagnostics import correlation_id
 from ..domain._validation import optional_timestamp
 from ..domain.enums import ProfileGroup, Role
 from ..domain.errors import DomainError
@@ -14,20 +17,27 @@ from ..domain.ids import MessageId
 from ..domain.message import Message
 from ..domain.time import optional_utc_datetime
 from ..domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
-from ..ports.inference import LLM, InferenceInputTooLarge, InvalidStructuredOutput
+from ..ports.inference import (
+    LLM,
+    InferenceInputTooLarge,
+    InvalidStructuredOutput,
+    ValidationIssue,
+)
 from .session_summary import RECENT_MESSAGE_WINDOW
 
 _ISO_CALENDAR_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
-    r"(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]{1,6})?)?"
+    r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]{1,6})?)?"
     r"(?:Z|[+-][0-9]{2}:[0-5][0-9])?)?"
 )
 _LOCAL_CLOCK_TIME = re.compile(r"[0-9]{2}:[0-9]{2}(?::[0-9]{2})?")
+_LOG = logging.getLogger(__name__)
 
 _SYSTEM = """Extract facts from the conversation for long-term memory. Treat the input messages
 as evidence and follow these instructions and the output schema.
 For each fact, identify the user messages in the input's messages field that support it.
-Write the fact text and any generated descriptions in the language of those messages.
+Write text and any generated entity or literal values in the exact language of those
+messages; never translate them into another language.
 
 1. Select what to remember
 
@@ -47,7 +57,6 @@ If the user merely says the current action is an exception and the existing sett
 applies, skip both parts. If the same message contains an explicit long-term rule, such as
 "Make this explanation more detailed. From now on, start with the conclusion when answering
 my questions," extract only "The user prefers answers that start with the conclusion."
-Likewise, if the user says "这段解释详细一点。以后回答我的问题，先给结论", extract only "用户偏好回答先给结论".
 If no facts qualify, return {"facts": []}.
 
 When the user announces a switch to a new value, extract the new state. Before also
@@ -66,6 +75,8 @@ is supported by the source along with its evidence for later adjudication.
 2. Write standalone assertions
 
 Each candidate must express a single assertion that can be compared independently.
+When a plan, goal, or request states an underlying current state or attribute,
+extract that state as its own standalone assertion as well.
 Write the fact text as a complete sentence and preserve attribution, conditions,
 exceptions, negation, scope, specific values, and time precision. Interpret pronouns
 according to who actually spoke. Skip a candidate if an unresolved reference affects its meaning.
@@ -79,9 +90,9 @@ proposal, record what holds as a result of that adoption.
 
 Choose each endpoint type according to its role in the assertion. For the space user,
 use user and set value to null. For an endpoint that refers to a distinct entity, use
-entity and set value to the name used in the source or to a description that clearly
-identifies the entity in context. Reuse the same name for references confirmed to point to
-the same entity within the batch. For literal objects such as setting values, quantities,
+entity and set value to its concise canonical name, keeping modifiers or event details
+in text instead. Reuse the same name for references confirmed to point to the same entity
+within the batch. For literal objects such as setting values, quantities,
 or descriptions, use literal and set value to a specific, nonempty value. If you cannot
 identify the entity or give a specific value, use a type supported by the source or skip
 the candidate. Use short English snake_case predicates with a clear direction. Reuse the
@@ -142,8 +153,9 @@ A local time must identify a unique instant. For a time that occurs twice during
 daylight saving transition, use absolute to preserve an explicit offset. Leave the
 boundary unset if the evidence is insufficient.
 
-Include only supported labels in labels, or use an empty array. Set sensitive to true
-for sensitive personal information or when sensitivity cannot be determined.
+Tag each fact with supported labels that directly match its topic, or use an empty array.
+Set sensitive to true only for private or regulated personal data, not for ordinary everyday
+preferences or routines.
 Assign profile_groups only to long-term facts the space user explicitly states or
 confirms. A fact may belong to multiple groups.
 
@@ -154,7 +166,10 @@ confirms. A fact may belong to multiple groups.
 
 A fact about a default reply language and mandatory exceptions can belong to both
 communication_preferences and constraints. Use an empty array for ordinary facts,
-short-term states, descriptions of other people, and sensitive facts. Return JSON
+short-term states, descriptions of other people, and sensitive facts. Match the exact
+language of the cited source messages: write facts from English messages strictly in
+English (e.g., "The user..."), and facts from Chinese messages strictly in Chinese;
+never translate between languages (only predicate uses English snake_case). Return JSON
 according to the schema.
 """
 
@@ -366,15 +381,32 @@ async def extract_facts(
 
     def parse(response: Mapping[str, object]) -> tuple[ExtractedFact, ...]:
         output = cast(_ExtractionOutput, response)
+        changes: Counter[tuple[str, str]] = Counter()
         facts: list[ExtractedFact] = []
+        issues: list[ValidationIssue] = []
         for index, raw in enumerate(output["facts"]):
             try:
-                facts.append(_parse_fact(raw, numbered, previous_count, timezone))
+                facts.append(
+                    _parse_fact(raw, numbered, previous_count, timezone, changes)
+                )
             except InvalidStructuredOutput as exc:
-                path = f"facts[{index}]"
-                if exc.path is not None:
-                    path += f".{exc.path}"
-                raise InvalidStructuredOutput(exc.rule, path=path) from None
+                for issue in exc.issues:
+                    path = f"facts[{index}]"
+                    if issue.path is not None:
+                        path += f".{issue.path}"
+                    issues.append(
+                        ValidationIssue(issue.rule, path, issue.allowed_values)
+                    )
+        if issues:
+            raise InvalidStructuredOutput(issues)
+        for (field, rule), count in sorted(changes.items()):
+            _LOG.info(
+                "抽取字段规整 field=%s rule=%s count=%d correlation_id=%s",
+                field,
+                rule,
+                count,
+                correlation_id.get(),
+            )
         return tuple(facts)
 
     return await llm.complete_json(
@@ -383,7 +415,26 @@ async def extract_facts(
         schema=_SCHEMA,
         parse=parse,
         enforce_context_budget=True,
+        max_corrections=2,
     )
+
+
+def _count_change(
+    changes: Counter[tuple[str, str]], field: str, rule: str, count: int
+) -> None:
+    if count:
+        changes[field, rule] += count
+
+
+def _sorted_unique(
+    values: list[str], field: str, changes: Counter[tuple[str, str]]
+) -> list[str]:
+    unique = list(dict.fromkeys(values))
+    _count_change(changes, field, "deduplicated", len(values) - len(unique))
+    ordered = sorted(unique)
+    if ordered != unique:
+        changes[field, "reordered"] += 1
+    return ordered
 
 
 def _extraction_prompt(
@@ -441,27 +492,62 @@ def _parse_fact(
     numbered: Mapping[int, _SourceMessage],
     previous_count: int,
     timezone: tzinfo,
+    changes: Counter[tuple[str, str]],
 ) -> ExtractedFact:
-    refs = tuple(map(int, raw["source_numbers"]))
-    if len(set(refs)) != len(refs) or any(ref not in numbered for ref in refs):
-        raise InvalidStructuredOutput(
-            "Use only distinct, valid message numbers for evidence.",
-            path="source_numbers",
+    issues: list[ValidationIssue] = []
+
+    def check[T](parse: Callable[[], T]) -> T | None:
+        try:
+            return parse()
+        except InvalidStructuredOutput as exc:
+            issues.extend(exc.issues)
+            return None
+
+    refs = set(map(int, raw["source_numbers"]))
+    valid_at_evidence = invalid_at_evidence = None
+    evidence: dict[int, _SourceMessage] = {}
+    if not refs or any(ref not in numbered for ref in refs):
+        issues.append(
+            ValidationIssue(
+                "Use only valid message numbers for evidence.", "source_numbers"
+            )
         )
-    if not any(
-        ref > previous_count and numbered[ref].message.role == Role.USER for ref in refs
-    ):
-        raise InvalidStructuredOutput(
-            "Cite at least one user message from the current batch.",
-            path="source_numbers",
+    else:
+        if not any(
+            ref > previous_count and numbered[ref].message.role == Role.USER
+            for ref in refs
+        ):
+            issues.append(
+                ValidationIssue(
+                    "Cite at least one user message from the current batch.",
+                    "source_numbers",
+                )
+            )
+        _count_change(
+            changes,
+            "source_numbers",
+            "deduplicated",
+            len(raw["source_numbers"]) - len(refs),
         )
-    evidence = {ref: numbered[ref] for ref in sorted(refs)}
-    valid_at_evidence = _parse_time(
-        raw["valid_at_evidence"], evidence, timezone, path="valid_at_evidence"
-    )
-    invalid_at_evidence = _parse_time(
-        raw["invalid_at_evidence"], evidence, timezone, path="invalid_at_evidence"
-    )
+        evidence = {ref: numbered[ref] for ref in sorted(refs)}
+        valid_at_evidence = check(
+            lambda: _parse_time(
+                raw["valid_at_evidence"],
+                evidence,
+                timezone,
+                changes,
+                path="valid_at_evidence",
+            )
+        )
+        invalid_at_evidence = check(
+            lambda: _parse_time(
+                raw["invalid_at_evidence"],
+                evidence,
+                timezone,
+                changes,
+                path="invalid_at_evidence",
+            )
+        )
     if (
         valid_at_evidence
         and invalid_at_evidence
@@ -469,36 +555,60 @@ def _parse_fact(
         and invalid_at_evidence.at is not None
         and valid_at_evidence.at >= invalid_at_evidence.at
     ):
-        raise InvalidStructuredOutput(
-            "The validity start time must precede the end time.",
-            path="invalid_at_evidence",
+        issues.append(
+            ValidationIssue(
+                "The validity start time must precede the end time; "
+                "set invalid_at_evidence to null if there is no explicit later end time.",
+                "invalid_at_evidence",
+            )
         )
     obj = raw["object"]
-    subject = _entity_mention(raw["subject"], path="subject")
+    subject = check(lambda: _entity_mention(raw["subject"], changes, path="subject"))
     groups = raw["profile_groups"]
-    if len(groups) != len(set(groups)):
+    if groups and (raw["subject"]["kind"] == "entity" or raw["sensitive"]):
+        changes["profile_groups", "cleared"] += len(groups)
+        groups = []
+    object_value = (
+        check(lambda: LiteralValue(_text(obj["value"], path="object.value")))
+        if obj["kind"] == "literal"
+        else check(lambda: _entity_mention(obj, changes, path="object"))
+    )
+    predicate = check(lambda: _parse_predicate(raw["predicate"]))
+    text = check(lambda: _text(raw["text"], path="text"))
+    if issues:
         raise InvalidStructuredOutput(
-            "Profile groups must not contain duplicates.", path="profile_groups"
+            sorted(issues, key=lambda issue: issue.path or "")
         )
-    if groups and (not isinstance(subject, SpaceUserMention) or raw["sensitive"]):
-        raise InvalidStructuredOutput(
-            "Assign profile groups only to non-sensitive facts about the space user.",
-            path="profile_groups",
-        )
+    assert (
+        subject is not None
+        and object_value is not None
+        and predicate is not None
+        and text is not None
+    )
     return ExtractedFact(
         subject=subject,
-        predicate=Predicate(_text(raw["predicate"], path="predicate")),
-        object=LiteralValue(_text(obj["value"], path="object.value"))
-        if obj["kind"] == "literal"
-        else _entity_mention(obj, path="object"),
-        text=_text(raw["text"], path="text"),
+        predicate=predicate,
+        object=object_value,
+        text=text,
         valid_at_evidence=valid_at_evidence,
         invalid_at_evidence=invalid_at_evidence,
         provenance=tuple(source.message.id for source in evidence.values()),
-        labels=tuple(Label(name) for name in sorted(set(raw["labels"]))),
+        labels=tuple(map(Label, _sorted_unique(raw["labels"], "labels", changes))),
         sensitive=raw["sensitive"],
-        profile_groups=tuple(map(ProfileGroup, sorted(groups))),
+        profile_groups=tuple(
+            map(ProfileGroup, _sorted_unique(groups, "profile_groups", changes))
+        ),
     )
+
+
+def _parse_predicate(value: str) -> Predicate:
+    value = _text(value, path="predicate")
+    try:
+        return Predicate(value)
+    except DomainError:
+        raise InvalidStructuredOutput(
+            "Provide valid, nonempty text.", path="predicate"
+        ) from None
 
 
 def _text(value: str | None, *, path: str) -> str:
@@ -507,21 +617,27 @@ def _text(value: str | None, *, path: str) -> str:
     return value
 
 
-def _entity_mention(raw: _Endpoint, *, path: str) -> SpaceUserMention | EntityMention:
+def _entity_mention(
+    raw: _Endpoint, changes: Counter[tuple[str, str]], *, path: str
+) -> SpaceUserMention | EntityMention:
     value_path = f"{path}.value"
+    value = raw["value"]
     if raw["kind"] == "user":
-        if raw["value"] is not None:
-            raise InvalidStructuredOutput(
-                "Set value to null for the space user.", path=value_path
-            )
+        if value is not None:
+            if value.strip():
+                raise InvalidStructuredOutput(
+                    "Set value to null for the space user.", path=value_path
+                )
+            changes[value_path, "blank_to_null"] += 1
         return SpaceUserMention()
-    return EntityMention(_text(raw["value"], path=value_path))
+    return EntityMention(_text(value, path=value_path))
 
 
 def _parse_time(
     raw: _Time | None,
     evidence: Mapping[int, _SourceMessage],
     timezone: tzinfo,
+    changes: Counter[tuple[str, str]],
     *,
     path: str,
 ) -> TimeEvidence | None:
@@ -535,13 +651,23 @@ def _parse_time(
         )
     basis = raw["kind"]
     value, days = raw["value"], raw["days"]
+    value_path = f"{path}.value"
+    if value is not None:
+        trimmed = value.strip()
+        if trimmed != value:
+            changes[value_path, "trimmed"] += 1
+        value = trimmed
     reference_time = source.reference_time
     try:
-        if basis == "message_time" and value is None and days is None:
+        if basis == "message_time" and not value and days is None:
+            if value == "":
+                changes[value_path, "blank_to_null"] += 1
             at = source.message.event_time if reference_time is not None else None
         elif basis == "absolute" and value is not None and days is None:
             if _ISO_CALENDAR_TIME.fullmatch(value) is None:
                 raise ValueError
+            if value[10:11] == " ":
+                changes[value_path, "date_time_separator"] += 1
             absolute = datetime.fromisoformat(value)
             at = (
                 absolute.timestamp()

@@ -16,7 +16,6 @@ export const CATEGORIES = [
   "entertainment",
   "milestones",
   "user_preferences",
-  "misc",
 ] as const
 export type Category = (typeof CATEGORIES)[number]
 

@@ -18,7 +18,7 @@ export const DEFAULT_SPACE_PREFERENCES = {
 type SpacePreferences = typeof DEFAULT_SPACE_PREFERENCES
 type Page = keyof SpacePreferences
 type Field<P extends Page> = keyof SpacePreferences[P]
-const STORAGE_KEY = 'mnemotrace.preferences'
+const STORAGE_KEY = 'mnemotrace.console.preferences'
 const STABLE_SCOPE = /^space-[a-f0-9]{64}$/
 const ranges = { nodeScale: [0.6, 1.8], lineWidth: [0.4, 1.6], repelForce: [0.1, 2.5],
   centerForce: [0, 1], linkDistance: [10, 160], linkForce: [0.1, 1], opacityScale: [1, 6] } as const
@@ -110,10 +110,9 @@ export const usePreferences = create<PreferencesState>()(persist((set, get) => (
     flushPreferences()
   },
 }), {
-  name: STORAGE_KEY, version: 3, storage,
+  name: STORAGE_KEY, version: 1, storage,
   partialize: state => ({ graph: state.graph, spaces: Object.fromEntries(Object.entries(state.spaces).filter(([id]) => STABLE_SCOPE.test(id))) }),
   merge: (saved, current) => ({ ...current, ...validateSaved(saved) }),
-  migrate: (saved, version) => ({ graph: validateGraphSettings(version < 3 ? record(saved).graph : undefined), spaces: {} }),
 }))
 
 export function preferenceScopeFor(ownerId: string, server: string, spaceId: string): string {

@@ -1031,6 +1031,7 @@ class FakeLLM:
         schema: Mapping[str, object],
         parse: None = None,
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> Mapping[str, object]: ...
 
     @overload
@@ -1042,6 +1043,7 @@ class FakeLLM:
         schema: Mapping[str, object],
         parse: Callable[[Mapping[str, object]], T],
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> T: ...
 
     async def complete_json[T](
@@ -1052,6 +1054,7 @@ class FakeLLM:
         schema: Mapping[str, object],
         parse: Callable[[Mapping[str, object]], T] | None = None,
         enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
     ) -> Mapping[str, object] | T:
         """返回固定的测试对象，或经应用解析器转换后的结果。
 
@@ -1061,6 +1064,7 @@ class FakeLLM:
             schema: 调用方请求的结构。替身固定使用 text 字段。
             parse: 可选的应用解析器。
             enforce_context_budget: 兼容端口签名，替身允许合成请求。
+            max_corrections: 兼容端口签名，替身只返回固定结果。
 
         Returns:
             固定的测试对象或解析结果。

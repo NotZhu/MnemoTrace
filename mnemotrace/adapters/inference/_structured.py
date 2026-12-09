@@ -1,13 +1,14 @@
 """检查端口规定的 schema 子集并校验模型正文。"""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from itertools import islice
 from math import isfinite
 from typing import NoReturn, cast
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from ...ports.inference import InvalidStructuredOutput
+from ...ports.inference import InvalidStructuredOutput, ValidationIssue
 
 _SCALARS = ("string", "integer", "number", "boolean", "null")
 
@@ -32,12 +33,18 @@ def prepare_validator(schema: Mapping[str, object]) -> Draft202012Validator:
         raise ValueError("结构化输出 schema 的嵌套层数过多") from None
 
 
-def decode_output(text: str, validator: Draft202012Validator) -> dict[str, object]:
+def decode_output(
+    text: str,
+    validator: Draft202012Validator,
+    *,
+    collect_schema_issues: bool,
+) -> dict[str, object]:
     """解析并校验完整的模型正文。
 
     Args:
         text: 模型输出的原始正文。
         validator: 已按端口子集检查的校验器。
+        collect_schema_issues: 为纠错收集完整的问题和枚举允许值。
 
     Returns:
         符合 schema 的 JSON 对象。
@@ -55,22 +62,58 @@ def decode_output(text: str, validator: Draft202012Validator) -> dict[str, objec
         _check_unicode(value)
     except UnicodeEncodeError:
         raise InvalidStructuredOutput(
-            "JSON strings must not contain unpaired Unicode surrogates."
+            "JSON strings must not contain unpaired Unicode surrogates.", phase="json"
         ) from None
     except (ValueError, RecursionError):
         raise InvalidStructuredOutput(
-            "Return a single valid JSON object at the root."
+            "Return a single valid JSON object at the root.", phase="json"
         ) from None
     if not isinstance(value, dict):
-        raise InvalidStructuredOutput("The root value must be a JSON object.")
-    try:
-        validator.validate(value)
-    except ValidationError as exc:
-        path = json.dumps(list(exc.absolute_path), ensure_ascii=False)
         raise InvalidStructuredOutput(
-            f"Violates the JSON Schema {exc.validator} rule.", path=path
-        ) from None
-    return cast(dict[str, object], value)
+            "The root value must be a JSON object.", phase="schema"
+        )
+    output = cast(dict[str, object], value)
+    errors = (
+        error
+        for root in validator.iter_errors(output)
+        for error in _schema_errors(root)
+    )
+    diagnostics = (
+        sorted(
+            errors,
+            key=lambda error: (
+                tuple((isinstance(part, int), part) for part in error.absolute_path),
+                str(error.validator),
+            ),
+        )
+        if collect_schema_issues
+        else islice(errors, 1)
+    )
+    issues = tuple(
+        ValidationIssue(
+            f"Violates the JSON Schema {error.validator} rule.",
+            json.dumps(list(error.absolute_path), ensure_ascii=False),
+            tuple(error.validator_value)
+            if collect_schema_issues
+            and error.validator == "enum"
+            and isinstance(error.validator_value, list)
+            else (),
+        )
+        for error in diagnostics
+    )
+    if issues:
+        raise InvalidStructuredOutput(issues, phase="schema")
+    return output
+
+
+def _schema_errors(error: ValidationError) -> Iterator[ValidationError]:
+    if error.validator == "anyOf":
+        # 端口只支持可空 anyOf。非空输入应收到实际分支的字段错误。
+        for child in error.context:
+            if child.schema != {"type": "null"}:
+                yield from _schema_errors(child)
+    else:
+        yield error
 
 
 def _check_unicode(value: object) -> None:

@@ -217,7 +217,6 @@ export const copy = {
     clearSearch: '清空事实搜索',
     categoryFilter: '事实分类',
     allCategories: '全部分类',
-    otherCategory: '其他',
     statusFilter: '事实状态',
     currentOnly: '当前有效',
     historyOnly: '历史事实',

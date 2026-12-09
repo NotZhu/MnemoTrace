@@ -25,7 +25,6 @@ KNOWN_LABELS = frozenset(
         "entertainment",
         "milestones",
         "user_preferences",
-        "misc",
     }
 )
 

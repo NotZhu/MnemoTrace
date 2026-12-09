@@ -10,11 +10,12 @@ const source=esbuild.buildSync({
   bundle:true,platform:'browser',format:'cjs',write:false,
   external:['react','./auth','../lib/api'],
 }).outputFiles[0].text
-const KEY='mnemotrace.preferences'
+const KEY='mnemotrace.console.preferences'
+const OLD_KEY='mnemotrace.preferences'
 const SPACE='a'.repeat(32)
 const SERVER='https://synthetic.invalid'
-function load(saved,{unavailable=false}={}) {
-  const values=new Map(saved===undefined?[]:[[KEY,typeof saved==='string'?saved:JSON.stringify(saved)]])
+function load(saved,{unavailable=false,key=KEY}={}) {
+  const values=new Map(saved===undefined?[]:[[key,typeof saved==='string'?saved:JSON.stringify(saved)]])
   const listeners=[],timers=new Map(),events={}
   let auth={ownerId:null,spaceId:null,epoch:0},timerId=0,writes=0
   const useAuth=()=>{}
@@ -57,6 +58,7 @@ test('图谱即时更新、合并写入，离页保存且重新加载恢复，�
   assert.equal(s.writes(),0)
   s.events.pagehide()
   assert.equal(s.writes(),1)
+  assert.equal(savedVersion(s),1)
   const reload=load(s.values.get(KEY))
   assert.equal(reload.state().graph.nodeScale,1.7)
   assert.equal(reload.state().graph.lineWidth,1.1)
@@ -114,7 +116,7 @@ test('更换空间或账号立即切换偏好，退出后忽略空间修改',()=
 
 test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默认值',async()=>{
   const base=load(),scope=await base.login('synthetic-validation')
-  const s=load({version:3,state:{
+  const s=load({version:1,state:{
     graph:{nodeScale:999,lineWidth:0.7,showRelations:'true',enableRadial:true},
     spaces:{[scope]:{ask:{digests:99,redactSensitive:true},facts:{state:'invalid',topic:'Music',undeclared:'x'},query:'不应保存的搜索'},'raw-credential':{ask:{digests:4}}},
     apiKey:'must-not-restore',query:'must-not-restore',
@@ -131,62 +133,42 @@ test('仅允许声明的偏好，缓存类型/范围异常或损坏时使用默�
   assert.ok(!s.values.get(KEY).includes('must-not-restore'))
   assert.ok(!s.values.get(KEY).includes('不应保存的搜索'))
   assert.equal(load('{bad json').state().graph.nodeScale,1.4)
-  assert.equal(load({version:3,state:null}).state().graph.nodeScale,1.4)
-  assert.equal(load({version:3,state:{spaces:null}}).state().graph.nodeScale,1.4)
+  assert.equal(load({version:1,state:null}).state().graph.nodeScale,1.4)
+  assert.equal(load({version:1,state:{spaces:null}}).state().graph.nodeScale,1.4)
 })
 
-test('旧版本保留全局图谱设置，清除旧空间筛选并回写',async()=>{
-  const legacyScope=`space-${'a'.repeat(64)}`
-  for(const version of [0,1,2]) {
-    const legacy={graph:{nodeScale:1.6,showRelations:true},spaces:{[legacyScope]:{facts:{status:'all',hideSensitive:true},ask:{digests:9}}}}
-    const s=load({version,state:legacy})
-    assert.equal(s.state().graph.nodeScale,1.6,'保留全局图谱参数')
-    assert.equal(s.state().graph.showRelations,true)
-    assert.deepEqual(Object.keys(s.state().spaces),[],'旧版本不保留空间筛选')
-    s.flush()
-    assert.equal(savedVersion(s),3,'重置后回写当前版本')
-    assert.ok(s.values.get(KEY).includes('"nodeScale":1.6'))
-    assert.ok(!s.values.get(KEY).includes('"digests":9'))
-  }
-  assert.equal(load({version:50,state:{graph:{nodeScale:1.6}}}).state().graph.nodeScale,1.4)
-})
-
-test('旧版包含历史开关不再转换成三态筛选',async()=>{
-  const base=load(),credential='synthetic-legacy-show-old',scope=await base.login(credential)
-  for(const showOld of [true,false]) {
-    const s=load({version:1,state:{spaces:{[scope]:{facts:{showOld,hideSensitive:true}}}}})
-    await s.login(credential)
-    assert.equal(s.state().spaces[scope],undefined,'旧版本空间偏好整份丢弃')
-    s.flush()
-    assert.equal(savedVersion(s),3)
-    assert.ok(!s.values.get(KEY).includes('showOld'))
-  }
-  const current=load({version:3,state:{spaces:{[scope]:{facts:{showOld:true}}}}})
-  await current.login(credential)
+test('旧字段使用当前默认值，下次保存时移除',()=>{
+  const base=load(),credential='synthetic-legacy-show-old',scope=base.login(credential)
+  const current=load({version:1,state:{spaces:{[scope]:{facts:{showOld:true}}}}})
+  current.login(credential)
   assert.equal(current.state().spaces[scope].facts.state,'current','未声明字段回落到默认值')
   current.state().setSpace('facts','hideSensitive',true)
   current.flush()
   assert.ok(!savedState(current).spaces[scope].facts.showOld,'下次写入不带未声明字段')
 })
 
-test('旧版本重置后仍可写入并在刷新后恢复',async()=>{
-  const base=load(),credential='synthetic-reset-writable',scope=await base.login(credential)
-  const s=load({version:1,state:{spaces:{[scope]:{ask:{digests:9},facts:{status:'all'}}}}})
-  await s.login(credential)
-  assert.equal(s.state().spaces[scope],undefined)
-  s.state().setSpace('ask','digests',8)
-  s.state().setSpace('facts','state','history')
-  const reloaded=load(s.values.get(KEY))
-  await reloaded.login(credential)
-  assert.equal(reloaded.state().spaces[scope].ask.digests,8)
-  assert.equal(reloaded.state().spaces[scope].facts.state,'history')
-  await reloaded.login('synthetic-reset-other')
-  assert.equal(reloaded.state().spaces[reloaded.state().activeScope],undefined,'重置不破坏账号隔离')
+test('使用新存储键保存版本 1，旧偏好留在原键',()=>{
+  const base=load(),credential='synthetic-reset-writable',scope=base.login(credential)
+  for(const version of [1,3]) {
+    const legacy=JSON.stringify({version,state:{graph:{nodeScale:1.6},spaces:{[scope]:{ask:{digests:9}}}}})
+    const s=load(legacy,{key:OLD_KEY})
+    s.login(credential)
+    assert.equal(s.state().graph.nodeScale,1.4)
+    assert.equal(s.state().spaces[scope],undefined)
+    s.state().setSpace('ask','digests',8)
+    s.state().setSpace('facts','state','history')
+    assert.equal(s.values.get(OLD_KEY),legacy)
+    assert.equal(savedVersion(s),1)
+    const reloaded=load(s.values.get(KEY))
+    reloaded.login(credential)
+    assert.equal(reloaded.state().spaces[scope].ask.digests,8)
+    assert.equal(reloaded.state().spaces[scope].facts.state,'history')
+  }
 })
 
 test('问答摘要非法输入使用当前默认值并保持其他设置，有效输入正常保存',async()=>{
   const base=load(),credential='synthetic-chunk-minimum',scope=await base.login(credential)
-  const s=load({version:3,state:{spaces:{[scope]:{ask:{digests:-1,redactSensitive:true},facts:{hideSensitive:true}}}}})
+  const s=load({version:1,state:{spaces:{[scope]:{ask:{digests:-1,redactSensitive:true},facts:{hideSensitive:true}}}}})
   await s.login(credential)
   assert.equal(s.state().spaces[scope].ask.digests,20)
   assert.equal(s.state().spaces[scope].ask.redactSensitive,true)
@@ -204,7 +186,7 @@ test('问答摘要非法输入使用当前默认值并保持其他设置，有�
 test('事实分类与三态筛选按空间持久化',async()=>{
   const base=load(),credential='synthetic-fact-filters',scope=await base.login(credential)
   for(const state of ['current','history','all']) {
-    const s=load({version:3,state:{spaces:{[scope]:{facts:{state,hideSensitive:true}}}}})
+    const s=load({version:1,state:{spaces:{[scope]:{facts:{state,hideSensitive:true}}}}})
     await s.login(credential)
     assert.equal(s.state().spaces[scope].facts.state,state)
     assert.equal(s.state().spaces[scope].facts.hideSensitive,true)
@@ -218,7 +200,7 @@ test('事实分类与三态筛选按空间持久化',async()=>{
     await reloaded.login('synthetic-other-fact-filters')
     assert.equal(reloaded.state().spaces[reloaded.state().activeScope],undefined)
   }
-  const invalid=load({version:3,state:{spaces:{[scope]:{facts:{state:'invalid',category:[],hideSensitive:false}}}}})
+  const invalid=load({version:1,state:{spaces:{[scope]:{facts:{state:'invalid',category:[],hideSensitive:false}}}}})
   assert.equal(invalid.state().spaces[scope].facts.state,'current')
   assert.deepEqual(Array.from(invalid.state().spaces[scope].facts.categories),[])
 })
