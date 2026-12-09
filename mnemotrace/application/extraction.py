@@ -77,9 +77,11 @@ is supported by the source along with its evidence for later adjudication.
 Each candidate must express a single assertion that can be compared independently.
 When a plan, goal, or request states an underlying current state or attribute,
 extract that state as its own standalone assertion as well.
-Write the fact text as a complete sentence and preserve attribution, conditions,
-exceptions, negation, scope, specific values, and time precision. Interpret pronouns
-according to who actually spoke. Skip a candidate if an unresolved reference affects its meaning.
+Write the fact text as a concise, self-contained sentence preserving attribution,
+conditions, exceptions, negation, scope, specific values, and time precision.
+Resolve pronouns and shortened references using surrounding messages, and interpret
+pronouns according to who actually spoke. Skip a candidate if an unresolved
+reference affects its meaning.
 
 For numbers, ratios, comparisons, or estimates, retain the specific values, units,
 baselines, and degree of certainty given in the source. Attribute estimates to their source.
@@ -513,13 +515,10 @@ def _parse_fact(
             )
         )
     else:
-        if not any(
-            ref > previous_count and numbered[ref].message.role == Role.USER
-            for ref in refs
-        ):
+        if not any(ref > previous_count for ref in refs):
             issues.append(
                 ValidationIssue(
-                    "Cite at least one user message from the current batch.",
+                    "Cite at least one message from the current batch.",
                     "source_numbers",
                 )
             )
@@ -564,8 +563,17 @@ def _parse_fact(
         )
     obj = raw["object"]
     subject = check(lambda: _entity_mention(raw["subject"], changes, path="subject"))
+    has_current_user_evidence = any(
+        ref > previous_count and numbered[ref].message.role == Role.USER
+        for ref in refs
+        if ref in numbered
+    )
     groups = raw["profile_groups"]
-    if groups and (raw["subject"]["kind"] == "entity" or raw["sensitive"]):
+    if groups and (
+        raw["subject"]["kind"] == "entity"
+        or raw["sensitive"]
+        or not has_current_user_evidence
+    ):
         changes["profile_groups", "cleared"] += len(groups)
         groups = []
     object_value = (

@@ -691,8 +691,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
     [
         ({"source_numbers": [1, 99]}, "valid message numbers"),
         ({"source_numbers": []}, "valid message numbers"),
-        ({"source_numbers": [1, 2]}, "user message from the current batch"),
-        ({"source_numbers": [1, 4]}, "user message from the current batch"),
+        ({"source_numbers": [1, 2]}, "message from the current batch"),
         ({"source_numbers": [3]}, "one of this fact's source messages"),
         ({"text": " "}, "nonempty text"),
         (
@@ -774,7 +773,6 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         "unknown-reference",
         "no-reference",
         "only-history",
-        "assistant-only",
         "unreferenced-anchor",
         "blank-text",
         "week-only-date",
@@ -806,6 +804,42 @@ def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
         async with configured_chat(respond) as llm:
             with pytest.raises(InvalidStructuredOutput, match=error):
                 await extract_facts(llm, *_batch())
+
+    asyncio.run(exercise())
+
+
+def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """引用本批次助手消息的候选允许通过，但缺少本批次用户证据时自动清空画像分组。"""
+    user_backed = _fact(
+        text="用户确认的偏好事实。",
+        source_numbers=[3, 1],
+        profile_groups=["preferences"],
+    )
+    assistant_only = _fact(
+        text="助手提供的具体方案。",
+        source_numbers=[1, 4],
+        profile_groups=["preferences", "basic"],
+        valid_at_evidence=None,
+    )
+    calls = 0
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return chat_response(json.dumps({"facts": [user_backed, assistant_only]}))
+
+    async def exercise() -> None:
+        with caplog.at_level("INFO", logger="mnemotrace.application.extraction"):
+            async with configured_chat(respond) as llm:
+                first, second = await extract_facts(llm, *_batch(), timezone=_ZONE)
+        assert calls == 1
+        assert first.profile_groups == (ProfileGroup.PREFERENCES,)
+        assert second.text == assistant_only["text"]
+        assert second.provenance == (MessageId("proposal"), MessageId("ack"))
+        assert second.profile_groups == ()
+        assert "field=profile_groups rule=cleared count=2" in caplog.text
 
     asyncio.run(exercise())
 
