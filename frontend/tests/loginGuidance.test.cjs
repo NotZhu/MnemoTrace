@@ -369,7 +369,7 @@ test('空间分页返回相同的游标时报告错误', async () => {
   assert.equal(s.requests.length, 3)
 })
 
-test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面', () => {
+test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo 样式', () => {
   const routeBundle = esbuild.buildSync({
     stdin: {
       contents: [
@@ -383,6 +383,7 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
       './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui'],
   }).outputFiles[0].text
   const Routes = () => null, Route = () => null, Navigate = () => null, NavLink = () => null, Dashboard = () => null
+  const BrainCircuit = () => null
   let epoch = 1
   const mod = { exports: {} }
   vm.runInNewContext(routeBundle, {
@@ -395,7 +396,10 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
       if (name === './components/ui') return { Button() {} }
       if (name === './pages/Dashboard') return Dashboard
       if (name === './ui') return { cx: (...parts) => parts.filter(Boolean).join(' ') }
-      if (name === 'lucide-react' || name === './components/Layout' || name.startsWith('./pages/')) {
+      if (name === 'lucide-react') {
+        return new Proxy({ BrainCircuit }, { get: (icons, icon) => icons[icon] ?? (() => null) })
+      }
+      if (name === './components/Layout' || name.startsWith('./pages/')) {
         return new Proxy(() => null, { get: () => () => null })
       }
       return require(name)
@@ -421,7 +425,11 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
     assert.equal(redirect.props.element.props.to, '/dashboard')
     assert.equal(redirect.props.element.props.replace, true)
   }
-  const navLinks = nodes(mod.exports.Sidebar({ open: false, onClose() {} })).filter(node => node.type === NavLink)
+  const renderSidebar = collapsed => nodes(mod.exports.Sidebar({
+    open: false, onClose() {}, collapsed, onToggleCollapse() {},
+  }))
+  const expanded = renderSidebar(false)
+  const navLinks = expanded.filter(node => node.type === NavLink)
   assert.deepEqual(navLinks.map(link => [link.props.to, text(link)]), [
     ['/dashboard', '总览'],
     ['/conversations', '会话记录'],
@@ -433,4 +441,10 @@ test('已登录路由与侧边栏导航按指定顺序排布全部 9 个页面',
     ['/graph', '关系图谱'],
     ['/settings', '空间设置'],
   ])
+  const logoStyle = tree => {
+    const logos = tree.filter(node => node.type === BrainCircuit)
+    assert.equal(logos.length, 1)
+    return tree.find(node => node.props?.children === logos[0]).props.className
+  }
+  assert.equal(logoStyle(renderSidebar(true)), logoStyle(expanded))
 })

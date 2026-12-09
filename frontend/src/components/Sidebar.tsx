@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { NavLink } from 'react-router-dom'
 import {
   BrainCircuit,
@@ -42,6 +42,20 @@ export function Sidebar({
 }) {
   const sidebar = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const desktopToggle = useRef<HTMLButtonElement>(null)
+  const restoreToggleFocus = useRef(false)
+  const showExpandToggle = collapsed && onToggleCollapse !== undefined
+
+  const toggleCollapse = (event: MouseEvent<HTMLButtonElement>) => {
+    restoreToggleFocus.current = document.activeElement === event.currentTarget
+    onToggleCollapse?.()
+  }
+
+  useLayoutEffect(() => {
+    if (!restoreToggleFocus.current) return
+    restoreToggleFocus.current = false
+    desktopToggle.current?.focus({ preventScroll: true })
+  }, [collapsed])
 
   useLayoutEffect(() => {
     const panel = sidebar.current
@@ -76,15 +90,27 @@ export function Sidebar({
       >
         <div className="relative flex h-[88px] shrink-0 items-center justify-between px-4">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className={cx(
-                'grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan',
-                collapsed && 'lg:invisible',
+            <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan">
+              {showExpandToggle && (
+                <button
+                  ref={desktopToggle}
+                  type="button"
+                  onClick={toggleCollapse}
+                  aria-label={t.nav.expandSidebar}
+                  aria-expanded={false}
+                  aria-controls="console-sidebar"
+                  className="peer absolute -inset-px z-10 hidden rounded-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:block"
+                />
               )}
-            >
-              <BrainCircuit className="h-6 w-6" strokeWidth={1.5} />
-            </span>
+              <span aria-hidden="true" className="pointer-events-none peer-hover:invisible peer-focus-visible:invisible">
+                <BrainCircuit className="h-6 w-6" strokeWidth={1.5} />
+              </span>
+              {showExpandToggle && (
+                <span aria-hidden="true" className="pointer-events-none invisible absolute inset-0 grid place-items-center text-foreground peer-hover:visible peer-focus-visible:visible">
+                  <SidebarToggleIcon collapsed showArrow />
+                </span>
+              )}
+            </div>
             <span
               className={cx(
                 'whitespace-nowrap text-base font-medium leading-none text-brand-cyan transition-opacity duration-200',
@@ -105,27 +131,17 @@ export function Sidebar({
             <SidebarToggleIcon collapsed={false} />
           </button>
 
-          {onToggleCollapse && (
+          {onToggleCollapse && !collapsed && (
             <button
+              ref={desktopToggle}
               type="button"
-              onClick={onToggleCollapse}
-              aria-label={collapsed ? t.nav.expandSidebar : t.nav.collapseSidebar}
-              aria-expanded={!collapsed}
-              className={cx(
-                'group absolute top-1/2 hidden -translate-y-1/2 place-items-center transition-colors hover:bg-ink-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:grid',
-                collapsed
-                  ? 'left-4 h-10 w-10 rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan hover:border-brand-cyan/60'
-                  : 'right-4 h-9 w-9 rounded-xl text-ghost hover:text-foreground',
-              )}
+              onClick={toggleCollapse}
+              aria-label={t.nav.collapseSidebar}
+              aria-expanded={true}
+              aria-controls="console-sidebar"
+              className="group absolute right-4 top-1/2 hidden h-9 w-9 -translate-y-1/2 place-items-center rounded-xl text-ghost transition-colors hover:bg-ink-700 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:grid"
             >
-              {collapsed ? (
-                <>
-                  <BrainCircuit aria-hidden="true" className="h-6 w-6 transition-opacity duration-200 group-hover:opacity-0 group-focus-visible:opacity-0" strokeWidth={1.5} />
-                  <span className="pointer-events-none absolute inset-0 grid place-items-center text-foreground opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
-                    <SidebarToggleIcon collapsed showArrow />
-                  </span>
-                </>
-              ) : <SidebarToggleIcon collapsed={false} />}
+              <SidebarToggleIcon collapsed={false} />
             </button>
           )}
         </div>
@@ -190,10 +206,7 @@ export function SidebarToggleIcon({ collapsed, showArrow = false }: { collapsed:
       <line x1="8" y1="8" x2="8" y2="16" />
       <path
         d={collapsed ? 'M12.5 9.2L15.3 12L12.5 14.8' : 'M15.2 9.2L12.4 12L15.2 14.8'}
-        className={cx(
-          'transition-opacity duration-150',
-          showArrow ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
-        )}
+        className={showArrow ? undefined : 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100'}
       />
     </svg>
   )
