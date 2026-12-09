@@ -59,10 +59,11 @@ function setup(pageName) {
   }
   const modules = { exports: {} }
   const queries = new Proxy({}, { get: (_, name) => (...args) => {
-    if (!(name in results)) return { isPending: false, mutate: (...args) => mutations.push({ name, args }) }
+    if (!(name in results)) return { isPending: false, mutate: (...args) => mutations.push({ name, args }), reset: () => {} }
     const result = typeof results[name] === 'function' ? results[name](...args) : results[name]
     return {
       ...result,
+      reset: result.reset ?? (() => {}),
       refetch: result.refetch ?? (() => retries.push(name)),
       retryFailed: () => retries.push(`${name}.retryFailed`),
     }
@@ -78,7 +79,7 @@ function setup(pageName) {
       if (name === '../hooks/queries') return queries
       if (name === '../store/auth') return { useAuth: selector => selector({spaceId:'synthetic-space'}) }
       if (name === '../lib/api') return { apiBaseUrl: () => 'http://synthetic' }
-      if (name === '../store/preferences') return { useSpacePreference: (_page, field) => react.useState(field === 'state' ? 'current' : field === 'categories' ? [] : false) }
+      if (name === '../store/preferences') return { useSpacePreference: (_page, field) => react.useState(field === 'state' ? 'current' : field === 'categories' ? [] : field === 'topK' ? 10 : field === 'generateAnswer' ? true : false) }
       if (name === '../components/Toast') return { toast: { success: text => toasts.push(text), error() {}, info() {} } }
       if (name.startsWith('../components/')) return new Proxy({}, { get: (_, key) => key === 'cx' ? (...args) => args.filter(Boolean).join(' ') : component(key) })
       return require(name)
@@ -335,17 +336,60 @@ test('来源加载、成功空结果和成功原文分别呈现', () => {
 
 
 
-test('Ask 按服务返回的证据段落渲染，保留否定和条件', () => {
+test('Ask 在召回或生成回答期间拦截表单提交', () => {
+  const s = setup('Ask')
+  const submitted = []
+  s.results.useAnswerStream = { phase: 'recalling', start: payload => submitted.push(payload) }
+
+  s.find(node => node.type === 'input').props.onChange({ target: { value: '原来的问题' } })
+  const submit = () => {
+    let prevented = false
+    s.find(node => node.type === 'form').props.onSubmit({ preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+  }
+
+  submit()
+  s.results.useAnswerStream.phase = 'streaming'
+  submit()
+  assert.deepEqual(submitted, [])
+
+  s.results.useAnswerStream.phase = 'done'
+  submit()
+  assert.equal(submitted.length, 1)
+  assert.equal(submitted[0].query, '原来的问题')
+})
+
+test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留否定和条件', () => {
   const s = setup('Ask')
   const statement = 'Do not use the synthetic credential unless approved.'
-  s.results.useRecall.data = {
-    context: 'UNUSED COMBINED CONTEXT',
-    context_sections: [{ kind: 'facts', space_id: 'synthetic', text: statement }],
-    status: 'evidence_only', answer_status: 'model_failed', tokens_est: 12, limitations: [],
+  s.results.useAnswerStream = {
+    phase: 'done',
+    evidence: {
+      evidence: [{
+        fact_id: 'a'.repeat(32),
+        text: statement,
+        valid_at: null,
+        invalid_at: null,
+        source_message_ids: [],
+        relation: null,
+      }],
+      degraded_reason: null,
+      rerank_applied: true,
+      truncated: false,
+    },
+    answer: '',
+    answerStatus: 'model_failed',
+    error: null,
+    start: () => {},
+    stop: () => {},
+    reset: () => {},
   }
-  const button = s.nodes().find(node => node.type === 'Button' && [node.props.children].flat().includes('显示证据'))
-  assert.ok(button)
-  button.props.onClick()
-  assert.ok(s.find(node => node.type === 'pre' && node.props.children === statement))
-  assert.ok(s.find(node => node.props?.role === 'status' && node.props.children.includes('调用失败')))
+  const input = s.find(node => node.type === 'input' && node.props?.maxLength === 4096)
+  assert.ok(input)
+  input.props.onChange({ target: { value: 'credential?' } })
+  const form = s.find(node => node.type === 'form')
+  assert.ok(form)
+  form.props.onSubmit({ preventDefault() {} })
+  assert.ok(s.find(node => node.type === 'p' && node.props?.children === statement))
+  assert.ok(s.find(node => node.props?.role === 'status' && String(node.props.children).includes('调用失败')))
 })

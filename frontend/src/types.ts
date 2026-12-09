@@ -58,16 +58,6 @@ export interface RememberResult {
   fact_ids?: string[]
 }
 
-export interface RecallResult {
-  context: string
-  context_sections: { kind: string; text: string; space_id: string }[]
-  status: "answered" | "evidence_only" | "no_evidence"
-  answer_status?: "answered" | "model_not_configured" | "model_failed" | "no_evidence" | "empty"
-  tokens_est: number // 精简检索上下文
-  full_tokens?: number // 完整历史（full-context 基线）
-  answer?: string // agent 基于这份记忆给出的答案（LLM 读取精简上下文）
-}
-
 // --- L2 结构化画像（feature ③）---
 
 export interface ProfileEntry {

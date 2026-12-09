@@ -3,7 +3,7 @@
 import asyncio
 import socket
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -13,6 +13,7 @@ import psycopg
 import pytest
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient, RemoteProtocolError, Response
+from starlette.types import Message as ASGIMessage
 from uvicorn import Config, Server
 
 from mnemotrace.adapters.postgres.migrate import check_migration_readiness
@@ -44,6 +45,7 @@ from mnemotrace.server.dependencies import (
 )
 from mnemotrace.server.health import readiness_check
 from mnemotrace.server.settings import Settings
+from mnemotrace.server.v1.memories import _AnswerStreamingResponse
 from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
 
 
@@ -265,6 +267,7 @@ async def test_openapi_routes_and_operation_ids(
             "get": "listOperationFactChanges"
         },
         "/v1/spaces/{space_id}/recall": {"post": "recall"},
+        "/v1/spaces/{space_id}/answer": {"post": "answer"},
         "/v1/spaces/{space_id}/facts": {"get": "listFacts"},
         "/v1/spaces/{space_id}/timeline": {"get": "listTimeline"},
         "/v1/spaces/{space_id}/facts/{fact_id}": {
@@ -281,6 +284,8 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     """公开契约描述分页、写入与擦除参数，以及响应结构。"""
     spec = openapi_response.json()
     schemas = spec["components"]["schemas"]
+    answer = spec["paths"]["/v1/spaces/{space_id}/answer"]["post"]["responses"]["200"]
+    assert answer["content"] == {"text/event-stream": {"schema": {"type": "string"}}}
     stats = spec["paths"]["/v1/spaces/{space_id}/stats"]["get"]["responses"]
     assert stats["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SpaceStatsResponse"
@@ -778,6 +783,37 @@ async def test_http_text_rejects_unpaired_surrogates(
 
 
 @pytest.mark.anyio
+async def test_answer_stream_closes_when_client_disconnects_during_send() -> None:
+    """客户端断开时，应在发送任务退出前完成流清理。"""
+    sending = asyncio.Event()
+    closed = False
+
+    async def events() -> AsyncGenerator[str, None]:
+        nonlocal closed
+        try:
+            yield "event: delta\ndata: {}\n\n"
+        finally:
+            await asyncio.sleep(0)
+            closed = True
+
+    async def receive() -> ASGIMessage:
+        await sending.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: ASGIMessage) -> None:
+        if message["type"] == "http.response.body":
+            sending.set()
+            await asyncio.Event().wait()
+
+    response = _AnswerStreamingResponse(events())
+    await asyncio.wait_for(
+        response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send),
+        timeout=2,
+    )
+    assert closed
+
+
+@pytest.mark.anyio
 async def test_pre_epoch_times_round_trip_over_http() -> None:
     """读取资源和续页时保留事实与原文的早期日期。"""
     start = datetime(1965, 1, 1, tzinfo=UTC)
@@ -874,6 +910,22 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
             other.id.value,
         }
         assert all(entry["valid_at"] == item["valid_at"] for entry in evidence)
+
+        answered = await client.post(
+            f"{path}/answer",
+            json={"query": "旧档案", "as_of": as_of, "track_usage": False},
+        )
+        assert answered.status_code == 200
+        assert answered.headers["content-type"].startswith("text/event-stream")
+        assert answered.headers["x-accel-buffering"] == "no"
+        frames = [
+            block.splitlines()
+            for block in answered.text.strip().split("\n\n")
+            if block.strip()
+        ]
+        assert frames[0][0] == "event: evidence"
+        assert frames[-1][0] == "event: done"
+        assert '"answer_status":"model_not_configured"' in frames[-1][1]
 
 
 @pytest.mark.anyio

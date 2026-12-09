@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Eye, EyeOff, FileSearch, Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
+import { FileSearch, Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
 
 import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { PageEmptyState } from '../components/PageEmptyState'
@@ -109,12 +109,12 @@ export default function Facts() {
             aria-checked={hideSensitive}
             aria-label={t.facts.hideSensitive}
             onClick={() => setHideSensitive((value) => !value)}
-            className={`inline-flex h-9 select-none items-center gap-1.5 rounded-[14px] px-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan ${hideSensitive ? 'bg-selected/70 text-foreground' : 'bg-transparent text-ghost hover:bg-secondary hover:text-foreground'}`}
+            className="inline-flex h-9 shrink-0 select-none items-center gap-2 rounded-full px-2 text-sm font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
           >
-            {hideSensitive
-              ? <EyeOff aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-              : <Eye aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
             <span>{t.facts.hideSensitive}</span>
+            <span aria-hidden="true" className="switch-track">
+              <span className="switch-thumb" />
+            </span>
           </button>
         </div>
         <div className="flex flex-1 flex-col" aria-busy={list.isFetching}>

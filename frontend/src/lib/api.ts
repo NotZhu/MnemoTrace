@@ -1,13 +1,13 @@
 import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { isValidApiKey } from './apiKey'
+import { readSseEvents } from './sse'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
 import type {
   OperationResult,
   DialogueMessage,
   Category,
   GraphResponse,
-  RecallResult,
   RememberResult,
   ProfileResult,
 } from '../types'
@@ -38,6 +38,21 @@ export type FactPage = components['schemas']['FactPage']
 export type TimelineEntry = components['schemas']['TimelineEntryResponse']
 export type TimelinePage = components['schemas']['TimelinePage']
 export type MessageItem = components['schemas']['MessageResponse']
+export type FactSource = components['schemas']['Source']
+export type GraphRecallOptions = components['schemas']['GraphOptions']
+export type RecallFilterRequest = components['schemas']['RecallFilterRequest']
+export type RecallRequest = components['schemas']['RecallRequest']
+export type RecallEvidence = components['schemas']['EvidenceResponse']
+export type RecallResponse = components['schemas']['RecallResponse']
+export type RecallDegradedReason = NonNullable<RecallResponse['degraded_reason']>
+export type AnswerRequest = components['schemas']['AnswerRequest']
+export type AnswerStatus = 'answered' | 'no_evidence' | 'model_not_configured' | 'model_failed' | 'empty'
+
+export interface AnswerStreamHandlers {
+  onEvidence: (result: RecallResponse) => void
+  onDelta: (text: string) => void
+  onDone: (status: AnswerStatus) => void
+}
 
 export function apiBaseUrl(): string {
   if (typeof window === 'undefined') return BASE || 'http://127.0.0.1:8000'
@@ -202,6 +217,8 @@ const RESOURCE_ID = /^[a-f0-9]{32}$/
 const CURSOR_TOKEN = /^[A-Za-z0-9_-]+$/
 const IDEMPOTENCY_KEY = /^[!-~]{1,128}$/
 const OPERATION_STATUSES = new Set<OperationStatus>(['queued', 'running', 'succeeded', 'failed'])
+const ANSWER_STATUSES = new Set<AnswerStatus>(['answered', 'no_evidence', 'model_not_configured', 'model_failed', 'empty'])
+const DEGRADED_REASONS = new Set<RecallDegradedReason>(['embedding_timeout', 'reranker_timeout'])
 
 function isValidResourceId(id: string | null | undefined): id is string {
   return typeof id === 'string' && RESOURCE_ID.test(id)
@@ -259,6 +276,33 @@ function isMessageItem(item: MessageItem): boolean {
     && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
 }
 
+function isRelationItem(value: RecallEvidence['relation']): boolean {
+  if (value === null) return true
+  return typeof value === 'object'
+    && typeof value.subject_entity_id === 'string'
+    && typeof value.predicate === 'string'
+    && typeof value.object_entity_id === 'string'
+}
+
+function isEvidenceItem(item: RecallEvidence): boolean {
+  return isValidResourceId(item?.fact_id)
+    && typeof item.text === 'string'
+    && isOptionalDateTime(item.valid_at)
+    && isOptionalDateTime(item.invalid_at)
+    && Array.isArray(item.source_message_ids) && item.source_message_ids.every(id => isValidResourceId(id))
+    && isRelationItem(item.relation)
+}
+
+function isRecallResponse(payload: unknown): payload is RecallResponse {
+  const value = payload as Partial<RecallResponse> | null
+  return value != null
+    && Array.isArray(value.evidence) && value.evidence.every(item => isEvidenceItem(item))
+    && (value.degraded_reason === null
+      || (value.degraded_reason !== undefined && DEGRADED_REASONS.has(value.degraded_reason)))
+    && typeof value.rerank_applied === 'boolean'
+    && typeof value.truncated === 'boolean'
+}
+
 function requireSelectedSpaceId(): string {
   const { spaceId } = requestSession().session
   if (!isValidResourceId(spaceId)) throw new ApiError(422, '请先选择记忆空间')
@@ -291,13 +335,6 @@ export interface TimelineQuery {
   include_sensitive?: boolean
   cursor?: string | null
   limit?: number
-}
-
-export interface RecallOptions {
-  answer?: boolean
-  n_digests?: number
-  as_of?: number
-  redact_sensitive?: boolean
 }
 
 export interface GraphQuery {
@@ -596,18 +633,111 @@ export const api = {
       signal: options.signal,
     }),
 
-  recall: (query: string, options: RecallOptions = {}) =>
-    request<RecallResult>('/v1/recall', {
+  async recall(body: RecallRequest, signal?: AbortSignal): Promise<RecallResponse> {
+    const spaceId = requireSelectedSpaceId()
+    const result = await request<RecallResponse>(`/v1/spaces/${spaceId}/recall`, {
       method: 'POST',
-      body: json({
-        query,
-        lean: true,
-        answer: options.answer,
-        n_digests: options.n_digests ?? 20,
-        as_of: options.as_of,
-        redact_sensitive: options.redact_sensitive ?? false,
-      }),
-    }),
+      body: json(body),
+      signal,
+    })
+    if (!isRecallResponse(result)) throw new ApiError(502, t.errors.invalidResponse)
+    return result
+  },
+
+  async answerStream(
+    body: AnswerRequest,
+    handlers: AnswerStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const guard = requestSession()
+    const { spaceId, consoleSessionId } = guard.session
+    if (!consoleSessionId) throw new ApiError(401, t.errors.unauthorized)
+    if (!isValidResourceId(spaceId)) throw new ApiError(422, '请先选择记忆空间')
+    if (BASE && typeof window !== 'undefined' && new URL(BASE, window.location.origin).origin !== window.location.origin) {
+      throw new ApiError(400, '控制台 API 需要通过同源地址访问')
+    }
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, scopeRequests.signal])
+      : scopeRequests.signal
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      [CONSOLE_SESSION_HEADER]: consoleSessionId,
+    })
+    const res = await guard.wait(fetch(`${BASE}/v1/spaces/${spaceId}/answer`, {
+      method: 'POST',
+      headers,
+      body: json(body),
+      signal: combinedSignal,
+      credentials: 'same-origin',
+      mode: 'same-origin',
+    }))
+    guard.check()
+    if (res.status === 401) {
+      useAuth.getState().clearSession('anonymous')
+      throw new ApiError(401, t.errors.unauthorized)
+    }
+    if (!res.ok) {
+      let code: string | undefined
+      let detail = t.errors.requestFailed(res.status)
+      try {
+        const errBody = await guard.wait(res.json())
+        if (typeof errBody?.code === 'string' && typeof errBody.detail === 'string') {
+          code = errBody.code
+          detail = errBody.detail
+        } else if (typeof errBody?.detail === 'string') {
+          detail = errBody.detail
+        }
+      } catch (error) {
+        if (error instanceof StaleSessionError) throw error
+      }
+      guard.check()
+      if (res.status === 409 && code === 'console_session_changed') {
+        void restoreConsoleSession()
+        throw new StaleSessionError()
+      }
+      throw new ApiError(res.status, detail, code ? { code } : undefined)
+    }
+    const contentType = res.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+    if (contentType !== 'text/event-stream' || !res.body) {
+      await res.body?.cancel().catch(() => {})
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    let sawEvidence = false
+    for await (const frame of readSseEvents(res.body)) {
+      guard.check()
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(frame.data)
+      } catch {
+        throw new ApiError(502, t.errors.invalidResponse)
+      }
+      if (frame.event === 'evidence') {
+        if (sawEvidence || !isRecallResponse(parsed)) {
+          throw new ApiError(502, t.errors.invalidResponse)
+        }
+        sawEvidence = true
+        handlers.onEvidence(parsed)
+      } else if (!sawEvidence) {
+        throw new ApiError(502, t.errors.invalidResponse)
+      } else if (frame.event === 'delta') {
+        const text = (parsed as { text?: unknown })?.text
+        if (typeof text !== 'string') throw new ApiError(502, t.errors.invalidResponse)
+        handlers.onDelta(text)
+      } else if (frame.event === 'done') {
+        const status = (parsed as { answer_status?: unknown })?.answer_status
+        if (typeof status !== 'string' || !ANSWER_STATUSES.has(status as AnswerStatus)) {
+          throw new ApiError(502, t.errors.invalidResponse)
+        }
+        handlers.onDone(status as AnswerStatus)
+        return
+      } else {
+        throw new ApiError(502, t.errors.invalidResponse)
+      }
+    }
+    guard.check()
+    throw new ApiError(502, t.errors.invalidResponse)
+  },
 
   profile: () => request<ProfileResult>('/v1/profile'),
   refreshProfile: () => request<OperationResult>('/v1/profile/refresh', { method: 'POST', body: '{}' }),

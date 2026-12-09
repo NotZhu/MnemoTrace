@@ -79,30 +79,89 @@ export function Badge({
   )
 }
 
+const STAT_TONE_CLASSES: Record<'cyan' | 'violet' | 'mint' | 'amber', string> = {
+  cyan: 'stat-tone-cyan',
+  violet: 'stat-tone-violet',
+  mint: 'stat-tone-mint',
+  amber: 'stat-tone-amber',
+}
+
 /* ---------- StatCard ---------- */
 export function StatCard({
   label,
   value,
   icon,
   accent = 'cyan',
+  meta,
+  description,
+  progress,
 }: {
   label: string
   value: ReactNode
   icon: ReactNode
   accent?: 'cyan' | 'violet' | 'mint' | 'amber'
+  meta?: string
+  description?: string
+  progress?: number
 }) {
-  const ring: Record<string, string> = {
-    cyan: 'bg-icon-surface text-brand-cyan',
-    violet: 'bg-icon-surface text-brand-violet',
-    mint: 'bg-icon-surface text-brand-mint',
-    amber: 'bg-icon-surface text-brand-amber',
-  }
+  const [flipTurns, setFlipTurns] = useState(0)
+  const flipped = flipTurns % 2 === 1
+  const clampedProgress = typeof progress === 'number' ? Math.max(0, Math.min(100, progress)) : null
+  const toggleFlip = () => setFlipTurns((prev) => prev + 1)
+
   return (
-    <div className="card flex items-center gap-4 p-4">
-      <div className={cx('grid h-11 w-11 place-items-center rounded-xl', ring[accent])}>{icon}</div>
-      <div>
-        <div className="text-2xl font-medium leading-none">{value}</div>
-        <div className="mt-1 text-xs text-ghost">{label}</div>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={flipped}
+      onClick={toggleFlip}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        toggleFlip()
+      }}
+      className={cx(
+        'stat-flip-scene block h-[114px] w-full cursor-pointer select-none rounded-[20px] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan',
+        STAT_TONE_CLASSES[accent],
+      )}
+    >
+      <div className="stat-flip-inner" style={{ transform: `rotateY(${flipTurns * 180}deg)` }}>
+        <div className="stat-flip-face stat-flip-front flex flex-col justify-between px-[17px] py-[15px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-medium text-ghost">{label}</span>
+            <span className="stat-flip-ico grid h-8 w-8 shrink-0 place-items-center rounded-full">
+              {icon}
+            </span>
+          </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[29px] font-semibold leading-none tracking-[-0.025em] tabular-nums text-slate-100">
+              {value}
+            </span>
+            {meta && (
+              <span className="truncate text-[11.5px] tabular-nums text-ghost/85">
+                {meta}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="stat-flip-face stat-flip-back flex flex-col justify-between px-4 py-3.5">
+          <div className="stat-flip-accent flex items-center justify-between gap-2 text-xs font-semibold">
+            <span className="truncate">
+              {label} · <span className="tabular-nums">{value}</span>
+            </span>
+          </div>
+          {clampedProgress !== null && (
+            <div className="h-1 w-full overflow-hidden rounded-full bg-ink-700">
+              <div className="stat-flip-bar h-full rounded-full" style={{ width: `${clampedProgress}%` }} />
+            </div>
+          )}
+          {description && (
+            <p className="line-clamp-2 text-xs leading-relaxed text-ghost">
+              {description}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )

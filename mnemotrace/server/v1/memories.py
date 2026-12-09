@@ -1,18 +1,28 @@
 """在已授权空间召回事实并读取证据和原文。"""
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Annotated
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
+from starlette.types import Send
 
+from ...application.answer import Answer, AnswerDeltaEvent
 from ...application.recall import Recall, RecallQuery
 from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import utc_datetime
 from ...domain.values import Label
+from ...ports.inference import Embedder
 from ...ports.queries import FactFilter, FactQuery, TimelineQuery
+from ...ports.reranker import Reranker
 from ..auth import AuthorizedStorage
 from ..dependencies import (
+    AnswerDependency,
     ClockDependency,
+    RecallDependencies,
     RecallDependency,
     require_empty_body,
     require_json,
@@ -31,6 +41,9 @@ from .fact_cursor import (
     TimelinePageCursor,
 )
 from .memory_schemas import (
+    AnswerDeltaEventResponse,
+    AnswerDoneEventResponse,
+    AnswerRequest,
     FactListQuery,
     FactPage,
     FactResponse,
@@ -50,20 +63,35 @@ router = APIRouter(
 )
 
 
-@router.post(
-    "/recall",
-    operation_id="recall",
-    dependencies=[Depends(require_json)],
-    responses=problem_responses(415, 502),
-)
-async def recall(
+def _format_sse_event(event: str, data_json: str) -> str:
+    return f"event: {event}\ndata: {data_json}\n\n"
+
+
+class _AnswerStreamingResponse(StreamingResponse):
+    """在发送任务内关闭问答流，包括客户端在发送增量期间断开。"""
+
+    def __init__(self, events: AsyncGenerator[str, None]) -> None:
+        self._events = events
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            with CancelScope(shield=True):
+                await self._events.aclose()
+
+
+async def _prepare_recall(
     space_id: ResourceId,
     body: RecallRequest,
     storage: AuthorizedStorage,
-    clock: ClockDependency,
-    dependencies: RecallDependency,
-) -> RecallResponse:
-    """返回查询时点有效的可见事实证据。"""
+    dependencies: RecallDependencies,
+) -> tuple[SpaceId, Embedder, Reranker | None, RecallQuery]:
     try:
         graph = body.graph.to_core() if body.graph is not None else None
     except ValueError as exc:
@@ -82,15 +110,6 @@ async def recall(
                 else "reranker_not_configured"
             )
             raise HTTPException(503, detail=code)
-    queue = dependencies.usage_queue
-    reader = Recall(
-        space_id=space,
-        storage=storage,
-        embedder=embedder,
-        clock=clock,
-        exclude_sensitive=not body.include_sensitive,
-        reranker=reranker,
-    )
     query = RecallQuery(
         body.query,
         top_k=body.top_k,
@@ -101,6 +120,35 @@ async def recall(
         filters=body.filters.to_core() if body.filters is not None else None,
         max_evidence_chars=body.max_evidence_chars,
     )
+    return space, embedder, reranker, query
+
+
+@router.post(
+    "/recall",
+    operation_id="recall",
+    dependencies=[Depends(require_json)],
+    responses=problem_responses(415, 502),
+)
+async def recall(
+    space_id: ResourceId,
+    body: RecallRequest,
+    storage: AuthorizedStorage,
+    clock: ClockDependency,
+    dependencies: RecallDependency,
+) -> RecallResponse:
+    """返回查询时点有效的可见事实证据。"""
+    space, embedder, reranker, query = await _prepare_recall(
+        space_id, body, storage, dependencies
+    )
+    queue = dependencies.usage_queue
+    reader = Recall(
+        space_id=space,
+        storage=storage,
+        embedder=embedder,
+        clock=clock,
+        exclude_sensitive=not body.include_sensitive,
+        reranker=reranker,
+    )
     result, usage = await reader.recall_with_usage(
         query, track_usage=body.track_usage and queue is not None
     )
@@ -108,6 +156,67 @@ async def recall(
     if usage is not None and queue is not None:
         queue.submit(storage, usage)
     return response
+
+
+@router.post(
+    "/answer",
+    operation_id="answer",
+    response_class=StreamingResponse,
+    dependencies=[Depends(require_json)],
+    responses={
+        200: {
+            "description": "OK",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        **problem_responses(415, 502),
+    },
+)
+async def answer(
+    space_id: ResourceId,
+    body: AnswerRequest,
+    storage: AuthorizedStorage,
+    clock: ClockDependency,
+    dependencies: AnswerDependency,
+) -> StreamingResponse:
+    """先推送召回证据，再以 SSE 流式返回基于证据生成的回答。"""
+    space, embedder, reranker, query = await _prepare_recall(
+        space_id, body, storage, dependencies
+    )
+    queue = dependencies.usage_queue
+    service = Answer(
+        space_id=space,
+        storage=storage,
+        embedder=embedder,
+        clock=clock,
+        llm=dependencies.llm,
+        exclude_sensitive=not body.include_sensitive,
+        reranker=reranker,
+    )
+    recall_result, usage = await service.recall_for_answer(
+        query, track_usage=body.track_usage and queue is not None
+    )
+    if usage is not None and queue is not None:
+        queue.submit(storage, usage)
+    evidence_payload = RecallResponse.from_result(recall_result).model_dump_json()
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        yield _format_sse_event("evidence", evidence_payload)
+        async with aclosing(service.stream_answer(query, recall_result)) as events:
+            async for event in events:
+                if isinstance(event, AnswerDeltaEvent):
+                    yield _format_sse_event(
+                        "delta",
+                        AnswerDeltaEventResponse(text=event.text).model_dump_json(),
+                    )
+                else:
+                    yield _format_sse_event(
+                        "done",
+                        AnswerDoneEventResponse(
+                            answer_status=event.answer_status
+                        ).model_dump_json(),
+                    )
+
+    return _AnswerStreamingResponse(event_stream())
 
 
 @router.get("/facts", operation_id="listFacts")

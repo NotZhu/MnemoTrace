@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from gzip import compress
 from uuid import UUID
 
@@ -10,7 +11,7 @@ import pytest
 
 from mnemotrace.adapters.inference import InferenceRequestError, open_inference
 from mnemotrace.diagnostics import correlate
-from mnemotrace.ports.inference import InferenceError
+from mnemotrace.ports.inference import CompletionRefused, InferenceError
 
 from .sample import CHAT_ENV, EMBED_ENV, chat_response, configured_chat
 
@@ -91,6 +92,107 @@ def test_provider_response_at_the_limit_is_accepted(encoding: str) -> None:
         async with configured_chat(respond, env) as llm:
             assert (await llm.complete(system="回复", prompt="输入")).text == "合成回答"
         assert stream.closed
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+def test_stream_response_limit_precedes_line_buffering(encoding: str) -> None:
+    """未换行的数据超限时，应停止读取上游并立即关闭响应。"""
+    body = b"data: " + b"x" * 512
+    wire = body if encoding == "identity" else compress(body)
+    stream = _ResponseStream((wire, b"\n\n"))
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-encoding": encoding}, stream=stream
+        )
+
+    async def exercise() -> None:
+        env = {**CHAT_ENV, "MNEMOTRACE_INFERENCE_MAX_RESPONSE_BYTES": "256"}
+        async with configured_chat(respond, env) as llm:
+            with pytest.raises(InferenceRequestError) as captured:
+                async for _ in llm.stream_complete(system="回复", prompt="输入"):
+                    pytest.fail("超限响应产生了回答增量")
+            assert captured.value.kind == "response_limit"
+            assert stream.read == 1
+            assert stream.closed
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+def test_stream_response_at_the_limit_parses_split_lines(encoding: str) -> None:
+    """允许恰好达到限制的正文，保留跨块的 UTF-8 和 SSE 换行。"""
+    first = 'data: {"choices":[{"delta":{"content":"好"}}]}'.encode()
+    last = b"\n\r\ndata: [DONE]\r\r"
+    body = first + b"\r" + last
+    body = b": " + b"x" * (256 - len(body) - 3) + b"\n" + body
+    chunks: tuple[bytes, ...]
+    if encoding == "gzip":
+        wire = compress(body)
+        chunks = (wire[:5], wire[5:])
+    else:
+        split = body.index("好".encode()) + 1
+        chunks = (body[:split], body[split : -len(last)], last)
+    stream = _ResponseStream(chunks)
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-encoding": encoding}, stream=stream
+        )
+
+    async def exercise() -> None:
+        env = {**CHAT_ENV, "MNEMOTRACE_INFERENCE_MAX_RESPONSE_BYTES": str(len(body))}
+        async with configured_chat(respond, env) as llm:
+            assert [
+                item async for item in llm.stream_complete(system="回复", prompt="输入")
+            ] == ["好"]
+            assert stream.closed
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("tail", "error"),
+    [
+        (b"data: [DONE]\n\n", None),
+        (b'data: {"choices":[{"delta":{"refusal":"refused"}}]}\n\n', CompletionRefused),
+        (b"data: malformed\n\n", InferenceRequestError),
+        (b"data: [DONE]\n", InferenceRequestError),
+    ],
+)
+def test_stream_completion_closes_upstream_before_returning(
+    tail: bytes, error: type[Exception] | None
+) -> None:
+    """终止事件、拒答和协议错误都在返回前释放上游响应。"""
+    delta = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+    stream = _ResponseStream((delta, tail))
+
+    async def exercise() -> None:
+        async with configured_chat(lambda _: httpx.Response(200, stream=stream)) as llm:
+            events = llm.stream_complete(system="回复", prompt="输入")
+            assert await anext(events) == "ok"
+            with pytest.raises(error or StopAsyncIteration):
+                await anext(events)
+            assert stream.closed
+
+    asyncio.run(exercise())
+
+
+def test_closing_stream_completion_releases_upstream() -> None:
+    """下游读到部分回答后关闭迭代，应立即释放上游响应。"""
+    delta = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+    stream = _ResponseStream((delta, b"data: [DONE]\n\n"))
+
+    async def exercise() -> None:
+        async with configured_chat(lambda _: httpx.Response(200, stream=stream)) as llm:
+            async with aclosing(
+                llm.stream_complete(system="回复", prompt="输入")
+            ) as events:
+                assert await anext(events) == "ok"
+            assert stream.read == 1
+            assert stream.closed
 
     asyncio.run(exercise())
 

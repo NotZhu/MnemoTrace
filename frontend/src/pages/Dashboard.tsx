@@ -8,6 +8,10 @@ export default function Dashboard() {
   const stats = useSpaceStats()
   const counts = stats.data
 
+  const totalFacts = counts ? counts.current_fact_count + counts.historical_fact_count : 0
+  const liveShare = totalFacts > 0 ? Math.round((counts!.current_fact_count / totalFacts) * 100) : 0
+  const historicalShare = totalFacts > 0 ? 100 - liveShare : 0
+
   return (
     <div className="flex flex-1 flex-col gap-6">
       <PageHeader title={t.dashboard.title} />
@@ -22,15 +26,50 @@ export default function Dashboard() {
 
       {stats.isLoading && <Spinner fullArea />}
       {counts && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label={t.dashboard.statLive} value={counts.current_fact_count} accent="mint"
-            icon={<Database className="h-5 w-5" aria-hidden="true" />} />
-          <StatCard label={t.dashboard.statHistorical} value={counts.historical_fact_count} accent="amber"
-            icon={<History className="h-5 w-5" aria-hidden="true" />} />
-          <StatCard label={t.dashboard.statSessions} value={counts.session_count} accent="violet"
-            icon={<MessagesSquare className="h-5 w-5" aria-hidden="true" />} />
-          <StatCard label={t.dashboard.statMessages} value={counts.message_count}
-            icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />} />
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label={t.dashboard.statLive}
+            value={counts.current_fact_count}
+            accent="mint"
+            icon={<Database className="h-4 w-4" aria-hidden="true" />}
+            meta={totalFacts > 0 ? t.dashboard.statShare(liveShare) : t.dashboard.statEmptyFacts}
+            progress={liveShare}
+            description={t.dashboard.descLive}
+          />
+          <StatCard
+            label={t.dashboard.statHistorical}
+            value={counts.historical_fact_count}
+            accent="amber"
+            icon={<History className="h-4 w-4" aria-hidden="true" />}
+            meta={totalFacts > 0 ? t.dashboard.statShare(historicalShare) : t.dashboard.statArchived}
+            progress={historicalShare}
+            description={t.dashboard.descHistorical}
+          />
+          <StatCard
+            label={t.dashboard.statSessions}
+            value={counts.session_count}
+            accent="violet"
+            icon={<MessagesSquare className="h-4 w-4" aria-hidden="true" />}
+            meta={
+              counts.session_count > 0
+                ? t.dashboard.statAvgFacts(Math.round(totalFacts / counts.session_count))
+                : t.dashboard.statEmptySessions
+            }
+            progress={counts.session_count > 0 ? 100 : 0}
+            description={t.dashboard.descSessions}
+          />
+          <StatCard
+            label={t.dashboard.statMessages}
+            value={counts.message_count}
+            icon={<MessageSquare className="h-4 w-4" aria-hidden="true" />}
+            meta={
+              counts.session_count > 0
+                ? t.dashboard.statAvgMessages(Math.round(counts.message_count / counts.session_count))
+                : t.dashboard.statRawArchive
+            }
+            progress={counts.message_count > 0 ? 100 : 0}
+            description={t.dashboard.descMessages}
+          />
         </div>
       )}
     </div>

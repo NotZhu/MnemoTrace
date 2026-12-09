@@ -60,6 +60,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
         ):
             app.state.embedder = inference.embedder
             app.state.reranker = inference.reranker
+            app.state.llm = inference.llm
             app.state.recall_usage = recall_usage
             app.state.write_configured = (
                 inference.llm is not None and inference.embedder is not None
@@ -81,6 +82,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     app.state.maintenance_timeout = settings.runtime.database_timeouts.maintenance
     app.state.embedder = None
     app.state.reranker = None
+    app.state.llm = None
     app.state.recall_usage = None
     app.state.clock = runtime_clock
     app.state.operations = operation_store

@@ -316,6 +316,66 @@
     @apply bg-selected text-foreground;
     box-shadow: inset 0 0 0 1px rgb(var(--memory-control-border) / 75%);
   }
+
+  /* 总览统计卡（C2 柔光色晕 + 点击左右 180° 3D 翻转） */
+  .stat-flip-scene {
+    perspective: 900px;
+    transition: transform 180ms ease-out;
+  }
+  .stat-flip-scene:not([aria-pressed='true']):hover {
+    transform: translateY(-2px);
+  }
+  .stat-tone-cyan { --stat-tone: var(--memory-accent); }
+  .stat-tone-violet { --stat-tone: var(--memory-violet); }
+  .stat-tone-mint { --stat-tone: var(--memory-mint); }
+  .stat-tone-amber { --stat-tone: var(--memory-amber); }
+
+  .stat-flip-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+  .stat-flip-face {
+    position: absolute;
+    inset: 0;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    border-radius: 20px;
+    border: 1px solid rgb(var(--memory-border) / 65%);
+    box-shadow: var(--memory-card-shadow);
+    overflow: hidden;
+  }
+  .stat-flip-front {
+    transform: rotateY(0deg);
+    background:
+      radial-gradient(180px 110px at 0% 0%, rgb(var(--stat-tone) / 13%) 0%, transparent 72%),
+      rgb(var(--memory-surface));
+  }
+  .stat-flip-back {
+    transform: rotateY(180deg);
+    background:
+      radial-gradient(180px 110px at 100% 100%, rgb(var(--stat-tone) / 14%) 0%, transparent 72%),
+      rgb(var(--memory-surface));
+  }
+  .stat-flip-ico {
+    background: rgb(var(--stat-tone) / 14%);
+    color: rgb(var(--stat-tone));
+  }
+  .stat-flip-accent {
+    color: rgb(var(--stat-tone));
+  }
+  .stat-flip-bar {
+    background: rgb(var(--stat-tone));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-flip-inner {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* 只在手动切换主题时统一颜色过渡，不覆盖图谱和侧栏的位移动画。 */

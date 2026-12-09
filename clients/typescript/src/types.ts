@@ -17,6 +17,12 @@ export type OperationFactChangePage = Schemas['OperationFactChangePage']
 export type TerminalOperation = OperationResponse & { status: 'succeeded' | 'failed' }
 export type RecallRequest = Schemas['RecallRequest']
 export type RecallResponse = Schemas['RecallResponse']
+export type AnswerRequest = Schemas['AnswerRequest']
+export type AnswerStatus = 'answered' | 'no_evidence' | 'model_not_configured' | 'model_failed' | 'empty'
+export type AnswerEvent =
+  | { event: 'evidence'; data: RecallResponse }
+  | { event: 'delta'; data: { text: string } }
+  | { event: 'done'; data: { answer_status: AnswerStatus } }
 export type RecallEvidence = Schemas['EvidenceResponse']
 export type RecallFilter = Schemas['RecallFilterRequest']
 export type FactLabel = NonNullable<RecallFilter['labels']>[number]
@@ -73,6 +79,10 @@ export interface RememberOptions {
 
 export interface WaitOperationOptions {
   timeoutMs?: number
+}
+
+export interface AnswerOptions {
+  signal?: AbortSignal
 }
 
 export interface RememberAndWaitOptions extends RememberOptions, WaitOperationOptions {}

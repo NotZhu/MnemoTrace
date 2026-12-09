@@ -13,7 +13,7 @@ import type { Category } from '../types'
 export const DEFAULT_SPACE_PREFERENCES = {
   graph: { liveOnly: true, hideSensitive: false },
   facts: { state: 'current' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: true },
-  ask: { digests: 20, redactSensitive: false },
+  ask: { topK: 10, hideSensitive: true, generateAnswer: true },
 }
 type SpacePreferences = typeof DEFAULT_SPACE_PREFERENCES
 type Page = keyof SpacePreferences
@@ -52,8 +52,11 @@ function validateSpace(value: unknown): SpacePreferences {
       categories: savedCategories(facts.categories),
       hideSensitive: boolean(facts.hideSensitive, true),
     },
-    ask: { digests: Number.isInteger(ask.digests) ? number(ask.digests, 0, 50, 20) : 20,
-      redactSensitive: boolean(ask.redactSensitive, false) },
+    ask: {
+      topK: Number.isInteger(ask.topK) ? number(ask.topK, 1, 100, 10) : 10,
+      hideSensitive: boolean(ask.hideSensitive, true),
+      generateAnswer: boolean(ask.generateAnswer, true),
+    },
   }
 }
 function validateSaved(value: unknown) {

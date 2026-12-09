@@ -12,6 +12,7 @@ from pydantic import (
     model_validator,
 )
 
+from ...application.answer import AnswerStatus
 from ...application.graph_recall import (
     DEFAULT_GRAPH_HOPS,
     MAX_EXPLICIT_ANCHORS,
@@ -116,6 +117,22 @@ class RecallRequest(BaseModel):
     include_sensitive: Annotated[bool, Field(strict=True)] = False
     filters: RecallFilterRequest | None = None
     max_evidence_chars: Annotated[int, Field(strict=True, ge=1)] | None = None
+
+
+class AnswerRequest(RecallRequest):
+    """在单一空间内召回证据并流式生成回答。"""
+
+
+class AnswerDeltaEventResponse(BaseModel):
+    """SSE delta 事件携带的文本增量。"""
+
+    text: str
+
+
+class AnswerDoneEventResponse(BaseModel):
+    """SSE done 事件携带的最终回答状态。"""
+
+    answer_status: AnswerStatus
 
 
 class FactListQuery(PageQuery):

@@ -2,6 +2,7 @@
 
 from collections import ChainMap
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Callable,
     Iterable,
@@ -1021,6 +1022,13 @@ class FakeLLM:
             正文为提示原文、结束原因为 None 的补全。
         """
         return Completion(prompt)
+
+    async def stream_complete(
+        self, *, system: str, prompt: str
+    ) -> AsyncGenerator[str, None]:
+        """以单块增量流式回显提示文本。"""
+        if prompt:
+            yield prompt
 
     @overload
     async def complete_json(

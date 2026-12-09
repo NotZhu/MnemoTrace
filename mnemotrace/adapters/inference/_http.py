@@ -3,9 +3,12 @@
 import asyncio
 import json
 import logging
+import re
 import socket
 import ssl
 import zlib
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -32,6 +35,7 @@ type _FailureKind = Literal[
 
 _LOG = logging.getLogger(__name__)
 _GZIP_WINDOW_BITS = 16 + zlib.MAX_WBITS
+_SSE_NEWLINE = re.compile(rb"\r\n?|\n")
 _RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 _QUOTA_CODES = {
     "insufficient_quota",
@@ -64,12 +68,17 @@ class InferenceRequestError(InferenceError):
         status_code: int | None = None,
         attempt_id: str | None = None,
     ) -> None:
-        self.kind = kind
-        self.status_code = status_code
-        self.attempt_id = attempt_id
+        self._failure_kind: _FailureKind = kind
         super().__init__(
-            f"推理请求失败 ({kind}, status={status_code}, attempt_id={attempt_id})"
+            f"推理请求失败 ({kind}, status={status_code}, attempt_id={attempt_id})",
+            kind=kind,
+            status_code=status_code,
+            attempt_id=attempt_id,
         )
+
+    @property
+    def kind(self) -> _FailureKind:
+        return self._failure_kind
 
 
 class _RetryableFailure(Exception):
@@ -256,6 +265,117 @@ class InferenceHTTP:
                     _usage_count(usage, "completion_tokens"),
                 )
 
+    async def post_sse(
+        self, path: str, payload: dict[str, object], *, budget: RequestBudget, mode: str
+    ) -> AsyncGenerator[str, None]:
+        """在给定预算内发起流式推理请求并按事件产出 SSE data 载荷。
+
+        Args:
+            path: 相对于已配置 API 前缀的路由。
+            payload: 已装配的流式请求对象。
+            budget: 当前补全的尝试次数和总时限。
+            mode: 用于诊断的调用模式。
+
+        Yields:
+            每个完整 SSE 事件合并后的 data 文本。
+
+        Raises:
+            InferenceRequestError: 请求被拒绝、上游故障、协议异常或响应超限。
+            TimeoutError: 请求或流式读取已超时。
+        """
+        loop = asyncio.get_running_loop()
+        async with self._slots:
+            started = loop.time()
+            remaining = budget.deadline - started
+            if remaining <= 0:
+                raise TimeoutError("推理总时限已用完")
+            budget.attempts += 1
+            attempt_id = uuid4().hex
+            headers = {
+                "Accept": "text/event-stream",
+                "Accept-Encoding": "gzip, identity",
+            }
+            if self._send_attempt_id:
+                headers["X-Client-Request-Id"] = attempt_id
+            phase_timeout = min(self._connect_timeout, remaining)
+            status: int | None = None
+            outcome = "ok"
+            try:
+                async with self._client.stream(
+                    "POST",
+                    path,
+                    json=payload,
+                    headers=headers,
+                    timeout=httpx.Timeout(
+                        remaining,
+                        connect=phase_timeout,
+                        write=phase_timeout,
+                        pool=phase_timeout,
+                    ),
+                ) as response:
+                    status = response.status_code
+                    if not response.is_success:
+                        raw_body = await _read_response_body(
+                            response, self._max_response_bytes
+                        )
+                        body = _response_object(raw_body)
+                        outcome, http_failure = _classify_http_failure(
+                            status,
+                            body,
+                            retry_after_header=response.headers.get("retry-after"),
+                            attempt_id=attempt_id,
+                        )
+                        raise (
+                            http_failure.error
+                            if isinstance(http_failure, _RetryableFailure)
+                            else http_failure
+                        )
+                    async with (
+                        aclosing(
+                            _iter_response_body(response, self._max_response_bytes)
+                        ) as chunks,
+                        aclosing(_iter_sse_data(chunks)) as events,
+                    ):
+                        async for data in events:
+                            yield data
+            except UnicodeDecodeError:
+                outcome = "protocol"
+                raise InferenceRequestError(
+                    "protocol", status_code=status, attempt_id=attempt_id
+                ) from None
+            except InferenceRequestError as exc:
+                outcome = exc.kind
+                if exc.attempt_id is not None:
+                    raise
+                raise InferenceRequestError(
+                    exc.kind, status_code=exc.status_code, attempt_id=attempt_id
+                ) from None
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            except httpx.RequestError as exc:
+                outcome, transport_failure = _classify_transport_failure(
+                    exc, status, attempt_id
+                )
+                raise (
+                    transport_failure.error
+                    if isinstance(transport_failure, _RetryableFailure)
+                    else transport_failure
+                ) from None
+            finally:
+                _LOG.info(
+                    "推理流式请求 model=%s mode=%s attempt=%d elapsed_ms=%.0f status=%s "
+                    "outcome=%s correlation_id=%s attempt_id=%s",
+                    payload["model"],
+                    mode,
+                    budget.attempts,
+                    (loop.time() - started) * 1000,
+                    status,
+                    outcome,
+                    correlation_id.get(),
+                    attempt_id,
+                )
+
 
 def require_response_object(value: object) -> dict[str, object]:
     """读取上游响应中必须为 JSON 对象的节点。
@@ -277,39 +397,79 @@ def require_response_object(value: object) -> dict[str, object]:
 async def _read_response_body(
     response: httpx.Response, limit: int
 ) -> bytes | bytearray:
+    body = bytearray()
+    async for chunk in _iter_response_body(response, limit):
+        body.extend(chunk)
+    return body
+
+
+async def _iter_response_body(
+    response: httpx.Response, limit: int
+) -> AsyncGenerator[bytes, None]:
     if response.is_stream_consumed:
         # 自定义传输可返回已缓冲内容，此时 HTTPX 已对正文解码。
         if len(response.content) > limit:
             raise _response_error("response_limit", response)
-        return response.content
+        yield response.content
+        return
 
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity", "gzip"):
         raise _response_error("protocol", response)
     decoder = zlib.decompressobj(_GZIP_WINDOW_BITS) if encoding == "gzip" else None
-    body = bytearray()
     received = 0
+    decoded = 0
     try:
         async for chunk in response.aiter_raw():
             received += len(chunk)
             if received > limit:
                 raise _response_error("response_limit", response)
             if decoder is None:
-                body.extend(chunk)
+                yield chunk
                 continue
             while chunk:
                 if decoder.eof:
                     decoder = zlib.decompressobj(_GZIP_WINDOW_BITS)
                 # 限制单次解压分配，多读一字节区分恰好达到上限和超限。
-                body.extend(decoder.decompress(chunk, limit - len(body) + 1))
-                if len(body) > limit:
+                data = decoder.decompress(chunk, limit - decoded + 1)
+                decoded += len(data)
+                if decoded > limit:
                     raise _response_error("response_limit", response)
                 chunk = decoder.unused_data
+                if data:
+                    yield data
     except zlib.error:
         raise _response_error("protocol", response) from None
     if decoder is not None and not decoder.eof:
         raise _response_error("protocol", response)
-    return body
+
+
+async def _iter_sse_data(chunks: AsyncIterator[bytes]) -> AsyncGenerator[str, None]:
+    pending_line = bytearray()
+    data_lines: list[str] = []
+    first_line = True
+    skip_lf = False
+    async for chunk in chunks:
+        if not chunk:
+            continue
+        start = int(skip_lf and chunk.startswith(b"\n"))
+        skip_lf = chunk.endswith(b"\r")
+        # ASCII 换行字节不会出现在 UTF-8 多字节字符内，可在解码前分行。
+        for newline in _SSE_NEWLINE.finditer(chunk, start):
+            pending_line.extend(chunk[start : newline.start()])
+            line = pending_line.decode("utf-8-sig" if first_line else "utf-8")
+            pending_line.clear()
+            first_line = False
+            start = newline.end()
+            if not line:
+                if data_lines:
+                    yield "\n".join(data_lines)
+                    data_lines.clear()
+            else:
+                field, _, value = line.partition(":")
+                if field == "data":
+                    data_lines.append(value.removeprefix(" "))
+        pending_line.extend(chunk[start:])
 
 
 def _response_error(

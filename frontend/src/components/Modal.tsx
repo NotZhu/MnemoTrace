@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
@@ -12,6 +12,7 @@ export function Modal({
   children,
   footer,
   compact = false,
+  placement = 'center',
 }: {
   open: boolean
   onClose: () => void
@@ -19,30 +20,73 @@ export function Modal({
   children: ReactNode
   footer?: ReactNode
   compact?: boolean
+  placement?: 'center' | 'drawer'
 }) {
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!open || !dialog) return
+    const trigger = document.activeElement
+    dialog.showModal()
+    return () => {
+      dialog.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected && document.activeElement !== trigger) {
+        trigger.focus({ preventScroll: true })
+      }
+    }
+  }, [open])
 
   if (!open) return null
 
+  const isDrawer = placement === 'drawer'
+
   return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className={`card relative z-10 w-full max-w-lg animate-fade-up ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`}>
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-base font-semibold">{title}</h3>
-          <button onClick={onClose} aria-label={t.common.cancel} className="rounded-lg p-1.5 text-ghost transition hover:text-slate-100">
-            <X className="h-5 w-5" />
-          </button>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none overflow-visible border-0 bg-transparent p-0 text-inherit backdrop:bg-transparent"
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+    >
+      <div
+        className={
+          isDrawer
+            ? 'relative flex h-full justify-end p-3'
+            : 'relative grid h-full place-items-center p-4'
+        }
+      >
+        <div aria-hidden="true" className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+        <div
+          className={
+            isDrawer
+              ? 'relative z-10 flex h-full w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-line/70 bg-ink-800/95 p-5 shadow-card backdrop-blur-md animate-fade-up sm:p-6'
+              : `card relative z-10 w-full max-w-lg animate-fade-up ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`
+          }
+        >
+          <div className="mb-4 flex shrink-0 items-center justify-between gap-3">
+            <h3 id={titleId} className={isDrawer ? 'text-[15px] font-semibold tracking-tight' : 'text-base font-semibold'}>{title}</h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.common.cancel}
+              className={
+                isDrawer
+                  ? 'grid h-7 w-7 place-items-center rounded-full bg-ink-700/80 text-ghost transition hover:bg-selected hover:text-foreground'
+                  : 'rounded-lg p-1.5 text-ghost transition hover:text-slate-100'
+              }
+            >
+              <X className={isDrawer ? 'h-3.5 w-3.5' : 'h-5 w-5'} />
+            </button>
+          </div>
+          <div className={isDrawer ? 'min-h-0 flex-1 overflow-y-auto pr-0.5' : undefined}>{children}</div>
+          {footer && <div className={`${compact ? 'mt-4' : 'mt-6'} flex shrink-0 justify-end gap-2`}>{footer}</div>}
         </div>
-        <div>{children}</div>
-        {footer && <div className={`${compact ? 'mt-4' : 'mt-6'} flex justify-end gap-2`}>{footer}</div>}
       </div>
-    </div>,
+    </dialog>,
     document.body,
   )
 }

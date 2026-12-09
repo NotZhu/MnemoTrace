@@ -1,5 +1,9 @@
 import type {
   AccountResponse,
+  AnswerEvent,
+  AnswerOptions,
+  AnswerRequest,
+  AnswerStatus,
   FactChangeListQuery,
   FactChangePage,
   FactListQuery,
@@ -13,6 +17,7 @@ import type {
   OperationResponse,
   OperationSummary,
   PageQuery,
+  RecallEvidence,
   RecallRequest,
   RecallResponse,
   RememberAndWaitOptions,
@@ -31,6 +36,9 @@ const SUBMIT_TIMEOUT_MS = 15_000
 const SUBMIT_RETRY_DELAYS_MS: readonly (number | undefined)[] = [500, 1_000]
 const WAIT_TIMEOUT_MS = 240_000
 const POLL_INTERVAL_MS = 1_000
+const ANSWER_STATUSES: ReadonlySet<string> = new Set<AnswerStatus>([
+  'answered', 'no_evidence', 'model_not_configured', 'model_failed', 'empty',
+])
 
 export interface MnemoTraceClientOptions {
   baseUrl: string
@@ -133,6 +141,29 @@ function validateOperation(operation: OperationSummary, response: Response): voi
     || !Number.isInteger(operation.attempts) || operation.attempts < 0) {
     throw invalidResponse(response)
   }
+}
+
+function isRecallEvidence(value: unknown): value is RecallEvidence {
+  const item = value as Partial<RecallEvidence> | null
+  if (!item || !isResourceId(item.fact_id) || typeof item.text !== 'string'
+    || !Array.isArray(item.source_message_ids) || !item.source_message_ids.every(isResourceId)) {
+    return false
+  }
+  const relation = item.relation
+  return [item.valid_at, item.invalid_at].every(time => time === null
+    || (typeof time === 'string' && Number.isFinite(Date.parse(time))))
+    && (relation === null || (typeof relation === 'object'
+      && typeof relation.subject_entity_id === 'string'
+      && typeof relation.predicate === 'string'
+      && typeof relation.object_entity_id === 'string'))
+}
+
+function isRecallResponse(value: unknown): value is RecallResponse {
+  const result = value as Partial<RecallResponse> | null
+  return result != null && Array.isArray(result.evidence) && result.evidence.every(isRecallEvidence)
+    && (result.degraded_reason === null || result.degraded_reason === 'embedding_timeout'
+      || result.degraded_reason === 'reranker_timeout')
+    && typeof result.rerank_applied === 'boolean' && typeof result.truncated === 'boolean'
 }
 
 export class MnemoTraceClient {
@@ -310,6 +341,122 @@ export class MnemoTraceClient {
       body: JSON.stringify(request),
     })
     return data
+  }
+
+  async *answer(
+    spaceId: string,
+    request: AnswerRequest,
+    options: AnswerOptions = {},
+  ): AsyncGenerator<AnswerEvent> {
+    const path = `${spacePath(spaceId)}/answer`
+    const headers = new Headers({
+      Authorization: `Bearer ${this.#apiKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    })
+    let response: Response
+    try {
+      response = await this.#fetch(this.#baseUrl + path, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(request),
+        signal: options.signal,
+        redirect: 'error',
+      })
+    } catch (error) {
+      if (error instanceof MnemoTraceError) throw error
+      throw new MnemoTraceError('HTTP 请求传输失败', 'transport_error')
+    }
+    if (!response.ok) {
+      const data: unknown = await response.json().catch(() => undefined)
+      const problem = data as { code?: unknown; request_id?: unknown } | null | undefined
+      throw new MnemoTraceError(
+        `HTTP 请求失败（${response.status}）`,
+        typeof problem?.code === 'string' ? problem.code : 'http_error',
+        response.status,
+        typeof problem?.request_id === 'string'
+          ? problem.request_id
+          : response.headers.get('X-Request-ID') ?? undefined,
+      )
+    }
+    const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+    if (contentType !== 'text/event-stream' || !response.body) {
+      await response.body?.cancel().catch(() => {})
+      throw invalidResponse(response)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let skipLf = false
+    let reachedEof = false
+    let sawEvidence = false
+    let eventName = ''
+    let dataLines: string[] = []
+    let terminal: Extract<AnswerEvent, { event: 'done' }>
+    const parseEvent = (name: string, payload: string): AnswerEvent => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(payload)
+      } catch {
+        throw invalidResponse(response)
+      }
+      if (!sawEvidence && name === 'evidence' && isRecallResponse(parsed)) {
+        sawEvidence = true
+        return { event: 'evidence', data: parsed }
+      }
+      if (!sawEvidence) throw invalidResponse(response)
+      const text = (parsed as { text?: unknown } | null)?.text
+      if (name === 'delta' && typeof text === 'string') {
+        return { event: 'delta', data: { text } }
+      }
+      const status = (parsed as { answer_status?: unknown } | null)?.answer_status
+      if (name === 'done' && typeof status === 'string' && ANSWER_STATUSES.has(status)) {
+        return { event: 'done', data: { answer_status: status as AnswerStatus } }
+      }
+      throw invalidResponse(response)
+    }
+    try {
+      stream: while (true) {
+        const { done, value } = await reader.read()
+        reachedEof = done
+        const text = decoder.decode(value, { stream: !done })
+        let start = skipLf && text.startsWith('\n') ? 1 : 0
+        if (text) skipLf = text.endsWith('\r')
+        for (const match of text.matchAll(/\r\n?|\n/g)) {
+          const end = match.index
+          if (end < start) continue
+          const line = buffer + text.slice(start, end)
+          buffer = ''
+          start = end + match[0].length
+          if (line === '') {
+            const event = dataLines.length > 0 ? parseEvent(eventName, dataLines.join('\n')) : null
+            eventName = ''
+            dataLines = []
+            if (event?.event === 'done') {
+              terminal = event
+              break stream
+            }
+            if (event) yield event
+            continue
+          }
+          const colon = line.indexOf(':')
+          const field = colon === -1 ? line : line.slice(0, colon)
+          const raw = colon === -1 ? '' : line.slice(colon + 1)
+          const fieldValue = raw.startsWith(' ') ? raw.slice(1) : raw
+          if (field === 'event') eventName = fieldValue
+          if (field === 'data') dataLines.push(fieldValue)
+        }
+        if (done) throw invalidResponse(response)
+        buffer += text.slice(start)
+      }
+    } catch (error) {
+      if (error instanceof MnemoTraceError) throw error
+      throw new MnemoTraceError('HTTP 请求传输失败', 'transport_error')
+    } finally {
+      if (!reachedEof) await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+    yield terminal
   }
 
   async getMessage(spaceId: string, messageId: string): Promise<MessageResponse> {

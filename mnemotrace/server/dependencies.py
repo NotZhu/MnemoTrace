@@ -12,7 +12,7 @@ from ..application.profile_refresh import PendingRefreshStatus, ProfileRefreshSt
 from ..application.remember import MessageInput
 from ..domain.ids import SessionId, SpaceId
 from ..domain.profile import Profile
-from ..ports.inference import Embedder
+from ..ports.inference import LLM, Embedder
 from ..ports.reranker import Reranker
 from ..ports.runtime import Clock
 from ..ports.storage import FactChange
@@ -87,12 +87,30 @@ class RecallDependencies:
     usage_queue: RecallUsageQueue | None
 
 
+@dataclass(frozen=True)
+class AnswerDependencies(RecallDependencies):
+    """提供问答所用的召回依赖与可选补全模型。"""
+
+    llm: LLM | None
+
+
 async def recall_dependencies(request: Request) -> RecallDependencies:
     """取得应用装配的召回模型和强化队列。"""
     state = request.app.state
     return RecallDependencies(
         embedder=cast(Embedder | None, state.embedder),
         reranker=cast(Reranker | None, state.reranker),
+        usage_queue=cast(RecallUsageQueue | None, state.recall_usage),
+    )
+
+
+async def answer_dependencies(request: Request) -> AnswerDependencies:
+    """取得应用装配的问答模型、召回模型和强化队列。"""
+    state = request.app.state
+    return AnswerDependencies(
+        embedder=cast(Embedder | None, state.embedder),
+        reranker=cast(Reranker | None, state.reranker),
+        llm=cast(LLM | None, state.llm),
         usage_queue=cast(RecallUsageQueue | None, state.recall_usage),
     )
 
@@ -124,6 +142,7 @@ ProfileRefreshDependency = Annotated[
     SubmitProfileRefresh, Depends(profile_refresh_submitter)
 ]
 RecallDependency = Annotated[RecallDependencies, Depends(recall_dependencies)]
+AnswerDependency = Annotated[AnswerDependencies, Depends(answer_dependencies)]
 
 
 async def require_json(request: Request) -> None:

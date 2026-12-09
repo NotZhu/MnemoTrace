@@ -11,7 +11,11 @@ from typing import Literal, Protocol
 from ..diagnostics import correlate
 from ..domain.errors import InvalidMessage
 from ..domain.ids import SessionId, SpaceId
-from ..ports.inference import InferenceInputTooLarge, InvalidStructuredOutput
+from ..ports.inference import (
+    InferenceError,
+    InferenceInputTooLarge,
+    InvalidStructuredOutput,
+)
 from ..ports.storage import (
     CommitOutcomeUnknown,
     SessionUnavailable,
@@ -164,9 +168,11 @@ class OperationRunner:
                 else self._classify_failure(exc)
             )
             validation = exc if isinstance(exc, InvalidStructuredOutput) else None
+            inference = exc if isinstance(exc, InferenceError) else None
             _LOG.warning(
                 "任务执行失败 operation_id=%s code=%s stage=%s type=%s "
-                "validation=%s validation_phase=%s validation_issue_count=%d",
+                "validation=%s validation_phase=%s validation_issue_count=%d "
+                "inference_kind=%s inference_status=%s inference_attempt_id=%s",
                 job.operation_id,
                 code,
                 stage,
@@ -174,6 +180,9 @@ class OperationRunner:
                 validation,
                 validation.phase if validation else None,
                 len(validation.issues) if validation else 0,
+                inference.kind if inference else None,
+                inference.status_code if inference else None,
+                inference.attempt_id if inference else None,
             )
             await self._record_attempt_failure(job, code, stage, retry=retry)
         return True

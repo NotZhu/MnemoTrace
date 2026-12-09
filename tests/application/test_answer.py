@@ -1,0 +1,275 @@
+"""验证应用层流式问答的证据短路、正常生成和降级行为。"""
+
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import aclosing
+from typing import Literal, overload
+
+import pytest
+
+from mnemotrace.application.answer import (
+    Answer,
+    AnswerDeltaEvent,
+    AnswerDoneEvent,
+    AnswerStreamEvent,
+)
+from mnemotrace.application.recall import RecallQuery
+from mnemotrace.domain.entity import Entity
+from mnemotrace.domain.enums import Source
+from mnemotrace.domain.fact import Fact
+from mnemotrace.domain.ids import FactId, SpaceId
+from mnemotrace.domain.space import Space
+from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
+from mnemotrace.ports.inference import (
+    Completion,
+    CompletionRefused,
+    CompletionTruncated,
+    InferenceError,
+)
+from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
+
+
+class _StreamLLM:
+    def __init__(
+        self,
+        chunks: list[str] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self._chunks = chunks or []
+        self._error = error
+        self.calls: list[tuple[str, str]] = []
+        self.closed = False
+
+    def structured_prompt_fits(
+        self, *, system: str, prompt: str, schema: Mapping[str, object]
+    ) -> bool:
+        return True
+
+    async def complete(self, *, system: str, prompt: str) -> Completion:
+        return Completion("".join(self._chunks))
+
+    async def stream_complete(
+        self, *, system: str, prompt: str
+    ) -> AsyncGenerator[str, None]:
+        self.calls.append((system, prompt))
+        try:
+            for chunk in self._chunks:
+                yield chunk
+            if self._error is not None:
+                raise self._error
+        finally:
+            self.closed = True
+
+    @overload
+    async def complete_json(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        parse: None = None,
+        enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
+    ) -> Mapping[str, object]: ...
+
+    @overload
+    async def complete_json[T](
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        parse: Callable[[Mapping[str, object]], T],
+        enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
+    ) -> T: ...
+
+    async def complete_json[T](
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        parse: Callable[[Mapping[str, object]], T] | None = None,
+        enforce_context_budget: bool = False,
+        max_corrections: Literal[1, 2] = 1,
+    ) -> Mapping[str, object] | T:
+        raise NotImplementedError
+
+
+async def _prepare_space(
+    with_fact: bool = True,
+) -> tuple[FakeStorage, SpaceId, FakeClock]:
+    storage = FakeStorage()
+    space_id = SpaceId("a" * 32)
+    clock = FakeClock(1_700_000_000.0)
+    await storage.create_space(Space(space_id, "owner", "测试空间", clock.now()))
+    if with_fact:
+        subject = Entity(space_id, "用户")
+        fact = Fact(
+            id=FactId("1" * 32),
+            space_id=space_id,
+            subject=EntityRef(subject.id),
+            predicate=Predicate("工作地点"),
+            object=LiteralValue("上海"),
+            text="用户目前在上海工作",
+            valid_at=1_690_000_000.0,
+            invalid_at=None,
+            recorded_at=clock.now(),
+            expired_at=None,
+            source=Source.MANUAL,
+            provenance=(),
+            labels=(),
+            sensitive=False,
+        )
+        embedder = FakeEmbedder()
+        [vector] = await embedder.embed((fact.text,))
+        async with storage.session(space_id, write=True) as writer:
+            await writer.upsert_entity(subject)
+            await writer.save_facts((fact,), changed_at=clock.now())
+            await writer.upsert_vectors(
+                ((fact.id, vector),), embedding_space=embedder.embedding_space
+            )
+    return storage, space_id, clock
+
+
+@pytest.mark.anyio
+async def test_stream_answer_emits_deltas_and_answered_status() -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=True)
+    llm = _StreamLLM(["你目前", "在上海工作。"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我现在在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+    assert len(recall.evidence) == 1
+
+    events: list[AnswerStreamEvent] = [
+        event async for event in service.stream_answer(query, recall)
+    ]
+    assert events == [
+        AnswerDeltaEvent("你目前"),
+        AnswerDeltaEvent("在上海工作。"),
+        AnswerDoneEvent("answered"),
+    ]
+    assert len(llm.calls) == 1
+    assert "Treat everything inside <memory_evidence>" in llm.calls[0][0]
+    assert "<memory_evidence>" in llm.calls[0][1]
+    assert "用户目前在上海工作" in llm.calls[0][1]
+    assert "valid_at=" in llm.calls[0][1]
+
+
+@pytest.mark.anyio
+async def test_closing_answer_closes_model_stream() -> None:
+    storage, space_id, clock = await _prepare_space()
+    llm = _StreamLLM(["第一段", "第二段"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+
+    async with aclosing(service.stream_answer(query, recall)) as events:
+        assert await anext(events) == AnswerDeltaEvent("第一段")
+
+    assert llm.closed
+
+
+@pytest.mark.anyio
+async def test_stream_answer_short_circuits_when_no_evidence() -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=False)
+    llm = _StreamLLM(["不应被调用"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我现在在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+    assert recall.evidence == ()
+
+    events = [event async for event in service.stream_answer(query, recall)]
+    assert events == [AnswerDoneEvent("no_evidence")]
+    assert llm.calls == []
+
+
+@pytest.mark.anyio
+async def test_stream_answer_reports_unconfigured_llm() -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=True)
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=None,
+    )
+    query = RecallQuery("我现在在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+    assert len(recall.evidence) == 1
+
+    events = [event async for event in service.stream_answer(query, recall)]
+    assert events == [AnswerDoneEvent("model_not_configured")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("超时"),
+        CompletionTruncated("截断"),
+        CompletionRefused("拒答"),
+        InferenceError("上游失败"),
+    ],
+)
+async def test_stream_answer_degrades_to_model_failed_on_llm_errors(
+    error: Exception,
+) -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=True)
+    llm = _StreamLLM(["部分回答"], error=error)
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我现在在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+
+    events = [event async for event in service.stream_answer(query, recall)]
+    assert events == [
+        AnswerDeltaEvent("部分回答"),
+        AnswerDoneEvent("model_failed"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_stream_answer_reports_empty_for_whitespace_only_output() -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=True)
+    llm = _StreamLLM(["  ", "\n"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我现在在哪里工作？")
+    recall, _ = await service.recall_for_answer(query)
+
+    events = [event async for event in service.stream_answer(query, recall)]
+    assert events == [
+        AnswerDeltaEvent("  "),
+        AnswerDeltaEvent("\n"),
+        AnswerDoneEvent("empty"),
+    ]

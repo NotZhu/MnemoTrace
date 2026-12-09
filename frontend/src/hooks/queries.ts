@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   hashKey,
   useInfiniteQuery,
@@ -14,11 +14,14 @@ import {
   ApiError,
   restoreConsoleSession,
   StaleSessionError,
+  type AnswerRequest,
+  type AnswerStatus,
   type FactState,
   type GraphQuery,
   type MessageItem,
   type OperationStatus,
-  type RecallOptions,
+  type RecallRequest,
+  type RecallResponse,
   type RememberOptions,
   type SpacePatch,
 } from '../lib/api'
@@ -284,9 +287,95 @@ export function useRemember() {
 
 export function useRecall() {
   return useMutation({
-    mutationFn: (req: string | ({ query: string } & RecallOptions)) =>
-      typeof req === 'string' ? api.recall(req) : api.recall(req.query, req),
+    mutationFn: (req: RecallRequest) => api.recall(req),
   })
+}
+
+export type AnswerStreamPhase = 'idle' | 'recalling' | 'streaming' | 'done' | 'stopped' | 'error'
+
+export function useAnswerStream() {
+  const spaceId = useAuth((s) => s.spaceId)
+  const controllerRef = useRef<AbortController | null>(null)
+  const runIdRef = useRef(0)
+  const [phase, setPhase] = useState<AnswerStreamPhase>('idle')
+  const [evidence, setEvidence] = useState<RecallResponse | null>(null)
+  const [answer, setAnswer] = useState('')
+  const [answerStatus, setAnswerStatus] = useState<AnswerStatus | null>(null)
+  const [error, setError] = useState<Error | null>(null)
+
+  const reset = useCallback(() => {
+    runIdRef.current += 1
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    setPhase('idle')
+    setEvidence(null)
+    setAnswer('')
+    setAnswerStatus(null)
+    setError(null)
+  }, [])
+
+  const stop = useCallback(() => {
+    const controller = controllerRef.current
+    if (!controller) return
+    controllerRef.current = null
+    controller.abort()
+    setPhase((prev) => (prev === 'recalling' || prev === 'streaming' ? 'stopped' : prev))
+  }, [])
+
+  useEffect(() => {
+    reset()
+  }, [spaceId, reset])
+
+  useEffect(() => () => {
+    controllerRef.current?.abort()
+    controllerRef.current = null
+  }, [])
+
+  const start = useCallback(async (req: AnswerRequest) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    const runId = ++runIdRef.current
+    setPhase('recalling')
+    setEvidence(null)
+    setAnswer('')
+    setAnswerStatus(null)
+    setError(null)
+    try {
+      await api.answerStream(
+        req,
+        {
+          onEvidence(result) {
+            if (runId !== runIdRef.current) return
+            setEvidence(result)
+            setPhase('streaming')
+          },
+          onDelta(text) {
+            if (runId !== runIdRef.current) return
+            setAnswer((prev) => prev + text)
+          },
+          onDone(status) {
+            if (runId !== runIdRef.current) return
+            setAnswerStatus(status)
+            setPhase('done')
+          },
+        },
+        controller.signal,
+      )
+    } catch (err) {
+      if (runId !== runIdRef.current) return
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return
+      }
+      if (err instanceof StaleSessionError) return
+      setError(err instanceof Error ? err : new Error(String(err)))
+      setPhase('error')
+    } finally {
+      if (controllerRef.current === controller) controllerRef.current = null
+    }
+  }, [])
+
+  return { phase, evidence, answer, answerStatus, error, start, stop, reset }
 }
 
 export function useDeleteFact() {

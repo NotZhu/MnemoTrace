@@ -3,7 +3,8 @@
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal, cast, overload
 
@@ -91,6 +92,85 @@ class OpenAIChatLLM:
             except UnicodeEncodeError:
                 raise InferenceRequestError("protocol") from None
             return completion
+
+    async def stream_complete(
+        self, *, system: str, prompt: str
+    ) -> AsyncGenerator[str, None]:
+        """流式请求一次文本补全并逐块产出增量文本。
+
+        Args:
+            system: 系统指令。
+            prompt: 待补全文本。
+
+        Yields:
+            可编码为 UTF-8 的非空文本增量。
+
+        Raises:
+            CompletionRefused: 上游拒答或过滤输出。
+            CompletionTruncated: 上游截断输出。
+            InferenceRequestError: 请求故障、上游流提前结束或响应协议异常。
+            TimeoutError: 流式补全超过总时限。
+        """
+        budget = self._budget(max_attempts=1)
+        payload = self._payload(system, prompt)
+        payload["stream"] = True
+        saw_done = False
+        finish_reason: str | None = None
+        async with (
+            asyncio.timeout_at(budget.deadline),
+            aclosing(
+                self._http.post_sse(
+                    "chat/completions", payload, budget=budget, mode="text_stream"
+                )
+            ) as events,
+        ):
+            async for event_data in events:
+                if event_data == "[DONE]":
+                    saw_done = True
+                    break
+                try:
+                    chunk = json.loads(event_data)
+                except (json.JSONDecodeError, RecursionError):
+                    raise InferenceRequestError("protocol") from None
+                if not isinstance(chunk, dict):
+                    raise InferenceRequestError("protocol")
+                choices = chunk.get("choices")
+                if not isinstance(choices, list):
+                    raise InferenceRequestError("protocol")
+                if not choices:
+                    continue
+                if len(choices) != 1:
+                    raise InferenceRequestError("protocol")
+                choice = require_response_object(choices[0])
+                reason = choice.get("finish_reason")
+                if reason == "content_filter":
+                    raise CompletionRefused("上游拒绝补全")
+                if reason == "length":
+                    raise CompletionTruncated("上游补全被截断")
+                if reason is not None:
+                    if reason != "stop":
+                        raise InferenceRequestError("protocol")
+                    finish_reason = "stop"
+                raw_delta = choice.get("delta")
+                if raw_delta is None:
+                    continue
+                delta = require_response_object(raw_delta)
+                refusal = delta.get("refusal")
+                if isinstance(refusal, str) and refusal:
+                    raise CompletionRefused("上游拒绝补全")
+                content = delta.get("content")
+                if content is None:
+                    continue
+                if not isinstance(content, str):
+                    raise InferenceRequestError("protocol")
+                if content:
+                    try:
+                        content.encode("utf-8")
+                    except UnicodeEncodeError:
+                        raise InferenceRequestError("protocol") from None
+                    yield content
+            if not saw_done and finish_reason != "stop":
+                raise InferenceRequestError("protocol")
 
     @overload
     async def complete_json(

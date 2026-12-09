@@ -232,6 +232,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 写入 | `GET /v1/spaces/{space_id}/operations/{operation_id}`              | 读取任务                       |
 | 写入 | `GET /v1/spaces/{space_id}/operations/{operation_id}/fact-changes` | 列出任务的事实变更             |
 | 召回 | `POST /v1/spaces/{space_id}/recall`                                | 召回证据                       |
+| 问答 | `POST /v1/spaces/{space_id}/answer`                                | 流式返回证据和回答             |
 | 事实 | `GET /v1/spaces/{space_id}/facts`                                  | 列出事实                       |
 | 时间线 | `GET /v1/spaces/{space_id}/timeline`                             | 按发生时间列出时间线与替换链   |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}`                        | 读取事实                       |
@@ -342,6 +343,20 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `relation`           | 实体关系端点；普通事实为空   |
 
 `rerank_applied` 表示本次是否实际重排。成功响应的 `degraded_reason` 有值时，当前结果来自降级的检索路径；取值为 `embedding_timeout` 或 `reranker_timeout`。空的 `evidence` 表示此次请求未返回证据。
+
+## 流式问答
+
+`POST /v1/spaces/{space_id}/answer` 接收[召回选项](#召回选项)中的 JSON 字段。省略 `max_evidence_chars` 时，问答使用 12,000 字符的证据正文预算。
+
+成功响应为 `200 text/event-stream`，事件按以下顺序发送。
+
+| 事件 | 次数 | `data` 中的 JSON |
+| --- | --- | --- |
+| `evidence` | 一次 | 与 `recall` 相同的证据响应。 |
+| `delta` | 零次或多次 | `{"text":"回答增量"}`，按到达顺序拼接。 |
+| `done` | 一次 | 对象的 `answer_status` 为 `answered`、`no_evidence`、`model_not_configured`、`model_failed` 或 `empty`。 |
+
+每帧以空行结束。收到完整的 `done` 后按其状态处理回答。流提前关闭时，已收到的文字属于部分输出。模型在流开始后失败时会发送 `model_failed`，先前发出的证据仍可用。流开始前的失败使用 [HTTP 错误响应](#错误响应)。
 
 ## 列表、分页和审计
 

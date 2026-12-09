@@ -418,3 +418,124 @@ test('sends recall filters and budget, and repeats labels on fact pages', async 
   assert.equal(second.next_cursor, null)
   assert.deepEqual(requests, [SPACE + '/recall', SPACE + '/facts', SPACE + '/facts'])
 })
+
+test('streams answer SSE events and surfaces problem errors before streaming', async () => {
+  const evidence = {
+    evidence: [{
+      fact_id: FACT_ID,
+      text: '喜欢 TypeScript',
+      valid_at: TIME,
+      invalid_at: null,
+      source_message_ids: [MESSAGE_ID],
+      relation: null,
+    }],
+    degraded_reason: null,
+    rerank_applied: true,
+    truncated: false,
+  }
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`event: evidence\r\ndata: ${JSON.stringify(evidence)}\r`))
+      controller.enqueue(encoder.encode('\n\r\n'))
+      controller.enqueue(encoder.encode('event: delta\ndata: {"text":"你喜欢"}\n\n'))
+      controller.enqueue(encoder.encode('event: delta\ndata: {"text":" TypeScript。"}\n\n'))
+      controller.enqueue(encoder.encode('event: done\rdata: {"answer_status":"answered"}\r\r'))
+      controller.close()
+    },
+  })
+  const sdk = client(async (url, init) => {
+    assert.equal(url, BASE + SPACE + '/answer')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.headers.get('Accept'), 'text/event-stream')
+    assert.deepEqual(JSON.parse(init.body), { query: '喜欢什么语言？', track_usage: false })
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    })
+  })
+  const events = []
+  for await (const event of sdk.answer(HANDLE.spaceId, { query: '喜欢什么语言？', track_usage: false })) {
+    events.push(event)
+  }
+  assert.deepEqual(events, [
+    { event: 'evidence', data: evidence },
+    { event: 'delta', data: { text: '你喜欢' } },
+    { event: 'delta', data: { text: ' TypeScript。' } },
+    { event: 'done', data: { answer_status: 'answered' } },
+  ])
+
+  const failingSdk = client(async () => new Response(
+    JSON.stringify({ code: 'embedding_not_configured', request_id: 'req-1' }),
+    { status: 503, headers: { 'content-type': 'application/problem+json' } },
+  ))
+  await assert.rejects(async () => {
+    for await (const _ of failingSdk.answer(HANDLE.spaceId, { query: 'test' })) {
+      // unreachable
+    }
+  }, error => {
+    assert.ok(error instanceof MnemoTraceError)
+    assert.equal(error.code, 'embedding_not_configured')
+    assert.equal(error.status, 503)
+    return true
+  })
+})
+
+const ANSWER_EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false}\n\n'
+const ANSWER_DONE_FRAME = 'event: done\ndata: {"answer_status":"no_evidence"}\n\n'
+
+test('requires complete and ordered answer events with valid payloads', async (t) => {
+  const cases = {
+    'missing terminal event': ANSWER_EVIDENCE_FRAME + 'event: delta\ndata: {"text":"partial"}\n\n',
+    'unterminated SSE frame': ANSWER_EVIDENCE_FRAME + ANSWER_DONE_FRAME.slice(0, -1),
+    'missing evidence': ANSWER_DONE_FRAME,
+    'repeated evidence': ANSWER_EVIDENCE_FRAME.repeat(2) + ANSWER_DONE_FRAME,
+    'invalid evidence': 'event: evidence\ndata: {"evidence":[null]}\n\n' + ANSWER_DONE_FRAME,
+    'unknown terminal status': ANSWER_EVIDENCE_FRAME + ANSWER_DONE_FRAME.replace('no_evidence', 'unknown'),
+  }
+  for (const [name, body] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const sdk = client(async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+      await assert.rejects(async () => {
+        for await (const event of sdk.answer(HANDLE.spaceId, { query: 'test' })) {
+          assert.notEqual(event.event, 'done')
+        }
+      }, error => error instanceof MnemoTraceError && error.code === 'invalid_response')
+    })
+  }
+})
+
+test('cancels an open answer body on early exit, invalid data, or completion', async (t) => {
+  for (const [name, tail] of Object.entries({
+    'break from iteration': '',
+    'invalid event': 'event: delta\ndata: malformed\n\n',
+    'terminal event': ANSWER_DONE_FRAME,
+  })) {
+    await t.test(name, async () => {
+      let cancelled = false
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(ANSWER_EVIDENCE_FRAME + tail))
+        },
+        cancel() { cancelled = true },
+      })
+      const sdk = client(async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }))
+      const events = sdk.answer(HANDLE.spaceId, { query: 'test' })
+      if (!tail) {
+        for await (const event of events) {
+          assert.equal(event.event, 'evidence')
+          break
+        }
+      } else {
+        assert.equal((await events.next()).value.event, 'evidence')
+        if (tail === ANSWER_DONE_FRAME) {
+          assert.equal((await events.next()).value.event, 'done')
+        } else {
+          await assert.rejects(events.next(), error => error.code === 'invalid_response')
+        }
+      }
+      assert.equal(cancelled, true)
+      assert.equal(stream.locked, false)
+    })
+  }
+})

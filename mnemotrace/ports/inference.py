@@ -1,6 +1,6 @@
 """定义文本生成、结构化补全和批量嵌入端口。"""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from math import isfinite
 from numbers import Real
 from typing import Literal, NamedTuple, Protocol, overload
@@ -61,7 +61,41 @@ class InvalidStructuredOutput(RuntimeError):
 
 
 class InferenceError(RuntimeError):
-    """推理请求失败或上游响应协议异常。"""
+    """推理请求失败或上游响应协议异常。
+
+    Args:
+        *args: 异常说明参数。
+        kind: 诊断用的受控错误类别，缺失时为 None。
+        status_code: 有 HTTP 响应时的状态码，缺失时为 None。
+        attempt_id: 本地生成的传输尝试标识，缺失时为 None。
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        kind: str | None = None,
+        status_code: int | None = None,
+        attempt_id: str | None = None,
+    ) -> None:
+        self._kind = kind
+        self._status_code = status_code
+        self._attempt_id = attempt_id
+        super().__init__(*args)
+
+    @property
+    def kind(self) -> str | None:
+        """诊断用的受控错误类别。"""
+        return self._kind
+
+    @property
+    def status_code(self) -> int | None:
+        """有 HTTP 响应时的状态码。"""
+        return self._status_code
+
+    @property
+    def attempt_id(self) -> str | None:
+        """本地生成的传输尝试标识。"""
+        return self._attempt_id
 
 
 class InferenceInputTooLarge(InferenceError):
@@ -94,6 +128,26 @@ class LLM(Protocol):
             CompletionRefused: 模型拒绝执行请求。
             InferenceError: 请求失败或上游响应协议异常。
             TimeoutError: 请求或整次补全超过时限。
+        """
+        ...
+
+    def stream_complete(self, *, system: str, prompt: str) -> AsyncGenerator[str, None]:
+        """根据系统指令和提示流式生成文本增量。
+
+        调用方可提前关闭生成器以释放上游响应。适配器将截断和拒答转换为对应异常。
+
+        Args:
+            system: 系统指令。
+            prompt: 待补全的提示。
+
+        Yields:
+            可编码为 UTF-8 的非空文本增量。
+
+        Raises:
+            CompletionTruncated: 输出在完成之前被截断。
+            CompletionRefused: 模型拒绝执行请求。
+            InferenceError: 请求失败或上游响应协议异常。
+            TimeoutError: 请求或整次流式补全超过时限。
         """
         ...
 

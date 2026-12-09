@@ -20,7 +20,7 @@ from mnemotrace.application.remember import (
 from mnemotrace.application.task_policy import ClaimOutcome
 from mnemotrace.domain.ids import SessionId, SpaceId
 from mnemotrace.domain.space import Space
-from mnemotrace.ports.inference import LLM, Embedder
+from mnemotrace.ports.inference import LLM, Embedder, InferenceError
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import CommitOutcomeUnknown, SpaceSession, Storage
 
@@ -282,5 +282,41 @@ def test_invalid_embedding_fails_before_publishing(
                 FactQuery(filters=FactFilter(state="all")),
                 reference_time=job.received_at,
             )
+
+    asyncio.run(exercise())
+
+
+def test_inference_failure_logs_sanitized_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """推理失败日志记录受控分类、状态码和尝试标识，不泄露原文。"""
+    private_content = "合成敏感输入正文"
+
+    class _FailingModel(FakeLLM):
+        async def _structured_response(
+            self, *, system: str, prompt: str, schema: Mapping[str, object]
+        ) -> Mapping[str, object]:
+            raise InferenceError(
+                "推理请求失败",
+                kind="request",
+                status_code=400,
+                attempt_id="attempt-1",
+            )
+
+    async def exercise() -> None:
+        job = replace(_JOB, messages=(MessageInput("user", private_content),))
+        queue, storage = _RecordingQueue(job), FakeStorage()
+        await storage.create_space(_SPACE)
+        async with storage.session(_SPACE.id, write=True) as writer:
+            await writer.register_session(job.session_id)
+
+        with caplog.at_level("WARNING", logger="mnemotrace.application.operations"):
+            assert await _runner(queue, storage, llm=_FailingModel()).run_once()
+
+        assert queue.failures == [(job, "inference_failed", "extraction", None)]
+        assert "inference_kind=request" in caplog.text
+        assert "inference_status=400" in caplog.text
+        assert "inference_attempt_id=attempt-1" in caplog.text
+        assert private_content not in caplog.text
 
     asyncio.run(exercise())
