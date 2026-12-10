@@ -19,6 +19,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         settings = Settings.from_env(os.environ)
+        settings.mcp.validate_bind(args.host)
         app = create_app(settings)
     except ValueError as exc:
         parser.error(str(exc))

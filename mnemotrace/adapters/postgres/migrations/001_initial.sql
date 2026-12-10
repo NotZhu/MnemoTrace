@@ -22,6 +22,8 @@ CREATE TABLE mnemotrace.spaces (
     profile_auto_refresh boolean NOT NULL DEFAULT false,
     profile_next_transition_at mnemotrace.epoch_seconds,
     session_summary_enabled boolean NOT NULL DEFAULT false,
+    mcp_enabled_tools text[],
+    mcp_instructions text CHECK (char_length(mcp_instructions) <= 4000),
     UNIQUE (owner_id, space_id)
 );
 
@@ -99,6 +101,19 @@ CREATE TABLE mnemotrace.sessions (
 
 CREATE INDEX sessions_by_creation ON mnemotrace.sessions
     (space_id, created_at DESC, session_id);
+
+-- 擦除会话后保留来源哈希，阻止旧来源标识重新创建会话。
+CREATE TABLE mnemotrace.mcp_sources (
+    space_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.spaces ON DELETE CASCADE,
+    source_hash bytea NOT NULL CHECK (octet_length(source_hash) = 32),
+    session_id text COLLATE "C",
+    PRIMARY KEY (space_id, source_hash),
+    FOREIGN KEY (space_id, session_id) REFERENCES mnemotrace.sessions
+        ON DELETE SET NULL (session_id)
+);
+
+CREATE INDEX mcp_sources_by_session ON mnemotrace.mcp_sources (space_id, session_id)
+    WHERE session_id IS NOT NULL;
 
 CREATE TABLE mnemotrace.messages (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces NOT NULL,
@@ -330,6 +345,21 @@ CREATE INDEX remember_operations_by_space_order
     ON mnemotrace.remember_operations (space_id, enqueue_order DESC);
 CREATE INDEX remember_operations_by_status_order
     ON mnemotrace.remember_operations (space_id, status, enqueue_order DESC);
+
+-- 写入任务随会话擦除时保留幂等键哈希，拒绝迟到的请求重放。
+CREATE TABLE mnemotrace.mcp_remember_receipts (
+    space_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.spaces ON DELETE CASCADE,
+    key_hash bytea NOT NULL CHECK (octet_length(key_hash) = 32),
+    remember_id text COLLATE "C",
+    PRIMARY KEY (space_id, key_hash),
+    FOREIGN KEY (space_id, remember_id)
+        REFERENCES mnemotrace.remember_operations (space_id, operation_id)
+        ON DELETE SET NULL (remember_id)
+);
+
+CREATE INDEX mcp_receipts_by_operation
+    ON mnemotrace.mcp_remember_receipts (space_id, remember_id)
+    WHERE remember_id IS NOT NULL;
 
 CREATE TABLE mnemotrace.fact_changes (
     space_id text COLLATE "C" NOT NULL,

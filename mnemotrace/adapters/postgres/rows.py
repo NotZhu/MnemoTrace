@@ -44,6 +44,8 @@ def space_from_row(
     memory_decay: bool,
     profile_auto_refresh: bool,
     session_summary_enabled: bool,
+    mcp_enabled_tools: list[str] | None,
+    mcp_instructions: str | None,
 ) -> Space:
     """从空间表还原领域快照。
 
@@ -55,6 +57,8 @@ def space_from_row(
         memory_decay: 是否启用记忆衰减和自动强化。
         profile_auto_refresh: 是否按事实变化自动刷新画像。
         session_summary_enabled: 是否后台更新会话滚动摘要。
+        mcp_enabled_tools: 空间允许的 MCP 工具。
+        mcp_instructions: 空间的 MCP 使用说明。
 
     Returns:
         空间快照。
@@ -67,6 +71,8 @@ def space_from_row(
         memory_decay,
         profile_auto_refresh,
         session_summary_enabled,
+        tuple(mcp_enabled_tools) if mcp_enabled_tools is not None else None,
+        mcp_instructions,
     )
 
 

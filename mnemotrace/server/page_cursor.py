@@ -3,12 +3,15 @@
 from base64 import b64decode, urlsafe_b64encode
 from typing import Annotated, Literal, Self
 
-from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from ...domain.ids import SessionId
-from ...ports.storage import SessionRegistration
-from .schemas import NonblankText
+from ..domain.ids import SessionId
+from ..ports.storage import SessionRegistration
+from .schemas.common import NonblankText
+
+
+class InvalidCursor(ValueError):
+    """游标格式无效或与列表的筛选范围不符。"""
 
 
 class PageCursor(BaseModel):
@@ -27,7 +30,7 @@ class PageCursor(BaseModel):
                 b64decode(encoded, altchars=b"-_", validate=True), strict=True
             )
         except (ValueError, OverflowError) as exc:
-            raise HTTPException(422, detail="invalid_cursor") from exc
+            raise InvalidCursor from exc
 
     def encode(self) -> str:
         """生成客户端可原样重传的游标。"""
@@ -56,7 +59,7 @@ class SessionPageCursor(PageCursor):
             return None
         cursor = cls.decode(token)
         if cursor.space_id != space_id:
-            raise HTTPException(422, detail="invalid_cursor")
+            raise InvalidCursor
         return SessionRegistration(SessionId(cursor.session_id), cursor.created_at)
 
 
@@ -73,5 +76,5 @@ class SequencePageCursor[Scope: BaseModel](PageCursor):
             return None
         cursor = cls.decode(token)
         if cursor.scope != scope:
-            raise HTTPException(422, detail="invalid_cursor")
+            raise InvalidCursor
         return cursor.position

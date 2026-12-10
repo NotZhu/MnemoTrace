@@ -18,7 +18,7 @@ from ..dependencies import (
     require_empty_body,
 )
 from ..errors import problem_responses
-from .schemas import ResourceId
+from ..schemas.common import ResourceId
 
 router = APIRouter(
     prefix="/spaces/{space_id}/profile",

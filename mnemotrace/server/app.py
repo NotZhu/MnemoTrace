@@ -1,7 +1,7 @@
 """装配 MnemoTrace 的 FastAPI 应用和 PostgreSQL 连接池。"""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 
 from fastapi import FastAPI
@@ -16,6 +16,7 @@ from ..ports.runtime import Clock
 from .dependencies import OperationAccess, ReadProfile, SubmitProfileRefresh
 from .errors import install_error_handlers, problem_responses
 from .health import router as health_router
+from .mcp.transport import McpEndpoint
 from .middleware import RequestBoundary
 from .recall_usage import RecallUsageQueue
 from .settings import READINESS_TIMEOUT_SECONDS, Settings
@@ -38,6 +39,11 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     profile_store = PostgresProfileRefresh(pool)
     read_profile: ReadProfile = profile_store.read
     submit_profile_refresh: SubmitProfileRefresh = profile_store.submit
+    mcp = (
+        McpEndpoint(settings.mcp, settings.max_body_bytes)
+        if settings.mcp.mode != "disabled"
+        else None
+    )
 
     embed_configured = any(
         key.startswith("MNEMOTRACE_EMBED_") for key in settings.runtime.inference_env
@@ -57,7 +63,10 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             ) as inference,
             pool,
             RecallUsageQueue(runtime_clock).run() as recall_usage,
+            AsyncExitStack() as mcp_lifespan,
         ):
+            if mcp is not None:
+                await mcp_lifespan.enter_async_context(mcp.server.session_manager.run())
             app.state.embedder = inference.embedder
             app.state.reranker = inference.reranker
             app.state.llm = inference.llm
@@ -106,4 +115,6 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
         app.include_router(
             module.router, prefix="/v1", responses=problem_responses(403, 409)
         )
+    if mcp is not None:
+        app.mount("/mcp/{space_id}", mcp)
     return app

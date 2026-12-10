@@ -1,7 +1,7 @@
 """把已认证账号绑定到 PostgreSQL 空间事务。"""
 
 from asyncio import CancelledError, create_task, current_task, shield
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from hashlib import sha256
 from typing import Literal, cast, overload
@@ -143,7 +143,7 @@ class PostgresStorage:
             await cursor.execute(
                 """
                 SELECT space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
                 FROM mnemotrace.spaces
                 WHERE owner_id = %s AND space_id > %s
                 ORDER BY space_id LIMIT %s
@@ -170,6 +170,10 @@ class PostgresStorage:
         memory_decay: bool | None,
         profile_auto_refresh: bool | None = None,
         session_summary_enabled: bool | None = None,
+        mcp_enabled_tools: Sequence[str] | None = None,
+        mcp_instructions: str | None = None,
+        set_mcp_enabled_tools: bool = False,
+        set_mcp_instructions: bool = False,
     ) -> Space:
         """检查空间归属并更新提供的设置，None 表示保留已有值。"""
         async with (
@@ -182,16 +186,22 @@ class PostgresStorage:
                 UPDATE mnemotrace.spaces
                 SET name = coalesce(%s, name), memory_decay = coalesce(%s, memory_decay),
                     profile_auto_refresh = coalesce(%s, profile_auto_refresh),
-                    session_summary_enabled = coalesce(%s, session_summary_enabled)
+                    session_summary_enabled = coalesce(%s, session_summary_enabled),
+                    mcp_enabled_tools = CASE WHEN %s THEN %s ELSE mcp_enabled_tools END,
+                    mcp_instructions = CASE WHEN %s THEN %s ELSE mcp_instructions END
                 WHERE space_id = %s AND owner_id = %s
                 RETURNING space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
                 """,
                 (
                     name,
                     memory_decay,
                     profile_auto_refresh,
                     session_summary_enabled,
+                    set_mcp_enabled_tools,
+                    list(mcp_enabled_tools) if mcp_enabled_tools is not None else None,
+                    set_mcp_instructions,
+                    mcp_instructions,
                     space_id.value,
                     self._owner_id,
                 ),

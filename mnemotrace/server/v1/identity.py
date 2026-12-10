@@ -7,7 +7,7 @@ from ...domain.ids import SpaceId
 from ..auth import AuthorizedStorage, OwnerDependency
 from ..dependencies import require_json
 from ..errors import problem_responses
-from .schemas import ResourceId
+from ..schemas.common import ResourceId
 
 router = APIRouter(tags=["identity"], responses=problem_responses(401, 503))
 _NO_STORE = {"headers": {"Cache-Control": {"schema": {"type": "string"}}}}

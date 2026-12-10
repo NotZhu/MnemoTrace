@@ -2,7 +2,12 @@
 
 from ..domain.ids import SessionId, SpaceId
 from ..ports.runtime import IdGenerator
-from ..ports.storage import SessionRegistration, Storage
+from ..ports.storage import (
+    MaintenanceStorage,
+    SessionRegistration,
+    SessionUnavailable,
+    Storage,
+)
 
 
 async def create_session(
@@ -32,3 +37,24 @@ async def create_session_registration(
     async with storage.session(space_id, write=True) as writer:
         registration = await writer.register_session(ids.new_session_id())
     return registration
+
+
+async def get_session(
+    storage: Storage, space_id: SpaceId, session_id: SessionId
+) -> SessionRegistration:
+    """读取授权空间内的一条会话登记。"""
+    async with storage.session(space_id) as reader:
+        session = await reader.get_session(session_id)
+    if session is None:
+        raise SessionUnavailable
+    return session
+
+
+async def erase_session(
+    storage: MaintenanceStorage, space_id: SpaceId, session_id: SessionId
+) -> None:
+    """在同一维护事务中擦除会话及只来自该会话的事实。"""
+    async with storage.maintenance_session(space_id) as writer:
+        if not await writer.has_session(session_id):
+            raise SessionUnavailable
+        await writer.delete_session_data(session_id)

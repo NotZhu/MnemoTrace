@@ -51,6 +51,8 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 控制台会话表和鉴权函数由 `001_initial.sql` 创建。开发实例使用空 PostgreSQL 数据库按当前基线初始化。已应用旧基线的开发实例需要重建数据库并重新签发 API Key。
 
+通过 MCP 访问自托管记忆时，按 [MCP 接入与部署](../docs/reference/mcp.md) 配置账号、Bearer 和 HTTPS 入口。
+
 ## 控制台本地开发
 
 以 `MNEMOTRACE_CONSOLE_ORIGIN=http://127.0.0.1:5173` 启动后端。在 `frontend/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm dev --host 127.0.0.1`，打开 [Vite 开发入口](http://127.0.0.1:5173/)。Vite 将 `/v1/` 和 `/readyz` 转发到本机 `8000`。

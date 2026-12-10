@@ -28,6 +28,8 @@ class Space:
     memory_decay: bool = False
     profile_auto_refresh: bool = False
     session_summary_enabled: bool = False
+    mcp_enabled_tools: tuple[str, ...] | None = None
+    mcp_instructions: str | None = None
 
     def __post_init__(self) -> None:
         require_type(self.id, SpaceId, "id", InvalidSpace)

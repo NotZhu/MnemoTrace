@@ -1,16 +1,9 @@
-"""定义召回、事实和来源读取使用的 HTTP 请求与响应。"""
+"""定义 REST 的召回、流式问答和事实列表契约。"""
 
 from datetime import datetime
-from typing import Annotated, Self, TypedDict
+from typing import Annotated, Self
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ...application.answer import AnswerStatus
 from ...application.graph_recall import (
@@ -20,38 +13,16 @@ from ...application.graph_recall import (
     MAX_GRAPH_PREDICATES,
     GraphRecallOptions,
 )
-from ...application.recall import (
-    DEFAULT_TOP_K,
-    MAX_QUERY_CHARS,
-    MAX_TOP_K,
-    RecallDegradedReason,
-    RecallEvidence,
-    RecallFilters,
-    RecallRelation,
-    RecallResult,
-)
-from ...domain.enums import Role, Source
-from ...domain.fact import Fact
+from ...application.recall import DEFAULT_TOP_K, MAX_QUERY_CHARS, MAX_TOP_K
+from ...domain.enums import Source
 from ...domain.ids import EntityId
-from ...domain.message import Message
-from ...domain.time import optional_utc_datetime, utc_datetime
-from ...domain.values import KNOWN_LABELS, Label, Predicate
+from ...domain.values import Predicate
 from ...ports.queries import FactState
-from .schemas import RFC3339, NonblankText, PageQuery
+from ..schemas.common import RFC3339, NonblankText, PageQuery
+from ..schemas.memory import FactResponse, LabelText, RecallFilterRequest
 
 IdText = Annotated[NonblankText, StringConstraints(max_length=256)]
 _QueryText = Annotated[NonblankText, StringConstraints(max_length=MAX_QUERY_CHARS)]
-
-
-def _validate_label(value: str) -> str:
-    return Label(value).value
-
-
-_LabelText = Annotated[
-    str,
-    AfterValidator(_validate_label),
-    Field(json_schema_extra={"enum": sorted(KNOWN_LABELS)}),
-]
 
 
 class GraphOptions(BaseModel):
@@ -87,19 +58,6 @@ class GraphOptions(BaseModel):
             ),
             max_hops=self.max_hops,
         )
-
-
-class RecallFilterRequest(BaseModel):
-    """筛选召回候选的标签和来源。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    labels: list[_LabelText] = Field(default_factory=list)
-    source: Source | None = None
-
-    def to_core(self) -> RecallFilters:
-        """转换为核心召回使用的领域条件。"""
-        return RecallFilters(tuple(map(Label, self.labels)), self.source)
 
 
 class RecallRequest(BaseModel):
@@ -141,7 +99,7 @@ class FactListQuery(PageQuery):
     state: FactState = "current"
     as_of: RFC3339 | None = None
     include_sensitive: bool = False
-    labels: list[_LabelText] = Field(default_factory=list)
+    labels: list[LabelText] = Field(default_factory=list)
     source: Source | None = None
     q: (
         Annotated[
@@ -157,101 +115,6 @@ class FactListQuery(PageQuery):
         if self.state == "all" and self.as_of is not None:
             raise ValueError("state 为 all 时须省略 as_of")
         return self
-
-
-class RelationResponse(BaseModel):
-    """实体关系事实的两个端点和规范谓词。"""
-
-    subject_entity_id: str
-    predicate: str
-    object_entity_id: str
-
-    @classmethod
-    def from_relation(cls, relation: RecallRelation) -> Self:
-        """转换关系中的领域标识。"""
-        return cls(
-            subject_entity_id=relation.subject_id.value,
-            predicate=relation.predicate.value,
-            object_entity_id=relation.object_entity_id.value,
-        )
-
-
-class EvidenceResponse(BaseModel):
-    """模型可使用的事实证据，不展开原文。"""
-
-    fact_id: str
-    text: str
-    valid_at: datetime | None
-    invalid_at: datetime | None
-    source_message_ids: list[str]
-    relation: RelationResponse | None
-
-
-class _EvidenceFields(TypedDict):
-    fact_id: str
-    text: str
-    valid_at: datetime | None
-    invalid_at: datetime | None
-    source_message_ids: list[str]
-    relation: RelationResponse | None
-
-
-def _evidence_fields(evidence: RecallEvidence) -> _EvidenceFields:
-    return {
-        "fact_id": evidence.fact_id.value,
-        "text": evidence.text,
-        "valid_at": optional_utc_datetime(evidence.valid_at),
-        "invalid_at": optional_utc_datetime(evidence.invalid_at),
-        "source_message_ids": [item.value for item in evidence.source_message_ids],
-        "relation": (
-            RelationResponse.from_relation(evidence.relation)
-            if evidence.relation is not None
-            else None
-        ),
-    }
-
-
-class RecallResponse(BaseModel):
-    """按相关性排序的证据及降级、重排与预算结果。"""
-
-    evidence: list[EvidenceResponse]
-    degraded_reason: RecallDegradedReason | None
-    rerank_applied: bool
-    truncated: bool
-
-    @classmethod
-    def from_result(cls, result: RecallResult) -> Self:
-        """按核心给出的顺序生成 HTTP 证据。"""
-        return cls(
-            evidence=[
-                EvidenceResponse(**_evidence_fields(item)) for item in result.evidence
-            ],
-            degraded_reason=result.degraded_reason,
-            rerank_applied=result.rerank_applied,
-            truncated=result.truncated,
-        )
-
-
-class FactResponse(EvidenceResponse):
-    """在证据基础上提供事实的收录、首次获知截止和可见性信息。"""
-
-    recorded_at: datetime
-    expired_at: datetime | None
-    sensitive: bool
-    source: Source
-    labels: list[str]
-
-    @classmethod
-    def from_fact(cls, fact: Fact) -> Self:
-        """将存储事实转换为公开详情。"""
-        return cls(
-            **_evidence_fields(RecallEvidence.from_fact(fact)),
-            recorded_at=utc_datetime(fact.recorded_at),
-            expired_at=optional_utc_datetime(fact.expired_at),
-            sensitive=fact.sensitive,
-            source=fact.source,
-            labels=[label.value for label in fact.labels],
-        )
 
 
 class FactPage(BaseModel):
@@ -281,33 +144,3 @@ class TimelinePage(BaseModel):
     items: list[TimelineEntryResponse]
     next_cursor: str | None
     evaluated_at: datetime
-
-
-class MessageResponse(BaseModel):
-    """独立读取的一条会话原文。"""
-
-    message_id: str
-    session_id: str
-    role: Role
-    content: str
-    event_time: datetime | None
-    recorded_at: datetime
-
-    @classmethod
-    def from_message(cls, message: Message) -> Self:
-        """以 UTC 表示原文的事件和收录时间。"""
-        return cls(
-            message_id=message.id.value,
-            session_id=message.session_id.value,
-            role=message.role,
-            content=message.content,
-            event_time=optional_utc_datetime(message.event_time),
-            recorded_at=utc_datetime(message.recorded_at),
-        )
-
-
-class MessagePage(BaseModel):
-    """按追加位置分页的会话原文。"""
-
-    items: list[MessageResponse]
-    next_cursor: str | None

@@ -11,12 +11,11 @@ from ...domain.time import utc_datetime
 from ..auth import AuthorizedStorage, OwnerDependency
 from ..dependencies import ClockDependency, require_empty_body, require_json
 from ..errors import problem_responses
-from .page_cursor import SpacePageCursor
+from ..page_cursor import SpacePageCursor
+from ..schemas.common import PageQuery, ResourceId
 from .schemas import (
     CREATED_LOCATION,
     IdempotencyKey,
-    PageQuery,
-    ResourceId,
     SpaceName,
     SpacePage,
     SpacePatchBody,
@@ -115,6 +114,10 @@ async def update_space(
             memory_decay=body.get("memory_decay"),
             profile_auto_refresh=body.get("profile_auto_refresh"),
             session_summary_enabled=body.get("session_summary_enabled"),
+            mcp_enabled_tools=body.get("mcp_enabled_tools"),
+            mcp_instructions=body.get("mcp_instructions"),
+            set_mcp_enabled_tools="mcp_enabled_tools" in body,
+            set_mcp_instructions="mcp_instructions" in body,
         )
     )
 

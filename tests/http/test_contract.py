@@ -127,6 +127,10 @@ async def test_session_summary_patch_accepts_only_strict_booleans() -> None:
             memory_decay=None,
             profile_auto_refresh=None,
             session_summary_enabled=True,
+            mcp_enabled_tools=None,
+            mcp_instructions=None,
+            set_mcp_enabled_tools=False,
+            set_mcp_instructions=False,
         )
 
 

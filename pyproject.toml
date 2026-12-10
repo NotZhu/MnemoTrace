@@ -14,7 +14,7 @@ dependencies = ["psycopg[binary]==3.3.8", "psycopg-pool==3.3.3"]
 
 [project.optional-dependencies]
 inference = ["httpx>=0.28,<1", "jsonschema>=4.26,<5", "tzdata"]
-server = ["mnemotrace[inference]", "fastapi>=0.128,<1", "pydantic>=2.11,<3", "uvicorn>=0.41,<1"]
+server = ["mnemotrace[inference]", "fastapi>=0.128,<1", "mcp>=2.3,<3", "pydantic>=2.11,<3", "uvicorn>=0.41,<1"]
 
 [dependency-groups]
 eval = ["filelock>=3.16,<4", "httpx>=0.28,<1", "pydantic>=2.11,<3", "tiktoken>=0.9,<1"]

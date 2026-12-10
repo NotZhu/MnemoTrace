@@ -1,0 +1,81 @@
+# MCP 接入与部署
+
+MnemoTrace 通过 Streamable HTTP 提供单空间 MCP，支持协议 `2026-07-28` 和 `2025-11-25`。面向 Codex、Claude Code 和支持配置 Bearer 请求头的客户端。空间 ID 由服务端根据 URL 取得。所有工具共用现有 PostgreSQL、记忆引擎和写入 worker。
+
+## 自托管配置
+
+先按[部署指南](../../deploy/README.md)启动实例，并初始化用于 MCP 的账号。为 MCP 单独生成随机令牌，例如使用 `openssl rand -hex 32`。把令牌交给部署端和接入客户端各自的密钥管理环境。
+
+MCP 表随当前 `001_initial.sql` 初始化。已应用旧基线的开发实例请使用新建的空 PostgreSQL 数据库初始化，并为新实例签发账号凭据。
+
+| API 环境变量 | 说明 |
+| --- | --- |
+| `MNEMOTRACE_MCP_MODE` | 默认 `disabled`。远程用 `bearer`。开发者在本机直接启动 API 时可显式选 `loopback`。 |
+| `MNEMOTRACE_MCP_OWNER_ID` | 已存在的账号 ID，可通过 `GET /v1/me` 查到。现有管理员 CLI 默认账号为 `owner`。 |
+| `MNEMOTRACE_MCP_ORIGIN` | 客户端访问 API 的完整来源，例如 `https://memory.example.com`。回环开发可用 `http://127.0.0.1:8000`。 |
+| `MNEMOTRACE_MCP_AUTH_TOKEN` | Bearer 模式必填。至少 32 个可见 ASCII 字符。轮换时更新部署和客户端配置并重启 API。 |
+| `MNEMOTRACE_MCP_ENABLED_TOOLS` | 部署级工具上限。省略时启用下表全部工具，空字符串表示禁用全部工具。 |
+
+Compose 的 Nginx 会转发 `/mcp/`。外层 HTTPS 代理保留原始 `Host`、`Authorization` 和 MCP 请求头，转发到主机回环上的控制台端口。回环免认证模式仅用于直接连接 `127.0.0.1` 或 `::1` 上的原生 API 进程，服务端拒绝代理转发头。启用前从回环/内网地址确认 API 健康，并使用真实 HTTPS 地址验收客户端。
+
+使用现有账号凭据调用 `PATCH /v1/spaces/{space_id}` 配置空间。以下示例提供空间说明并仅允许召回和事实查证。
+
+```json
+{
+  "mcp_enabled_tools": ["recall", "get_fact"],
+  "mcp_instructions": "回答涉及既有约定的问题前，先召回此空间的事实。"
+}
+```
+
+`mcp_enabled_tools: null` 继承部署白名单，`[]` 禁用全部工具。有效工具取部署和空间白名单的交集，禁用后既不列出也不可调用。设置 `mcp_instructions: null` 清除空间说明。说明交给客户端解释，服务端独立执行权限校验。
+
+## 配置客户端
+
+把示例 URL 中的空间标识换成控制台或 HTTP API 返回的 `space_id`。在启动客户端的环境里设置 `MNEMOTRACE_MCP_AUTH_TOKEN`。
+
+Codex `config.toml`：
+
+```toml
+[mcp_servers.mnemo_project]
+url = "https://memory.example.com/mcp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+bearer_token_env_var = "MNEMOTRACE_MCP_AUTH_TOKEN"
+```
+
+Claude Code MCP JSON 配置：
+
+```json
+{
+  "mcpServers": {
+    "mnemo_project": {
+      "type": "http",
+      "url": "https://memory.example.com/mcp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+      "headers": { "Authorization": "Bearer ${MNEMOTRACE_MCP_AUTH_TOKEN}" }
+    }
+  }
+}
+```
+
+## 工具与恢复
+
+| 工具 | 行为 |
+| --- | --- |
+| `remember` | 持久接收 `messages` 和 `idempotency_key`，返回任务 ID。可选 `source_id` 在同一空间内标识会话，复用时追加。省略时每次逻辑写入创建一个会话。 |
+| `get_operation`、`list_operations` | 读取或分页查找写入任务。可按状态和会话筛选任务列表。 |
+| `recall`、`get_fact` | 召回证据或查证事实。支持 `as_of`，默认只给事实、有效期和来源 ID。设 `include_source_messages=true` 附带原文，`max_source_chars` 单独限制原文字符数。原文中可能包含该事实以外的内容。 |
+| `list_sessions`、`get_session` | 分页查找会话和查证。会话详情可用 `include_messages=true` 分页读取原文。 |
+| `delete_fact`、`erase_session` | 删除一条事实或擦除一个会话。擦除会话同时处理关联的原文、任务及失去全部来源的事实。见[数据生命周期](../guides/data-lifecycle.md)。 |
+
+同一次写入超时或断线时，重发原消息、原 `source_id` 和原 `idempotency_key`。已经拿到任务 ID 后查询该任务，`succeeded` 表示数据库已提交。会话擦除和空间清空会留下最小重放拒绝记录。使用原幂等键或对同一已擦除来源再写入会返回 `write_erased`。保留的记录只有标识摘要，随空间删除一并移除。
+
+擦除工具带破坏性注解，其调用日志记录账号、空间、有效目标 ID、请求 ID 和操作结果。常规工具调用日志记录空间、请求 ID、结果和延迟。部署方可全局禁用擦除，也可限制到指定空间。每个 API 进程的 MCP 请求共享限流，超限返回 `429` 和 `Retry-After`。
+
+单空间接入、工具配置和擦除日志参考 Hindsight OSS 的实现。HTTP 传输和工具结构遵循 MCP 规范。[Hindsight OSS MCP](https://hindsight.ai/oss/developer/mcp-server) · [MCP 规范](https://modelcontextprotocol.io/specification/2026-07-28)
+MnemoTrace 的任务重放、证据和时间语义见 [HTTP API](http-api.md)。
+
+## 协议回归
+
+后端 CI 在专用 PostgreSQL 实例上运行 MCP 集成测试和官方 Conformance 的无状态协议场景。诊断工具只在测试进程中注册。本地复跑时，请设置 `MNEMOTRACE_TEST_POSTGRES_DSN` 指向独立测试实例，并提供 Node.js 22 和 npm。
+
+```bash
+MNEMOTRACE_RUN_MCP_CONFORMANCE=1 uv run --locked pytest -s tests/postgres/test_mcp_protocol.py
+```

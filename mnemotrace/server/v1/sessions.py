@@ -2,25 +2,19 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from ...adapters.runtime import UuidGenerator
-from ...application.sessions import create_session_registration
+from ...application import sessions
 from ...domain.ids import SessionId, SpaceId
 from ..auth import AuthorizedStorage
 from ..dependencies import require_empty_body
 from ..errors import problem_responses
-from .memory_schemas import MessagePage, MessageResponse
-from .page_cursor import SequencePageCursor, SessionPageCursor
-from .schemas import (
-    CREATED_LOCATION,
-    NonblankText,
-    PageQuery,
-    ResourceId,
-    SessionPage,
-    SessionResponse,
-)
+from ..paginated_reads import read_session_message_page, read_session_page
+from ..schemas.common import PageQuery, ResourceId
+from ..schemas.memory import MessagePage
+from ..schemas.sessions import SessionPage, SessionResponse
+from .schemas import CREATED_LOCATION
 
 router = APIRouter(
     prefix="/spaces/{space_id}/sessions",
@@ -28,18 +22,6 @@ router = APIRouter(
     responses=problem_responses(401, 404, 422, 503),
 )
 _ids = UuidGenerator()
-
-
-class MessageListScope(BaseModel):
-    """标识原文页所属的空间和会话。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    space_id: NonblankText
-    session_id: NonblankText
-
-
-MessagePageCursor = SequencePageCursor[MessageListScope]
 
 
 @router.post(
@@ -58,7 +40,9 @@ async def create_session(
     # 登记本身不使用正文，仍需让中间件在写入前检查流式请求的实际字节数。
     async for _ in request.stream():
         pass
-    session = await create_session_registration(storage, SpaceId(space_id), _ids)
+    session = await sessions.create_session_registration(
+        storage, SpaceId(space_id), _ids
+    )
     created = SessionResponse.from_registration(session)
     response.headers["Location"] = str(
         request.app.url_path_for(
@@ -75,22 +59,7 @@ async def list_sessions(
     query: Annotated[PageQuery, Query()],
 ) -> SessionPage:
     """分页列出所属空间的会话，包括尚未写入消息的会话。"""
-    async with storage.session(SpaceId(space_id)) as reader:
-        after = SessionPageCursor.position_for(query.cursor, space_id)
-        limit = query.limit
-        sessions = await reader.list_sessions(after=after, limit=limit + 1)
-    next_cursor = None
-    if len(sessions) > limit:
-        last = sessions[limit - 1]
-        next_cursor = SessionPageCursor(
-            space_id=space_id,
-            session_id=last.session_id.value,
-            created_at=last.created_at,
-        ).encode()
-    return SessionPage(
-        items=[SessionResponse.from_registration(item) for item in sessions[:limit]],
-        next_cursor=next_cursor,
-    )
+    return await read_session_page(storage, SpaceId(space_id), query)
 
 
 @router.get("/{session_id}", operation_id="getSession")
@@ -98,10 +67,9 @@ async def get_session(
     space_id: ResourceId, session_id: ResourceId, storage: AuthorizedStorage
 ) -> SessionResponse:
     """读取空间内指定的会话登记。"""
-    async with storage.session(SpaceId(space_id)) as reader:
-        session = await reader.get_session(SessionId(session_id))
-    if session is None:
-        raise HTTPException(404, detail="session_not_found")
+    session = await sessions.get_session(
+        storage, SpaceId(space_id), SessionId(session_id)
+    )
     return SessionResponse.from_registration(session)
 
 
@@ -116,11 +84,7 @@ async def delete_session(
     space_id: ResourceId, session_id: ResourceId, storage: AuthorizedStorage
 ) -> Response:
     """擦除会话、原文、写入任务和摘要。抽取事实在最后一个来源被擦除时撤下。"""
-    identifier = SessionId(session_id)
-    async with storage.maintenance_session(SpaceId(space_id)) as writer:
-        if not await writer.has_session(identifier):
-            raise HTTPException(404, detail="session_not_found")
-        await writer.delete_session_data(identifier)
+    await sessions.erase_session(storage, SpaceId(space_id), SessionId(session_id))
     return Response(status_code=204)
 
 
@@ -132,25 +96,6 @@ async def list_session_messages(
     storage: AuthorizedStorage,
 ) -> MessagePage:
     """按追加位置分页读取已登记会话的原文。"""
-    scope = MessageListScope(space_id=space_id, session_id=session_id)
-    identifier = SessionId(session_id)
-    async with storage.session(SpaceId(space_id)) as reader:
-        if not await reader.has_session(identifier):
-            raise HTTPException(404, detail="session_not_found")
-        after = MessagePageCursor.position_for(query.cursor, scope)
-        messages = await reader.list_session_messages(
-            identifier, after=after, limit=query.limit + 1
-        )
-    return MessagePage(
-        items=[
-            MessageResponse.from_message(message)
-            for _, message in messages[: query.limit]
-        ],
-        next_cursor=(
-            MessagePageCursor(
-                scope=scope, position=messages[query.limit - 1][0]
-            ).encode()
-            if len(messages) > query.limit
-            else None
-        ),
+    return await read_session_message_page(
+        storage, SpaceId(space_id), SessionId(session_id), query
     )

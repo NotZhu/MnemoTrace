@@ -10,8 +10,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from starlette.types import Send
 
+from ...application import facts
 from ...application.answer import Answer, AnswerDeltaEvent
-from ...application.recall import Recall, RecallQuery
+from ...application.recall import Recall, RecallQuery, resolve_recall_models
 from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import utc_datetime
 from ...domain.values import Label
@@ -28,6 +29,8 @@ from ..dependencies import (
     require_json,
 )
 from ..errors import problem_responses
+from ..schemas.common import ResourceId
+from ..schemas.memory import FactResponse, MessageResponse, RecallResponse
 from .audit_schemas import (
     ChangeListScope,
     ChangePageCursor,
@@ -46,15 +49,11 @@ from .memory_schemas import (
     AnswerRequest,
     FactListQuery,
     FactPage,
-    FactResponse,
-    MessageResponse,
     RecallRequest,
-    RecallResponse,
     TimelineEntryResponse,
     TimelinePage,
     TimelineQueryParams,
 )
-from .schemas import ResourceId
 
 router = APIRouter(
     prefix="/spaces/{space_id}",
@@ -99,17 +98,10 @@ async def _prepare_recall(
             [{"type": "value_error", "loc": ("body", "graph")}]
         ) from exc
     space = SpaceId(space_id)
-    embedder = dependencies.embedder
     reranker = dependencies.reranker
-    use_rerank = reranker is not None if body.rerank is None else body.rerank
-    if embedder is None or (use_rerank and reranker is None):
-        async with storage.session(space):
-            code = (
-                "embedding_not_configured"
-                if embedder is None
-                else "reranker_not_configured"
-            )
-            raise HTTPException(503, detail=code)
+    embedder, use_rerank = await resolve_recall_models(
+        storage, space, dependencies.embedder, reranker, rerank=body.rerank
+    )
     query = RecallQuery(
         body.query,
         top_k=body.top_k,
@@ -334,12 +326,12 @@ async def get_fact(
     include_sensitive: bool = False,
 ) -> FactResponse:
     """读取可见事实的详情和两条时间线。"""
-    async with storage.session(SpaceId(space_id)) as reader:
-        fact = await reader.get_fact(
-            FactId(fact_id), exclude_sensitive=not include_sensitive
-        )
-    if fact is None:
-        raise HTTPException(404, detail="fact_not_found")
+    fact = await facts.get_fact(
+        storage,
+        SpaceId(space_id),
+        FactId(fact_id),
+        exclude_sensitive=not include_sensitive,
+    )
     return FactResponse.from_fact(fact)
 
 
@@ -399,9 +391,5 @@ async def delete_fact(
     space_id: ResourceId, fact_id: ResourceId, storage: AuthorizedStorage
 ) -> Response:
     """删除指定事实及其派生记录，保留会话原文。"""
-    identifier = FactId(fact_id)
-    async with storage.session(SpaceId(space_id), write=True) as writer:
-        if await writer.get_fact(identifier) is None:
-            raise HTTPException(404, detail="fact_not_found")
-        await writer.delete_facts((identifier,))
+    await facts.delete_fact(storage, SpaceId(space_id), FactId(fact_id))
     return Response(status_code=204)

@@ -168,7 +168,7 @@ class PostgresReader:
             await cursor.execute(
                 """
                 SELECT space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
                 FROM mnemotrace.spaces WHERE space_id = %s
                 """,
                 (self.space_id.value,),
