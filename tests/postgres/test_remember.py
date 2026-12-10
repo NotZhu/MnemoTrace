@@ -523,7 +523,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
                     predicate=_PREDICATE,
                     valid_at=10.0,
                 )
-                for index in range(10)
+                for index in range(6)
             )
             evicted = original[-1]
             added = replace(
@@ -665,10 +665,11 @@ def test_remember_does_not_write_when_a_comparison_shard_fails(
                 return {
                     "facts": [
                         {**template, "text": f"星河项目设置 {index}"}
-                        for index in range(32)
+                        for index in range(10)
                     ]
                 }
-            if json.loads(prompt)["pairs"][0]["id"] == "31":
+            # 首条事实与其余九条配对，第九对进入同一锚点的第二片。
+            if json.loads(prompt)["pairs"][0]["id"] == "9":
                 if error is CompletionTruncated:
                     raise CompletionTruncated("测试裁决分片被截断")
                 return {"decisions": []}
@@ -681,7 +682,10 @@ def test_remember_does_not_write_when_a_comparison_shard_fails(
             session_id = await memory.create_session()
             with pytest.raises(error):
                 await memory.remember(_CURRENT, session_id=session_id)
-            assert [len(call) for call in model.comparison_calls[:2]] == [30, 1]
+            assert model.comparison_calls[:2] == [
+                tuple(f"星河项目设置 {index}" for index in range(1, 9)),
+                ("星河项目设置 9",),
+            ]
             async with storage.session(scope.id) as reader:
                 assert not await reader.last_messages(session_id, 10)
                 assert not await reader.query_facts(
@@ -1264,7 +1268,7 @@ def test_remember_records_write_lock_duration_for_long_timeline(
 
             assert len(result.fact_changes) == 1
             assert model.comparison_calls == [
-                tuple(item.text for item in (*history[:9], old))
+                tuple(item.text for item in (*history[:5], old))
             ]
             (initial_pairs,) = reused_pairs
             assert initial_pairs is not None

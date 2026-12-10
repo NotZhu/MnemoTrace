@@ -32,7 +32,7 @@ pytestmark = pytest.mark.postgres
 def test_write_candidates_fuse_both_routes_and_limit_total(
     database: PgDatabase,
 ) -> None:
-    """两路共同命中优先，两路各自的候选可以进入融合后的十条。"""
+    """两路共同命中优先，两路各自的候选可以进入融合后的六条。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -99,7 +99,7 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
                     embedding_space=embedding.embedding_space,
                     reference_time=30.0,
                 )
-            expected = {item.id for item in (shared, *lexical[:4], *vectors[:5])}
+            expected = {item.id for item in (shared, *lexical[:2], *vectors[:3])}
             assert result.existing_facts.keys() == expected
             assert [old for _, old in result.pairs] == sorted(
                 expected, key=lambda fact_id: fact_id.value
