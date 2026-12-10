@@ -95,11 +95,15 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
                 "memory_decay",
                 "profile_auto_refresh",
                 "session_summary_enabled",
+                "mcp_enabled_tools",
+                "mcp_instructions",
             }
             assert body["created_at"].endswith("Z")
             assert body["memory_decay"] is False
             assert body["profile_auto_refresh"] is False
             assert body["session_summary_enabled"] is False
+            assert body["mcp_enabled_tools"] is None
+            assert body["mcp_instructions"] is None
             second = await client.post(
                 "/v1/spaces", headers=headers, json={"name": "学习"}
             )

@@ -1041,6 +1041,10 @@ export interface components {
             profile_auto_refresh?: boolean;
             /** Session Summary Enabled */
             session_summary_enabled?: boolean;
+            /** Mcp Enabled Tools */
+            mcp_enabled_tools?: ("remember" | "get_operation" | "list_operations" | "recall" | "get_fact" | "list_sessions" | "get_session" | "delete_fact" | "erase_session")[] | null;
+            /** Mcp Instructions */
+            mcp_instructions?: string | null;
         };
         /**
          * SpaceResponse
@@ -1057,6 +1061,10 @@ export interface components {
             profile_auto_refresh: boolean;
             /** Session Summary Enabled */
             session_summary_enabled: boolean;
+            /** Mcp Enabled Tools */
+            mcp_enabled_tools: string[] | null;
+            /** Mcp Instructions */
+            mcp_instructions: string | null;
             /**
              * Created At
              * Format: date-time

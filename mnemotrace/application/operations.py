@@ -47,6 +47,10 @@ class IdempotencyConflict(ValueError):
     """幂等键已用于同一空间的另一批写入。"""
 
 
+class ErasedWrite(LookupError):
+    """请求引用了已经擦除的写入或来源。"""
+
+
 class QueueFull(RuntimeError):
     """空间的待处理任务达到上限。"""
 

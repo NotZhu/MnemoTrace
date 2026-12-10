@@ -11,8 +11,16 @@ from pydantic import BaseModel
 from pydantic_core import ErrorDetails
 from starlette.exceptions import HTTPException
 
+from ..application.facts import FactNotFound
+from ..application.recall import RecallModelUnavailable
 from ..ports.inference import InferenceError
-from ..ports.storage import CommitOutcomeUnknown, LastSpaceRequired, SpaceUnavailable
+from ..ports.storage import (
+    CommitOutcomeUnknown,
+    LastSpaceRequired,
+    SessionUnavailable,
+    SpaceUnavailable,
+)
+from .page_cursor import InvalidCursor
 from .response_headers import request_id
 
 _logger = logging.getLogger(__name__)
@@ -176,6 +184,24 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SpaceUnavailable)
     async def handle_space(request: Request, exc: SpaceUnavailable) -> JSONResponse:
         return problem(request, 404, "space_not_found")
+
+    @app.exception_handler(SessionUnavailable)
+    async def handle_session(request: Request, exc: SessionUnavailable) -> JSONResponse:
+        return problem(request, 404, "session_not_found")
+
+    @app.exception_handler(FactNotFound)
+    async def handle_fact(request: Request, exc: FactNotFound) -> JSONResponse:
+        return problem(request, 404, "fact_not_found")
+
+    @app.exception_handler(InvalidCursor)
+    async def handle_cursor(request: Request, exc: InvalidCursor) -> JSONResponse:
+        return problem(request, 422, "invalid_cursor")
+
+    @app.exception_handler(RecallModelUnavailable)
+    async def handle_recall_model(
+        request: Request, exc: RecallModelUnavailable
+    ) -> JSONResponse:
+        return problem(request, 503, exc.code)
 
     @app.exception_handler(LastSpaceRequired)
     async def handle_last_space(

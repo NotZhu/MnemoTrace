@@ -1,13 +1,11 @@
-"""定义 HTTP 公共校验类型及空间和会话的请求与响应。"""
+"""定义 REST 空间管理和请求头的契约。"""
 
-import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Self
 
 from fastapi import Header
 from pydantic import (
     AfterValidator,
-    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -18,52 +16,19 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from ...domain._validation import require_nonblank, timestamp
-from ...domain.errors import DomainError
 from ...domain.space import Space
 from ...domain.time import utc_datetime
-from ...ports.storage import SessionRegistration
-
-_RFC3339 = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
-    r"(?:\.[0-9]{1,6})?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})"
-)
-
-
-def _nonblank_text(value: str) -> str:
-    require_nonblank(value, "文本")
-    if "\x00" in value:
-        raise ValueError("文本不能包含空字符")
-    value.encode("utf-8")
-    return value
+from ..mcp.settings import MCP_TOOLS, McpToolName
+from ..schemas.common import NonblankText
 
 
 def _strip_text(value: object) -> object:
     return value.strip() if isinstance(value, str) else value
 
 
-def _validate_rfc3339_text(value: object) -> str:
-    if not isinstance(value, str) or not _RFC3339.fullmatch(value):
-        raise ValueError("须为带时区且最多六位小数的 RFC 3339 日期时间")
-    return value
-
-
-def _normalize_utc(value: datetime) -> datetime:
-    try:
-        utc_value = value.astimezone(UTC)
-    except OverflowError:
-        raise ValueError("转换后的 UTC 时间超出支持范围") from None
-    timestamp(utc_value.timestamp(), "时间", DomainError)
-    return utc_value
-
-
-NonblankText = Annotated[str, AfterValidator(_nonblank_text)]
-ResourceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 IdempotencyKey = Annotated[
     str, Header(alias="Idempotency-Key", pattern=r"^[!-~]{1,128}$")
 ]
-UtcDatetime = Annotated[AwareDatetime, AfterValidator(_normalize_utc)]
-RFC3339 = Annotated[UtcDatetime, BeforeValidator(_validate_rfc3339_text)]
 
 CREATED_LOCATION = {
     "headers": {
@@ -97,11 +62,18 @@ class SpacePatch(TypedDict, total=False):
     memory_decay: Annotated[bool, Field(strict=True)]
     profile_auto_refresh: Annotated[bool, Field(strict=True)]
     session_summary_enabled: Annotated[bool, Field(strict=True)]
+    mcp_enabled_tools: (
+        Annotated[list[McpToolName], Field(max_length=len(MCP_TOOLS))] | None
+    )
+    mcp_instructions: Annotated[NonblankText, Field(max_length=4000)] | None
 
 
 def _require_space_update(patch: SpacePatch) -> SpacePatch:
     if not patch:
         raise ValueError("请提供要更新的空间设置")
+    tools = patch.get("mcp_enabled_tools")
+    if tools is not None and len(tools) != len(set(tools)):
+        raise ValueError("MCP 工具列表不能包含重复项")
     return patch
 
 
@@ -116,6 +88,8 @@ class SpaceResponse(BaseModel):
     memory_decay: bool
     profile_auto_refresh: bool
     session_summary_enabled: bool
+    mcp_enabled_tools: tuple[str, ...] | None
+    mcp_instructions: str | None
     created_at: datetime
 
     @classmethod
@@ -127,6 +101,8 @@ class SpaceResponse(BaseModel):
             memory_decay=space.memory_decay,
             profile_auto_refresh=space.profile_auto_refresh,
             session_summary_enabled=space.session_summary_enabled,
+            mcp_enabled_tools=space.mcp_enabled_tools,
+            mcp_instructions=space.mcp_instructions,
             created_at=utc_datetime(space.created_at),
         )
 
@@ -145,34 +121,3 @@ class SpacePage(BaseModel):
 
     items: list[SpaceResponse]
     next_cursor: str | None
-
-
-class SessionResponse(BaseModel):
-    """空间内的会话登记，创建时间以 UTC 返回。"""
-
-    session_id: str
-    created_at: datetime
-
-    @classmethod
-    def from_registration(cls, session: SessionRegistration) -> Self:
-        """将会话登记转换为 HTTP 响应。"""
-        return cls(
-            session_id=session.session_id.value,
-            created_at=session.created_at.astimezone(UTC),
-        )
-
-
-class SessionPage(BaseModel):
-    """按创建时间分页的会话登记。"""
-
-    items: list[SessionResponse]
-    next_cursor: str | None
-
-
-class PageQuery(BaseModel):
-    """空间、会话和事实列表共用的分页参数。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    limit: Annotated[int, Field(ge=1, le=100)] = 50
-    cursor: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")] | None = None

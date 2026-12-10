@@ -2,15 +2,14 @@
 
 from typing import Annotated, Self
 
-from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...domain.enums import Source
 from ...domain.ids import FactId
 from ...domain.time import EPOCH_SECONDS_LIMIT, MIN_EPOCH_SECONDS
 from ...ports.queries import FactCursor, FactState, TimelineCursor
-from .page_cursor import PageCursor
-from .schemas import NonblankText, UtcDatetime
+from ..page_cursor import InvalidCursor, PageCursor
+from ..schemas.common import NonblankText, UtcDatetime
 
 
 class FactListScope(BaseModel):
@@ -40,7 +39,7 @@ class FactPageCursor(PageCursor):
         """解析客户端游标并校验它仍对应当前筛选和空间。"""
         parsed = cls.decode(token)
         if parsed.scope != scope:
-            raise HTTPException(422, detail="invalid_cursor")
+            raise InvalidCursor
         return parsed
 
     def position(self) -> FactCursor:
@@ -70,7 +69,7 @@ class TimelinePageCursor(PageCursor):
         """解析时间线游标并校验它仍对应当前空间与敏感范围。"""
         parsed = cls.decode(token)
         if parsed.scope != scope:
-            raise HTTPException(422, detail="invalid_cursor")
+            raise InvalidCursor
         return parsed
 
     def position(self) -> TimelineCursor:

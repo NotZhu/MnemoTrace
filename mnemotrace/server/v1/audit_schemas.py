@@ -10,8 +10,8 @@ from ...application.operations import OperationStatus
 from ...domain.fact import Fact
 from ...domain.time import optional_utc_datetime, utc_datetime
 from ...ports.storage import FactChange
-from .page_cursor import SequencePageCursor
-from .schemas import NonblankText, PageQuery
+from ..page_cursor import SequencePageCursor
+from ..schemas.common import NonblankText, PageQuery
 
 
 class FactChangesQuery(PageQuery):

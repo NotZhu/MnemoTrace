@@ -46,3 +46,4 @@ MnemoTrace 是面向 LLM 智能体的开源、自托管记忆引擎。本索引�
 - 报告漏洞：[安全政策](../SECURITY.md)
 - 查看用户可见变化和兼容性影响：[变更日志](../CHANGELOG.md)
 - 开发规范与验证入口：[AGENTS.md](../AGENTS.md)
+- **连接 MCP 客户端**：为 Codex、Claude Code 等客户端接入自托管空间。见 [MCP 接入与部署](reference/mcp.md)。

@@ -10,6 +10,7 @@ from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_v
 
 from .benchmarks.registry import benchmark_definition
 from .contracts import BackendName, Benchmark, Record
+from .tokenizer import DEFAULT_TOKENIZER
 
 ALL_BACKENDS: tuple[BackendName, ...] = ("mnemotrace", "full-context", "bm25")
 
@@ -88,7 +89,7 @@ class PublicConfig(Record):
     mnemotrace: MemorySettings | None = None
     backends: tuple[BackendName, ...] = ALL_BACKENDS
     reader_context_tokens: PositiveInt
-    tokenizer: str = "o200k_base"
+    tokenizer: str = Field(default=DEFAULT_TOKENIZER, min_length=1)
     evidence_tokens: PositiveInt = 4096
     top_k: int = Field(default=20, ge=1, le=100)
     timeout_seconds: PositiveFloat = 90

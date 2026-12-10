@@ -1,0 +1,168 @@
+"""定义事实、召回证据与来源原文共用的契约。"""
+
+from datetime import datetime
+from typing import Annotated, Self, TypedDict
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from ...application.recall import (
+    RecallDegradedReason,
+    RecallEvidence,
+    RecallFilters,
+    RecallRelation,
+    RecallResult,
+)
+from ...domain.enums import Role, Source
+from ...domain.fact import Fact
+from ...domain.message import Message
+from ...domain.time import optional_utc_datetime, utc_datetime
+from ...domain.values import KNOWN_LABELS, Label
+
+
+def _validate_label(value: str) -> str:
+    return Label(value).value
+
+
+LabelText = Annotated[
+    str,
+    AfterValidator(_validate_label),
+    Field(json_schema_extra={"enum": sorted(KNOWN_LABELS)}),
+]
+
+
+class RecallFilterRequest(BaseModel):
+    """筛选召回候选的标签和来源。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    labels: list[LabelText] = Field(default_factory=list)
+    source: Source | None = None
+
+    def to_core(self) -> RecallFilters:
+        """转换为核心召回使用的领域条件。"""
+        return RecallFilters(tuple(map(Label, self.labels)), self.source)
+
+
+class RelationResponse(BaseModel):
+    """实体关系事实的两个端点和规范谓词。"""
+
+    subject_entity_id: str
+    predicate: str
+    object_entity_id: str
+
+    @classmethod
+    def from_relation(cls, relation: RecallRelation) -> Self:
+        """转换关系中的领域标识。"""
+        return cls(
+            subject_entity_id=relation.subject_id.value,
+            predicate=relation.predicate.value,
+            object_entity_id=relation.object_entity_id.value,
+        )
+
+
+class EvidenceResponse(BaseModel):
+    """模型可使用的事实证据，不展开原文。"""
+
+    fact_id: str
+    text: str
+    valid_at: datetime | None
+    invalid_at: datetime | None
+    source_message_ids: list[str]
+    relation: RelationResponse | None
+
+
+class _EvidenceFields(TypedDict):
+    fact_id: str
+    text: str
+    valid_at: datetime | None
+    invalid_at: datetime | None
+    source_message_ids: list[str]
+    relation: RelationResponse | None
+
+
+def _evidence_fields(evidence: RecallEvidence) -> _EvidenceFields:
+    return {
+        "fact_id": evidence.fact_id.value,
+        "text": evidence.text,
+        "valid_at": optional_utc_datetime(evidence.valid_at),
+        "invalid_at": optional_utc_datetime(evidence.invalid_at),
+        "source_message_ids": [item.value for item in evidence.source_message_ids],
+        "relation": (
+            RelationResponse.from_relation(evidence.relation)
+            if evidence.relation is not None
+            else None
+        ),
+    }
+
+
+class RecallResponse(BaseModel):
+    """按相关性排序的证据及降级、重排与预算结果。"""
+
+    evidence: list[EvidenceResponse]
+    degraded_reason: RecallDegradedReason | None
+    rerank_applied: bool
+    truncated: bool
+
+    @classmethod
+    def from_result(cls, result: RecallResult) -> Self:
+        """按核心给出的顺序生成 HTTP 证据。"""
+        return cls(
+            evidence=[
+                EvidenceResponse(**_evidence_fields(item)) for item in result.evidence
+            ],
+            degraded_reason=result.degraded_reason,
+            rerank_applied=result.rerank_applied,
+            truncated=result.truncated,
+        )
+
+
+class FactResponse(EvidenceResponse):
+    """在证据基础上提供事实的收录、首次获知截止和可见性信息。"""
+
+    recorded_at: datetime
+    expired_at: datetime | None
+    sensitive: bool
+    source: Source
+    labels: list[str]
+
+    @classmethod
+    def from_fact(cls, fact: Fact) -> Self:
+        """将存储事实转换为公开详情。"""
+        return cls(
+            **_evidence_fields(RecallEvidence.from_fact(fact)),
+            recorded_at=utc_datetime(fact.recorded_at),
+            expired_at=optional_utc_datetime(fact.expired_at),
+            sensitive=fact.sensitive,
+            source=fact.source,
+            labels=[label.value for label in fact.labels],
+        )
+
+
+class MessageResponse(BaseModel):
+    """独立读取的一条会话原文。"""
+
+    message_id: str
+    session_id: str
+    role: Role
+    content: str
+    event_time: datetime | None
+    recorded_at: datetime
+
+    @classmethod
+    def from_message(cls, message: Message) -> Self:
+        """以 UTC 表示原文的事件和收录时间。"""
+        return cls(
+            message_id=message.id.value,
+            session_id=message.session_id.value,
+            role=message.role,
+            content=message.content,
+            event_time=optional_utc_datetime(message.event_time),
+            recorded_at=utc_datetime(message.recorded_at),
+        )
+
+
+class MessagePage(BaseModel):
+    """按追加位置分页的会话原文。"""
+
+    items: list[MessageResponse]
+    next_cursor: str | None

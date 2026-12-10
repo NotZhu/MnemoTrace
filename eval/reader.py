@@ -2,8 +2,7 @@
 
 from collections.abc import Callable
 
-import tiktoken
-
+from . import tokenizer
 from .contracts import (
     EVIDENCE_SEPARATOR,
     Answer,
@@ -21,13 +20,12 @@ _CHAT_OVERHEAD = 8
 class Reader:
     """在同一编码和模板下构造所有对照组的回答输入。"""
 
-    def __init__(self, tokenizer: str, evidence_tokens: int, input_limit: int) -> None:
-        self._encoding = tiktoken.get_encoding(tokenizer)
+    def __init__(
+        self, tokenizer_name: str, evidence_tokens: int, input_limit: int
+    ) -> None:
+        self._encoding = tokenizer.load_tokenizer(tokenizer_name)
         self._evidence_tokens = evidence_tokens
         self._input_limit = input_limit
-
-    def _tokens(self, text: str) -> list[int]:
-        return self._encoding.encode(text, disallowed_special=())
 
     def context(self, evidence: tuple[Evidence, ...], *, full: bool) -> str:
         """按证据顺序组装上下文，全文保留全部内容。"""
@@ -37,14 +35,12 @@ class Reader:
             parts.append(item.text)
             if not full:
                 candidate = EVIDENCE_SEPARATOR.join(parts)
-                tokens = self._tokens(candidate)
+                tokens = self._encoding.encode(candidate)
                 if len(tokens) > self._evidence_tokens:
-                    clipped = self._encoding.decode(
-                        tokens[: self._evidence_tokens], errors="ignore"
+                    clipped = tokenizer.text_prefix(
+                        self._encoding, candidate, tokens, self._evidence_tokens
                     )
-                    while len(self._tokens(clipped)) > self._evidence_tokens:
-                        clipped = clipped[:-1]
-                    if candidate.startswith(clipped) and clipped.startswith(running):
+                    if clipped.startswith(running):
                         return clipped
                     return running
                 running = candidate
@@ -70,7 +66,7 @@ class Reader:
             instruction += "Give a concise answer based on the best available evidence."
         date = f"\nQuestion time: {query.event_time}" if query.event_time else ""
         prompt = f"{instruction}\n\nEvidence:\n{context}\n\nQuestion: {query.text}{date}{options}"
-        if len(self._tokens(prompt)) + _CHAT_OVERHEAD > self._input_limit:
+        if len(self._encoding.encode(prompt)) + _CHAT_OVERHEAD > self._input_limit:
             raise EvaluationError("完整回答请求超出上下文窗口")
         return prompt
 
@@ -89,6 +85,6 @@ class Reader:
         return Answer(
             context=context,
             prompt=prompt,
-            context_tokens=len(self._tokens(context)),
+            context_tokens=len(self._encoding.encode(context)),
             completion=chat.complete(prompt, on_call=on_call),
         )

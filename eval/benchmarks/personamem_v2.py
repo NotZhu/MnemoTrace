@@ -8,9 +8,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from pydantic import TypeAdapter
-from tiktoken import Encoding
 
-from ..contracts import Case, Evidence, Query, Reference, Session, Turn
+from ..contracts import Case, EvaluationError, Evidence, Query, Reference, Session, Turn
+from ..tokenizer import TextTokenizer, text_prefix
 from ._upstream import DatasetContents, TextTurn, Upstream
 from .definition import BenchmarkDefinition, turn_prefix
 from .verdict import ChoiceVerdict
@@ -92,21 +92,23 @@ def score_choice(case: Case, hypothesis: str) -> bool:
     return choice is not None and choice[1].upper() == case.reference.correct_choice
 
 
-def _turn_fragments(turn: Turn, encoding: Encoding) -> Iterator[str]:
+def _turn_fragments(turn: Turn, encoding: TextTokenizer) -> Iterator[str]:
     prefix = turn_prefix(turn)
     text = prefix + turn.text
     while True:
-        tokens = encoding.encode(text, disallowed_special=())
+        tokens = encoding.encode(text)
         if len(tokens) <= _BM25_CHUNK_TOKENS:
             yield text
             return
         # 同一发言切开的后段仍须保留说话角色与同一个来源 ID。
-        part = encoding.decode(tokens[:_BM25_CHUNK_TOKENS], errors="ignore")
+        part = text_prefix(encoding, text, tokens, _BM25_CHUNK_TOKENS)
+        if len(part) <= len(prefix):
+            raise EvaluationError("PersonaMem v2 的 BM25 候选预算不足以切分发言")
         yield part
         text = prefix + text[len(part) :]
 
 
-def _session_chunks(session: Session, encoding: Encoding) -> Iterator[Evidence]:
+def _session_chunks(session: Session, encoding: TextTokenizer) -> Iterator[Evidence]:
     parts: list[str] = []
     turn_ids: list[str] = []
 
@@ -121,10 +123,7 @@ def _session_chunks(session: Session, encoding: Encoding) -> Iterator[Evidence]:
         for text in _turn_fragments(turn, encoding):
             if (
                 parts
-                and len(
-                    encoding.encode("\n".join((*parts, text)), disallowed_special=())
-                )
-                > _BM25_CHUNK_TOKENS
+                and len(encoding.encode("\n".join((*parts, text)))) > _BM25_CHUNK_TOKENS
             ):
                 yield candidate()
                 parts.clear()
@@ -136,7 +135,7 @@ def _session_chunks(session: Session, encoding: Encoding) -> Iterator[Evidence]:
 
 
 def _bm25_candidates(
-    encoding: Encoding, history: tuple[Session, ...]
+    encoding: TextTokenizer, history: tuple[Session, ...]
 ) -> tuple[Evidence, ...]:
     return tuple(
         item for session in history for item in _session_chunks(session, encoding)

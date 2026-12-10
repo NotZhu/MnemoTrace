@@ -3,9 +3,8 @@
 from pathlib import Path
 
 import pytest
-import tiktoken
 
-from eval import mnemotrace
+from eval import mnemotrace, tokenizer
 from eval.benchmarks.data import Dataset, Release
 from eval.config import Config, Memory, Model
 from eval.contracts import Case, Query, Reference, Session, Turn
@@ -13,13 +12,11 @@ from tests.eval.support import EVENT_TIME
 
 
 class _ByteEncoding:
-    def encode(
-        self, text: str, *, disallowed_special: tuple[str, ...] = ()
-    ) -> list[int]:
+    def encode(self, text: str) -> list[int]:
         return list(text.encode())
 
-    def decode(self, tokens: list[int], *, errors: str = "strict") -> str:
-        return bytes(tokens).decode(errors=errors)
+    def decode(self, tokens: list[int]) -> str:
+        return bytes(tokens).decode(errors="ignore")
 
 
 @pytest.fixture
@@ -48,7 +45,7 @@ def dataset() -> Dataset:
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
     """配置本地假端点及无需下载的确定性 tokenizer。"""
-    monkeypatch.setattr(tiktoken, "get_encoding", lambda _: _ByteEncoding())
+    monkeypatch.setattr(tokenizer, "_load_deepseek", _ByteEncoding)
     monkeypatch.setattr(mnemotrace, "sleep", lambda _: None)
     return Config(
         benchmark="longmemeval-s",

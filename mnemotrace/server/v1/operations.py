@@ -1,31 +1,30 @@
 """接收会话记忆批次并公开持久写入的进度。"""
 
-from datetime import UTC, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field
 
 from ...application.operations import (
     IdempotencyConflict,
-    Operation,
     OperationNotFound,
-    OperationStatus,
     QueueFull,
     WriteModelsUnavailable,
 )
-from ...application.remember import (
-    MessageInput,
-    RememberStage,
-    UnrepresentableMessageTime,
-)
-from ...domain.enums import Role
+from ...application.remember import UnrepresentableMessageTime
 from ...domain.ids import SessionId, SpaceId
 from ...ports.storage import SessionUnavailable
 from ..auth import OwnerDependency
 from ..dependencies import OperationsDependency, require_json
 from ..errors import problem_responses
+from ..paginated_reads import read_operation_page
+from ..schemas.common import ResourceId
+from ..schemas.operations import (
+    OperationListQuery,
+    OperationPage,
+    OperationResponse,
+    RememberRequest,
+)
 from .audit_schemas import (
     ChangeListScope,
     ChangePageCursor,
@@ -33,133 +32,13 @@ from .audit_schemas import (
     FactChangesQuery,
     OperationFactChangePage,
 )
-from .page_cursor import SequencePageCursor
-from .schemas import (
-    CREATED_LOCATION,
-    RFC3339,
-    IdempotencyKey,
-    NonblankText,
-    PageQuery,
-    ResourceId,
-)
+from .schemas import CREATED_LOCATION, IdempotencyKey
 
 router = APIRouter(
     prefix="/spaces/{space_id}",
     tags=["operations"],
     responses=problem_responses(401, 404, 422, 503),
 )
-
-
-class RememberMessage(BaseModel):
-    """一条待抽取的原文。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    role: Role
-    content: NonblankText
-    event_time: RFC3339 | None = None
-
-    def to_input(self) -> MessageInput:
-        """转换为核心写入接受的消息。"""
-        role: Literal["user", "assistant"] = (
-            "user" if self.role == Role.USER else "assistant"
-        )
-        return MessageInput(
-            role,
-            self.content,
-            self.event_time.timestamp() if self.event_time is not None else None,
-        )
-
-
-class RememberRequest(BaseModel):
-    """按会话内的发言顺序接收非空批次。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    messages: Annotated[list[RememberMessage], Field(min_length=1, max_length=64)]
-
-
-class OperationError(BaseModel):
-    """后台失败的公开分类。"""
-
-    code: str
-    stage: RememberStage | None = None
-
-
-class OperationSummary(BaseModel):
-    """写入进度与失败诊断。"""
-
-    operation_id: str
-    session_id: str
-    status: OperationStatus
-    attempts: Annotated[int, Field(ge=0)]
-    created_at: datetime
-    updated_at: datetime
-    next_retry_at: datetime | None = None
-    error: OperationError | None = None
-
-    @classmethod
-    def from_operation(cls, item: Operation) -> Self:
-        """投影列表和详情共用的任务字段。"""
-        return cls(
-            operation_id=item.operation_id,
-            session_id=item.session_id.value,
-            status=item.status,
-            attempts=item.attempts,
-            created_at=item.created_at.astimezone(UTC),
-            updated_at=item.updated_at.astimezone(UTC),
-            next_retry_at=item.next_retry_at.astimezone(UTC)
-            if item.next_retry_at
-            else None,
-            error=OperationError(code=item.error_code, stage=item.error_stage)
-            if item.error_code
-            else None,
-        )
-
-
-class OperationResponse(OperationSummary):
-    """写入进度与已发布的结果摘要。"""
-
-    message_ids: list[str] | None = None
-    fact_change_count: int | None = None
-
-    @classmethod
-    def from_operation(cls, item: Operation) -> Self:
-        """在任务状态的基础上添加已发布的结果。"""
-        return cls(
-            **OperationSummary.from_operation(item).model_dump(),
-            message_ids=list(item.message_ids)
-            if item.message_ids is not None
-            else None,
-            fact_change_count=item.fact_change_count,
-        )
-
-
-class OperationListQuery(PageQuery):
-    """查询同一空间内指定状态或会话的任务。"""
-
-    status: OperationStatus | None = None
-    session_id: ResourceId | None = None
-
-
-class OperationListScope(BaseModel):
-    """标识任务列表的空间和完整筛选范围。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    space_id: NonblankText
-    status: OperationStatus | None
-    session_id: NonblankText | None
-
-
-OperationPageCursor = SequencePageCursor[OperationListScope]
-
-
-class OperationPage(BaseModel):
-    """一页按接收顺序排列的任务。"""
-
-    items: list[OperationSummary]
-    next_cursor: str | None
 
 
 @router.post(
@@ -227,31 +106,7 @@ async def list_operations(
     owner_id: OwnerDependency,
 ) -> OperationPage:
     """按接收顺序倒序列出当前空间的任务。"""
-    scope = OperationListScope(
-        space_id=space_id, status=query.status, session_id=query.session_id
-    )
-    items = await operations.list(
-        owner_id,
-        SpaceId(space_id),
-        status=query.status,
-        session_id=SessionId(query.session_id)
-        if query.session_id is not None
-        else None,
-        after=OperationPageCursor.position_for(query.cursor, scope),
-        limit=query.limit + 1,
-    )
-    return OperationPage(
-        items=[
-            OperationSummary.from_operation(item) for _, item in items[: query.limit]
-        ],
-        next_cursor=(
-            OperationPageCursor(
-                scope=scope, position=items[query.limit - 1][0]
-            ).encode()
-            if len(items) > query.limit
-            else None
-        ),
-    )
+    return await read_operation_page(operations, owner_id, SpaceId(space_id), query)
 
 
 @router.get(

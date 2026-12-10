@@ -1,11 +1,12 @@
 """读取 HTTP 服务的运行配置和请求限制。"""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Self
 from urllib.parse import urlsplit
 
 from ..runtime_settings import RuntimeSettings
+from .mcp.settings import McpSettings
 
 _DEFAULT_MAX_BODY_BYTES = 64 * 1024
 _DEFAULT_QUEUE_LIMIT = 100
@@ -28,6 +29,7 @@ class Settings:
     max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES
     queue_limit: int = _DEFAULT_QUEUE_LIMIT
     console_origin: str = _DEFAULT_CONSOLE_ORIGIN
+    mcp: McpSettings = field(default_factory=McpSettings)
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -71,4 +73,5 @@ class Settings:
             console_origin=env.get(
                 "MNEMOTRACE_CONSOLE_ORIGIN", _DEFAULT_CONSOLE_ORIGIN
             ),
+            mcp=McpSettings.from_env(env),
         )

@@ -19,8 +19,8 @@ from ..auth import (
 )
 from ..dependencies import require_empty_body
 from ..errors import problem_responses
+from ..schemas.common import ResourceId
 from .identity import AccountResponse
-from .schemas import ResourceId
 
 router = APIRouter(
     prefix="/console/session", tags=["console"], responses=problem_responses(503)

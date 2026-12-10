@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import subprocess
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
@@ -44,6 +45,7 @@ from mnemotrace.server.dependencies import (
     profile_refresh_submitter,
 )
 from mnemotrace.server.health import readiness_check
+from mnemotrace.server.mcp.settings import MCP_TOOLS
 from mnemotrace.server.settings import Settings
 from mnemotrace.server.v1.memories import _AnswerStreamingResponse
 from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
@@ -89,6 +91,44 @@ def test_console_origin_requires_canonical_origin(origin: str) -> None:
         Settings(RuntimeSettings("dbname=unused"), console_origin=origin)
 
 
+@pytest.mark.parametrize(
+    ("allowlist_env", "expected"),
+    (
+        ({}, MCP_TOOLS),
+        ({"MNEMOTRACE_MCP_ENABLED_TOOLS": ""}, MCP_TOOLS),
+        ({"MNEMOTRACE_MCP_ENABLED_TOOLS": "recall, get_fact"}, {"recall", "get_fact"}),
+    ),
+)
+def test_mcp_deployment_tool_allowlist(
+    allowlist_env: dict[str, str], expected: frozenset[str] | set[str]
+) -> None:
+    """空白名单与省略配置一样使用默认工具集，显式列表按名称限制。"""
+    settings = Settings.from_env(
+        {
+            "MNEMOTRACE_POSTGRES_DSN": "dbname=unused",
+            "MNEMOTRACE_MCP_MODE": "loopback",
+            "MNEMOTRACE_MCP_OWNER_ID": "owner",
+            "MNEMOTRACE_MCP_ORIGIN": "http://127.0.0.1:8000",
+            **allowlist_env,
+        }
+    )
+    assert settings.mcp.enabled_tools == expected
+
+
+@pytest.mark.parametrize("owner_id", ("", "   ", "Project\nAlpha", "Project\x00Alpha"))
+def test_mcp_rejects_blank_or_control_owner_id(owner_id: str) -> None:
+    """拒绝空账号和含控制字符的账号配置。"""
+    with pytest.raises(ValueError, match="MNEMOTRACE_MCP_OWNER_ID"):
+        Settings.from_env(
+            {
+                "MNEMOTRACE_POSTGRES_DSN": "dbname=unused",
+                "MNEMOTRACE_MCP_MODE": "loopback",
+                "MNEMOTRACE_MCP_OWNER_ID": owner_id,
+                "MNEMOTRACE_MCP_ORIGIN": "http://127.0.0.1:8000",
+            }
+        )
+
+
 def _assert_problem(response: Response, status: int, code: str) -> None:
     assert response.status_code == status
     assert response.headers["content-type"] == "application/problem+json"
@@ -127,6 +167,10 @@ async def test_session_summary_patch_accepts_only_strict_booleans() -> None:
             memory_decay=None,
             profile_auto_refresh=None,
             session_summary_enabled=True,
+            mcp_enabled_tools=None,
+            mcp_instructions=None,
+            set_mcp_enabled_tools=False,
+            set_mcp_instructions=False,
         )
 
 
@@ -155,6 +199,40 @@ def test_malformed_postgres_dsn_is_rejected_without_echoing_credentials(
     output = capsys.readouterr()
     assert error in output.err
     assert secret not in output.out + output.err
+
+
+def test_server_startup_emits_mcp_audit_log() -> None:
+    """验证默认启动日志能将 MCP INFO 记录写入标准错误。"""
+    script = """
+import logging
+from unittest.mock import patch
+
+from mnemotrace.server.__main__ import main
+
+
+def stop_before_serving(config):
+    logging.getLogger("mnemotrace.server.mcp.transport").info(
+        "mcp_erase target_id=synthetic"
+    )
+    raise SystemExit(0)
+
+
+with patch.dict("os.environ", {
+    "MNEMOTRACE_POSTGRES_DSN": "dbname=unused",
+    "MNEMOTRACE_MCP_MODE": "loopback",
+    "MNEMOTRACE_MCP_OWNER_ID": "owner",
+    "MNEMOTRACE_MCP_ORIGIN": "http://127.0.0.1:8000",
+}, clear=True), patch("uvicorn.Server", stop_before_serving):
+    main()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    assert result.stderr.count("mcp_erase target_id=synthetic") == 1
 
 
 @pytest.mark.anyio

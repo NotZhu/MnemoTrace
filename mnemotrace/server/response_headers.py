@@ -18,5 +18,5 @@ def apply_response_headers(scope: Scope, headers: MutableHeaders) -> None:
     """附加请求标识和 HTTP 响应策略。"""
     headers["X-Request-ID"] = request_id(scope)
     headers["X-Content-Type-Options"] = "nosniff"
-    if scope["path"].startswith("/v1/"):
+    if scope["path"].startswith(("/v1/", "/mcp/")):
         headers["Cache-Control"] = "no-store"

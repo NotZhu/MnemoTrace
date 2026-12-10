@@ -29,6 +29,37 @@ _MAX_RANKING_BOOST = 0.05
 _RECENCY_HALF_LIFE_SECONDS = 30 * 86_400
 
 type RecallDegradedReason = Literal["embedding_timeout", "reranker_timeout"]
+type RecallModelUnavailableCode = Literal[
+    "embedding_not_configured", "reranker_not_configured"
+]
+
+
+class RecallModelUnavailable(RuntimeError):
+    """服务缺少本次召回所需的模型。"""
+
+    def __init__(self, code: RecallModelUnavailableCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+async def resolve_recall_models(
+    storage: Storage,
+    space_id: SpaceId,
+    embedder: Embedder | None,
+    reranker: Reranker | None,
+    *,
+    rerank: bool | None = None,
+) -> tuple[Embedder, bool]:
+    """确定查询模型和重排策略，并优先报告空间访问错误。"""
+    use_rerank = reranker is not None if rerank is None else rerank
+    if embedder is None or (use_rerank and reranker is None):
+        async with storage.session(space_id):
+            raise RecallModelUnavailable(
+                "embedding_not_configured"
+                if embedder is None
+                else "reranker_not_configured"
+            )
+    return embedder, use_rerank
 
 
 @dataclass(frozen=True)

@@ -804,3 +804,13 @@ class Storage(Protocol):
             CommitOutcomeUnknown: 写事务进入提交阶段后无法确认结果。
         """
         ...
+
+
+class MaintenanceStorage(Storage, Protocol):
+    """为擦除等维护操作提供授权的写事务。"""
+
+    def maintenance_session(
+        self, space_id: SpaceId
+    ) -> AbstractAsyncContextManager[SpaceSession]:
+        """为授权空间开启使用维护时限的写事务。"""
+        ...

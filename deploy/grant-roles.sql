@@ -18,7 +18,8 @@ GRANT SELECT (console_session_id, token_hash, expires_at), DELETE, UPDATE (conso
 GRANT EXECUTE ON FUNCTION mnemotrace.issue_console_session(text, bytea, bytea),
     mnemotrace.read_console_session(bytea) TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE (purge_generation, name, memory_decay, profile_auto_refresh,
-    profile_next_transition_at, session_summary_enabled, fact_revision)
+    profile_next_transition_at, session_summary_enabled, fact_revision, mcp_enabled_tools,
+    mcp_instructions)
     ON mnemotrace.spaces
     TO :"runtime_role";
 GRANT DELETE ON mnemotrace.spaces, mnemotrace.embedding_spaces
@@ -26,6 +27,8 @@ GRANT DELETE ON mnemotrace.spaces, mnemotrace.embedding_spaces
 GRANT SELECT, INSERT ON mnemotrace.space_purge_keys
     TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON mnemotrace.remember_operations
+    TO :"runtime_role";
+GRANT SELECT, INSERT ON mnemotrace.mcp_sources, mnemotrace.mcp_remember_receipts
     TO :"runtime_role";
 GRANT SELECT, INSERT, DELETE ON
     mnemotrace.messages, mnemotrace.fact_provenance,

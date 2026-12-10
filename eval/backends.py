@@ -10,8 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
-import tiktoken
-
+from . import tokenizer
 from .benchmarks.definition import session_candidates
 from .benchmarks.registry import benchmark_definition
 from .config import Config
@@ -122,6 +121,6 @@ def build_original_backend(
     if name == "bm25" and candidates is not None:
         return OriginalHistory(
             name,
-            candidates=partial(candidates, tiktoken.get_encoding(config.tokenizer)),
+            candidates=partial(candidates, tokenizer.load_tokenizer(config.tokenizer)),
         )
     return OriginalHistory(name)

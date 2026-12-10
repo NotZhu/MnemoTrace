@@ -24,7 +24,10 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
    uv sync --locked --group eval
    ```
 
-2. 将示例 TOML 复制到 `.artifacts/longmemeval.toml`。准备锁定的数据文件，填写实际服务、模型、tokenizer 和服务版本。`data_dir` 相对于配置文件解析。例如，将数据放在 `.artifacts/eval-data/longmemeval-s` 时，复制后的配置应填写 `data_dir = "eval-data/longmemeval-s"`。配置顶层的 `question_ids` 可指定少量真实题目 ID 供试跑。 [配置模板](longmemeval.example.toml) · [数据锁](benchmarks/dataset-lock.json)
+2. 将示例 TOML 复制到 `.artifacts/longmemeval.toml`。准备锁定的数据文件，填写实际服务、模型和服务版本。设置或更换 `reader.model` 时，同时将 `reader_context_tokens` 设为该服务提供的上下文窗口，并核对 `tokenizer` 是否适用于该回答模型。 [配置模板](longmemeval.example.toml) · [配置项](#基准与运行配置)
+
+   `data_dir` 相对于配置文件解析。例如，将数据放在 `.artifacts/eval-data/longmemeval-s` 时，复制后的配置应填写 `data_dir = "eval-data/longmemeval-s"`。配置顶层的 `question_ids` 可指定少量真实题目 ID 供试跑。 [数据锁](benchmarks/dataset-lock.json)
+
 3. 预检后运行。`prepare` 校验数据、选题和输入预算，并输出选题清单。`run` 访问已配置的评测服务，运行前按仓库规则确认真实模型调用或付费评测的授权。 [仓库评测规则](../AGENTS.md#验证与评测)
 
    ```sh
@@ -32,7 +35,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
    uv run --locked python -m eval run --config .artifacts/longmemeval.toml
    ```
 
-`run` 打印 `run_dir`，格式为 `.artifacts/eval/<run_id>`。运行完成后在运行目录查看 `report.json`。需要逐题记录时执行下文的 `report` 命令。首次使用某些 tiktoken 编码时，tokenizer 可能下载经校验的编码表，后续运行复用本地缓存。
+`run` 打印 `run_dir`，格式为 `.artifacts/eval/<run_id>`。运行完成后在运行目录查看 `report.json`。需要逐题记录时执行下文的 `report` 命令。
 
 ## 基准与运行配置
 
@@ -47,6 +50,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | 配置 | 填写要求 |
 | --- | --- |
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader_context_tokens` 记录回答模型上下文窗口。 |
+| `tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据截断、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
 | `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
@@ -56,6 +60,8 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
 
 LongMemEval_S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口或阿里云百炼 DashScope 兼容接口时，可在对应模型段分别设置 `disable_thinking = "deepseek"` 或 `disable_thinking = "dashscope"`。 [配置模板](longmemeval.example.toml)
+
+首次加载 DeepSeek tokenizer 时从 Hugging Face 下载固定修订的官方 `tokenizer.json`，缓存于 `.artifacts/eval-tokenizers/`，从缓存加载时也校验 SHA-256。本地窗口预检使用文本 token 数和固定的聊天封装余量，报告的模型调用用量取自模型 API。 [DeepSeek 官方 tokenizer](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json)
 
 五题并发试跑使用 5 个独立历史、`history_concurrency = 5` 和评测实例的 `MNEMOTRACE_WORKER_CONCURRENCY=5`。用同一份题单分别新建历史并发为 1 和 5 的运行，固定写入消费者、答评并发和模型配置。记录命令总耗时，并核对各阶段时延、429、超时、三组完成率和待清理空间数。补全并发首轮使用服务端默认值 4。 [写入消费者配置](../deploy/README.md#配置)
 

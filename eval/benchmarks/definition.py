@@ -4,8 +4,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tiktoken import Encoding
-
 from ..contracts import (
     BackendName,
     Case,
@@ -15,6 +13,7 @@ from ..contracts import (
     Session,
     Turn,
 )
+from ..tokenizer import TextTokenizer
 from ._upstream import DatasetContents
 from .verdict import ChoiceVerdict, JudgeVerdict
 
@@ -35,7 +34,7 @@ class BenchmarkDefinition:
     verdict: JudgeVerdict | ChoiceVerdict
     ranking: RetrievalRanking | None = None
     bm25_candidates: (
-        Callable[[Encoding, tuple[Session, ...]], tuple[Evidence, ...]] | None
+        Callable[[TextTokenizer, tuple[Session, ...]], tuple[Evidence, ...]] | None
     ) = None
     include_abstentions_in_accuracy: bool = True
     context_evidence: (

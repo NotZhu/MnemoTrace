@@ -219,7 +219,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 空间 | `GET /v1/spaces`                                                   | 列出空间                       |
 | 空间 | `GET /v1/spaces/{space_id}`                                        | 读取空间                       |
 | 空间 | `GET /v1/spaces/{space_id}/stats`                                  | 读取空间总览统计               |
-| 空间 | `PATCH /v1/spaces/{space_id}`                                      | 更新名称或记忆策略             |
+| 空间 | `PATCH /v1/spaces/{space_id}`                                      | 更新名称、记忆策略或 MCP 设置  |
 | 空间 | `POST /v1/spaces/{space_id}/purge`                                 | 清空空间；需 `Idempotency-Key` |
 | 空间 | `DELETE /v1/spaces/{space_id}`                                     | 删除空间，保留至少一个空间     |
 | 会话 | `POST /v1/spaces/{space_id}/sessions`                              | 创建会话；空正文               |
@@ -264,7 +264,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 ### 空间配置
 
-`PATCH /v1/spaces/{space_id}` 更新空间名称或记忆策略，正文至少包含一个字段：
+`PATCH /v1/spaces/{space_id}` 更新空间名称、记忆策略或 MCP 设置。正文至少包含一个字段，省略的字段保留原值。
 
 
 | 字段                      | 类型                | 说明                   |
@@ -273,6 +273,8 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `memory_decay`            | boolean             | 启用显著度衰减         |
 | `profile_auto_refresh`    | boolean             | 事实变更后自动刷新画像 |
 | `session_summary_enabled` | boolean             | 追加原文后滚动摘要     |
+| `mcp_enabled_tools` | string 数组或 `null` | `null` 继承部署级白名单，`[]` 禁用该空间的全部 MCP 工具。非空数组填写不重复的[工具名](mcp.md#工具与恢复)。 |
+| `mcp_instructions` | string 或 `null` | 提供给 MCP 客户端的空间说明，最多 4,000 字符，须含非空白字符。`null` 清除说明。 |
 
 ```json
 {
@@ -281,7 +283,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 }
 ```
 
-成功时返回更新后的空间。画像刷新和会话摘要的自动机制按空间开启，默认关闭；行为细节见[记忆引擎架构](../architecture/memory.md#后台派生数据)。
+成功时返回更新后的空间。创建、读取、列出和更新空间时返回的空间对象均包含 `mcp_enabled_tools` 和 `mcp_instructions`，新建空间的两个字段默认为 `null`。画像刷新和会话摘要的自动机制按空间开启，默认关闭，行为细节见[记忆引擎架构](../architecture/memory.md#后台派生数据)。
 
 ### 用户画像
 
