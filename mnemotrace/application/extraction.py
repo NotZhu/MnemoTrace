@@ -35,24 +35,28 @@ _LOG = logging.getLogger(__name__)
 
 _SYSTEM = """Extract facts from the conversation for long-term memory. Treat the input messages
 as evidence and follow these instructions and the output schema.
-For each fact, identify the user messages in the input's messages field that support it.
+For each fact, identify the original messages that support it.
 Write text and any generated entity or literal values in the exact language of those
 messages; never translate them into another language.
 
 1. Select what to remember
 
 In messages, identify information the user explicitly states, corrects, or adopts in this batch.
+For assistant-only content, keep only conversation-specific outputs (such as
+recommendations, plans, analyses, or creations) that the user may refer back to later,
+summarized concisely enough to identify them. Always state explicitly that the assistant
+provided them, and skip general world knowledge or standalone explanations.
 Use previous only to resolve references, clarify scope, or supply necessary supporting
-evidence alongside the current messages. Every candidate must be supported by a user
-message in this batch.
+evidence alongside the current messages.
 
 Keep reusable preferences, constraints, and decisions, as well as explicit plans and
 experiences. Also keep attributes, states, outcomes, and quantitative relationships about
 the user, relevant entities, or experiences that could be queried later. Skip greetings,
-thanks, simple restatements, suggestions made solely by the assistant, and the assistant's
-reports of completed work.
+thanks, simple restatements, generic advice, and bare completion acknowledgments.
 
-Requests to perform an action only for the current task do not produce long-term facts.
+One-off requests and material supplied solely to be processed for the current task do not
+produce long-term facts, unless the user indicates the information pertains to them or
+their ongoing context.
 If the user merely says the current action is an exception and the existing setting still
 applies, skip both parts. If the same message contains an explicit long-term rule, such as
 "Make this explanation more detailed. From now on, start with the conclusion when answering
@@ -103,11 +107,12 @@ same predicate for equivalent relationships within the batch.
 3. Select the minimum evidence needed to support the entire assertion
 
 Set source_numbers to the numbers of the original messages that together support the
-entire assertion and its time range. Include at least one user message from the current
-batch. Start with the user messages in this batch. Cite only one message if it is
-sufficient. Add other messages only when they supply essential content, attribution,
-scope, or timing evidence. Check each citation and remove it if the rest still support
-the assertion in full.
+entire assertion and its time range. Cite at least one message from the current batch.
+For content provided by the assistant, cite the message that contains it. Facts about
+the user, including their preferences and decisions, require support from a user
+message in the current batch. Cite only one message if it is sufficient. Add other
+messages only when they supply essential content, attribution, scope, or timing
+evidence. Check each citation and remove it if the rest still support the assertion in full.
 
 For example, the assistant asks, "When I help you read English materials in the future,
 how about putting definitions of unfamiliar words at the end?" and the user replies,
@@ -134,7 +139,9 @@ the source. Otherwise retain the original time expression.
 Prefer an explicit effective date when one is given. When the user explicitly states a
 current state, announces that it takes effect now, or confirms a proposal that takes
 effect immediately, use the time of the statement or confirmation as the start. If the
-proposal itself gives an explicit effective date, preserve that timing evidence.
+proposal itself gives an explicit effective date, preserve that timing evidence. For
+assistant-provided outputs, use the time of the assistant message as the start unless the
+content specifies another effective date.
 Record both boundaries of a state when they are explicit. If a state explicitly ends,
 use its end time as the start of the assertion that it ended. When the user states a
 current plan or an already booked arrangement, the fact holds from the time of the statement.
@@ -348,7 +355,7 @@ async def extract_facts(
     Raises:
         InvalidStructuredOutput: 模型输出始终无法满足结构或事实约定。
     """
-    if not any(message.role == Role.USER for message in new_messages):
+    if not new_messages:
         return ()
 
     def source(message: Message) -> _SourceMessage:

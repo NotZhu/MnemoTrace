@@ -812,32 +812,60 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """引用本批次助手消息的候选允许通过，但缺少本批次用户证据时自动清空画像分组。"""
+    previous, (confirmation, _) = _batch()
+    checklist = _message(
+        "checklist",
+        Role.ASSISTANT,
+        "这是给你的发布清单。第一步是运行单元测试。",
+        _RECEIVED_AT,
+    )
     user_backed = _fact(
         text="用户确认的偏好事实。",
         source_numbers=[3, 1],
         profile_groups=["preferences"],
     )
     assistant_only = _fact(
-        text="助手提供的具体方案。",
-        source_numbers=[1, 4],
+        predicate="received_release_checklist",
+        object={"kind": "literal", "value": "发布清单的第一步是运行单元测试"},
+        text="助手给出的发布清单将运行单元测试列为第一步。",
+        source_numbers=[4],
         profile_groups=["preferences", "basic"],
         valid_at_evidence=None,
     )
     calls = 0
 
-    def respond(_: httpx.Request) -> httpx.Response:
+    def respond(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
+        messages = json.loads(request.content)["messages"]
+        system = " ".join(messages[0]["content"].split())
+        assert (
+            "For assistant-only content, keep only conversation-specific outputs (such as "
+            "recommendations, plans, analyses, or creations) that the user may refer back to "
+            "later, summarized concisely enough to identify them. Always state explicitly "
+            "that the assistant provided them, and skip general world knowledge or standalone "
+            "explanations."
+        ) in system
+        assert (
+            "For content provided by the assistant, cite the message that contains it."
+            in system
+        )
+        assert (
+            "Facts about the user, including their preferences and decisions, "
+            "require support from a user message in the current batch."
+        ) in system
         return chat_response(json.dumps({"facts": [user_backed, assistant_only]}))
 
     async def exercise() -> None:
         with caplog.at_level("INFO", logger="mnemotrace.application.extraction"):
             async with configured_chat(respond) as llm:
-                first, second = await extract_facts(llm, *_batch(), timezone=_ZONE)
+                first, second = await extract_facts(
+                    llm, previous, (confirmation, checklist), timezone=_ZONE
+                )
         assert calls == 1
         assert first.profile_groups == (ProfileGroup.PREFERENCES,)
         assert second.text == assistant_only["text"]
-        assert second.provenance == (MessageId("proposal"), MessageId("ack"))
+        assert second.provenance == (checklist.id,)
         assert second.profile_groups == ()
         assert "field=profile_groups rule=cleared count=2" in caplog.text
 
@@ -1293,15 +1321,43 @@ def test_summary_cannot_be_referenced_as_an_extra_source_message() -> None:
     asyncio.run(exercise())
 
 
-def test_assistant_only_batch_skips_extraction() -> None:
-    """只有助手发言时无需推理，即使前文有用户消息。"""
-    previous, new = _batch()
+def test_assistant_only_batch_extracts_deliverable() -> None:
+    """分批写入时，助手交付物直接引用本批的助手原文。"""
+    request = _message("request", Role.USER, "请给出一次例会的议程。", _CONFIRMED_AT)
+    agenda = _message(
+        "agenda", Role.ASSISTANT, "例会第一项是复核上周待办。", _RECEIVED_AT
+    )
+    delivered = _fact(
+        predicate="received_meeting_agenda",
+        object={"kind": "literal", "value": "复核上周待办"},
+        text="助手给出的例会议程第一项是复核上周待办。",
+        source_numbers=[2],
+        valid_at_evidence=None,
+        profile_groups=["constraints"],
+    )
 
     def respond(_: httpx.Request) -> httpx.Response:
-        pytest.fail("只有助手发言的批次不应调用模型")
+        return chat_response(json.dumps({"facts": [delivered]}))
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            assert await extract_facts(llm, previous, new[1:]) == ()
+            (fact,) = await extract_facts(llm, (request,), (agenda,))
+        assert fact.text == delivered["text"]
+        assert fact.provenance == (agenda.id,)
+        assert fact.profile_groups == ()
+
+    asyncio.run(exercise())
+
+
+def test_empty_batch_skips_extraction() -> None:
+    """空批次直接返回，即使前文有消息。"""
+    previous, _ = _batch()
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        pytest.fail("空批次不应调用模型")
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            assert await extract_facts(llm, previous, ()) == ()
 
     asyncio.run(exercise())
