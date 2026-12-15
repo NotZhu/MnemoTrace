@@ -45,7 +45,7 @@ export default function TimelinePage() {
                     disabled={list.isFetching || Boolean(listError)}
                     onClick={() => { void list.fetchNextPage() }}
                   >
-                    {t.common.loadMore}
+                    {t.facts.loadMore}
                   </Button>
                 </div>
               )}

@@ -286,3 +286,57 @@ test('时间线遇到重复游标错误时保留已加载条目并提供重新�
   error.props.onRetry()
   assert.equal(retried, 1)
 })
+
+function textContent(node) {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textContent).join('')
+  return textContent(node.props?.children)
+}
+
+test('时间线按年月分组且年份不重复展示，同日折叠日期并精简时分与零点时间', () => {
+  const evalAt = '2026-12-20T00:00:00Z'
+  // 使用不带 Z 的本地时间字符串，确保在不同时区下年月日与时分完全确定。
+  const p = setupPage({
+    isLoading: false,
+    isFetching: false,
+    isFetchingNextPage: false,
+    hasNextPage: false,
+    isFetchNextPageError: false,
+    error: null,
+    paginationError: null,
+    refetch: () => {},
+    fetchNextPage: () => {},
+    data: {
+      pages: [{
+        evaluated_at: evalAt,
+        next_cursor: null,
+        items: [
+          { fact: makeFact('a'.repeat(32), '第一条 14:32', { valid_at: '2026-12-13T14:32:08' }), superseded: [] },
+          { fact: makeFact('b'.repeat(32), '同分钟第二条', { valid_at: '2026-12-13T14:32:45' }), superseded: [] },
+          { fact: makeFact('c'.repeat(32), '同日更早时间', { valid_at: '2026-12-13T09:15:20' }), superseded: [] },
+          { fact: makeFact('d'.repeat(32), '同年上月零点', { valid_at: '2026-11-15T00:00:00' }), superseded: [] },
+          { fact: makeFact('e'.repeat(32), '跨年记录', { valid_at: '2025-10-01T08:00:00' }), superseded: [] },
+        ],
+      }],
+    },
+  })
+
+  const tree = p.render()
+  const sections = tree.filter(n => n.type === 'section')
+  assert.deepEqual(
+    sections.map(s => s.props['aria-label']),
+    ['2026 年 12 月', '2026 年 11 月', '2025 年 10 月'],
+  )
+
+  // 每个分组标题仅展示月份，年份只在首组和跨年时出现一次，不重复拼接年月。
+  const headers = sections.map(s => textContent(s.props.children[0]))
+  assert.deepEqual(headers, ['12月2026年', '11月', '10月2025年'])
+
+  // 左侧 <time>：首条显示日+HH:MM，同分钟留空，同日不同分钟只显示 HH:MM，00:00:00 仅显示日。
+  const times = tree.filter(n => n.type === 'time')
+  assert.deepEqual(times.map(textContent), ['13日14:32', '', '09:15', '15日', '01日08:00'])
+  assert.equal(times[0].props.title, '2026-12-13 14:32:08')
+  assert.equal(times[1].props.title, '2026-12-13 14:32:45')
+  assert.equal(times[3].props.title, '2026-11-15 00:00:00')
+})
