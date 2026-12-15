@@ -1,4 +1,4 @@
-import type { components } from './generated/openapi'
+import type { components, operations } from './generated/openapi'
 
 type Schemas = components['schemas']
 
@@ -28,6 +28,8 @@ export type RecallFilter = Schemas['RecallFilterRequest']
 export type FactLabel = NonNullable<RecallFilter['labels']>[number]
 export type FactSource = Schemas['Source']
 export type FactResponse = Schemas['FactResponse']
+export type GraphQuery = NonNullable<operations['getGraph']['parameters']['query']>
+export type GraphResponse = Schemas['GraphResponse']
 export type FactPage = Schemas['FactPage']
 export type TimelineEntryResponse = Schemas['TimelineEntryResponse']
 export type TimelinePage = Schemas['TimelinePage']

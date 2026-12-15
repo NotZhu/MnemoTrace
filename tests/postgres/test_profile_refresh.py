@@ -23,7 +23,7 @@ from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres import profile_refresh as pg_profile_refresh
 from mnemotrace.adapters.postgres import storage as pg_storage
 from mnemotrace.adapters.postgres.identity import issue_key
-from mnemotrace.adapters.postgres.operations import PostgresOperations
+from mnemotrace.adapters.postgres.operations import PostgresOperationQueue
 from mnemotrace.adapters.postgres.pool import ConnectionPool, runtime_pool
 from mnemotrace.adapters.postgres.profile_refresh import (
     _CLAIM_PAGE_SIZE,
@@ -694,14 +694,14 @@ def test_http_remember_queues_the_first_automatic_profile(database: PgDatabase) 
             session = await scope.client.post(base + "/sessions", headers=scope.headers)
             assert session.status_code == 201
             accepted = await scope.client.post(
-                session.headers["Location"] + "/remember",
+                base + "/remember",
                 headers={**scope.headers, "Idempotency-Key": "auto-seed"},
                 json={"messages": [{"role": "user", "content": "以后请用中文回复"}]},
             )
             assert accepted.status_code == 202
             model = _Model("喜欢用中文沟通")
             operation_runner = OperationRunner(
-                PostgresOperations(connections),
+                PostgresOperationQueue(connections),
                 lambda job: Remember(
                     space_id=job.space_id,
                     storage=PostgresStorage(connections, owner_id=job.owner_id),
@@ -1226,7 +1226,7 @@ def test_worker_resumes_refresh_and_publishes_the_http_profile(
             session = await scope.client.post(base + "/sessions", headers=scope.headers)
             assert session.status_code == 201
             remember = await scope.client.post(
-                session.headers["Location"] + "/remember",
+                base + "/remember",
                 headers={**scope.headers, "Idempotency-Key": "profile-remember"},
                 json={"messages": [{"role": "user", "content": "以后请用中文回复"}]},
             )
@@ -1394,7 +1394,12 @@ def test_late_result_cannot_override_a_new_worker(
                             )
                             assert response.status_code == 204
                             assert (await scope.view())["refresh_status"] == "idle"
-                            await _write_fact(scope, storage, "after-purge")
+                            await _write_fact(
+                                scope,
+                                storage,
+                                "after-purge",
+                                session=SessionId("after-purge"),
+                            )
                             await scope.submit()
                         else:
                             _make_claimable(database, scope.id)
@@ -1646,12 +1651,12 @@ def test_profile_recovers_an_uncertain_commit_without_partial_publication(
     commit_succeeded: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO, logger=profile_refresh.__name__)
     real_transaction = pg_storage._session_transaction
     injected = False
 
     @asynccontextmanager
     async def transaction(
-    caplog.set_level(logging.INFO, logger=profile_refresh.__name__)
         conn: AsyncConnection[TupleRow], *, write: bool
     ) -> AsyncIterator[None]:
         nonlocal injected
@@ -1683,13 +1688,13 @@ def test_profile_recovers_an_uncertain_commit_without_partial_publication(
             with monkeypatch.context() as patch:
                 patch.setattr(pg_storage, "_session_transaction", transaction)
                 assert await runner.run_once()
+            assert "画像刷新成功" not in caplog.text
+            assert "画像分组统计" not in caplog.text
             view = await scope.view()
             if commit_succeeded:
                 assert view["refresh_status"] == "succeeded"
                 assert view["next_retry_at"] is None
             else:
-            assert "画像刷新成功" not in caplog.text
-            assert "画像分组统计" not in caplog.text
                 assert view["refresh_status"] == "queued"
                 assert view["profile"] is None
                 assert isinstance(view["next_retry_at"], str)
@@ -1823,12 +1828,12 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
     database: PgDatabase,
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     class ContextLimitedModel(_Model):
         def structured_prompt_fits(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
         ) -> bool:
-    caplog: pytest.LogCaptureFixture,
             # 各组单独都能放入预算，合并后需要减少一条证据。
             return len(json.loads(prompt)["facts"]) <= 3
 
@@ -1903,11 +1908,6 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
                 assert await runner.run_once()
                 assert model.prompts == []
                 expected_error = "profile_input_too_large"
-
-            failed = await scope.view()
-            assert failed == {
-                **before,
-                "refresh_status": "failed",
                 if failure == "row_limit":
                     assert (
                         "reason=evidence_count_limit group=communication_preferences observed_count=513 limit=512"
@@ -1917,6 +1917,11 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
                     assert (
                         "reason=context_budget_exceeded evidence_count=4" in caplog.text
                     )
+
+            failed = await scope.view()
+            assert failed == {
+                **before,
+                "refresh_status": "failed",
                 "refresh_error": {"code": expected_error},
             }
             assert _group_revisions(database, scope.id) == pending

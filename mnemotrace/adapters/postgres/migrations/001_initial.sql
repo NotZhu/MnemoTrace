@@ -102,18 +102,12 @@ CREATE TABLE mnemotrace.sessions (
 CREATE INDEX sessions_by_creation ON mnemotrace.sessions
     (space_id, created_at DESC, session_id);
 
--- 擦除会话后保留来源哈希，阻止旧来源标识重新创建会话。
-CREATE TABLE mnemotrace.mcp_sources (
+-- 仅保留已擦除会话标识的摘要，防止迟到的写入重新创建会话。
+CREATE TABLE mnemotrace.erased_sessions (
     space_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.spaces ON DELETE CASCADE,
-    source_hash bytea NOT NULL CHECK (octet_length(source_hash) = 32),
-    session_id text COLLATE "C",
-    PRIMARY KEY (space_id, source_hash),
-    FOREIGN KEY (space_id, session_id) REFERENCES mnemotrace.sessions
-        ON DELETE SET NULL (session_id)
+    session_hash bytea NOT NULL CHECK (octet_length(session_hash) = 32),
+    PRIMARY KEY (space_id, session_hash)
 );
-
-CREATE INDEX mcp_sources_by_session ON mnemotrace.mcp_sources (space_id, session_id)
-    WHERE session_id IS NOT NULL;
 
 CREATE TABLE mnemotrace.messages (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces NOT NULL,
@@ -306,7 +300,6 @@ CREATE TABLE mnemotrace.remember_operations (
     space_id text COLLATE "C" NOT NULL,
     session_id text COLLATE "C" NOT NULL,
     enqueue_order bigint GENERATED ALWAYS AS IDENTITY,
-    key_hash bytea NOT NULL CHECK (octet_length(key_hash) = 32),
     request_hash bytea NOT NULL CHECK (octet_length(request_hash) = 32),
     messages jsonb,
     status text NOT NULL DEFAULT 'queued'
@@ -321,7 +314,6 @@ CREATE TABLE mnemotrace.remember_operations (
     fact_change_count integer CHECK (fact_change_count >= 0),
     error_code text,
     error_stage text CHECK (error_stage IN ('extraction', 'embedding', 'adjudication', 'publish')),
-    UNIQUE (space_id, key_hash),
     CONSTRAINT remember_operations_space_operation_key UNIQUE (space_id, operation_id),
     FOREIGN KEY (space_id, session_id)
         REFERENCES mnemotrace.sessions (space_id, session_id) ON DELETE CASCADE,
@@ -347,7 +339,7 @@ CREATE INDEX remember_operations_by_status_order
     ON mnemotrace.remember_operations (space_id, status, enqueue_order DESC);
 
 -- 写入任务随会话擦除时保留幂等键哈希，拒绝迟到的请求重放。
-CREATE TABLE mnemotrace.mcp_remember_receipts (
+CREATE TABLE mnemotrace.remember_receipts (
     space_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.spaces ON DELETE CASCADE,
     key_hash bytea NOT NULL CHECK (octet_length(key_hash) = 32),
     remember_id text COLLATE "C",
@@ -357,8 +349,8 @@ CREATE TABLE mnemotrace.mcp_remember_receipts (
         ON DELETE SET NULL (remember_id)
 );
 
-CREATE INDEX mcp_receipts_by_operation
-    ON mnemotrace.mcp_remember_receipts (space_id, remember_id)
+CREATE INDEX receipts_by_operation
+    ON mnemotrace.remember_receipts (space_id, remember_id)
     WHERE remember_id IS NOT NULL;
 
 CREATE TABLE mnemotrace.fact_changes (

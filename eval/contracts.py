@@ -3,9 +3,11 @@
 import re
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+
+from .mnemotrace_contract import ResourceId
 
 PROTOCOL_VERSION = "mnemotrace-eval-1"
 EVIDENCE_SEPARATOR = "\n\n"
@@ -14,7 +16,6 @@ type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
 type BackendName = Literal["mnemotrace", "full-context", "bm25"]
 type Stage = Literal["ingest", "retrieve", "answer", "score", "cleanup"]
 type Role = Literal["user", "assistant", "system"]
-ResourceId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 _SCOPE = re.compile(r"mnemo-eval-[a-f0-9]{32}-[a-f0-9]{16}")
 
 
@@ -109,6 +110,18 @@ class Evidence(Record):
     turn_ids: tuple[str, ...] = ()
 
 
+class SourceMessage(Record):
+    """服务返回的原文及其对应的数据集来源。"""
+
+    message_id: ResourceId
+    session_id: str
+    turn_id: str
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+    event_time: str | None
+    recorded_at: str
+
+
 class Retrieval(Record):
     """保存候选证据、排名属性、来源映射状态和原始响应。
 
@@ -120,6 +133,8 @@ class Retrieval(Record):
     evidence: tuple[Evidence, ...]
     is_ranked: StrictBool
     sources_mappable: StrictBool
+    source_messages: tuple[SourceMessage, ...] = ()
+    source_messages_truncated: StrictBool = False
     raw: JsonValue = None
 
 
@@ -148,6 +163,9 @@ class Answer(Record):
     context: str
     prompt: str
     context_tokens: int = Field(ge=0)
+    used_source_ids: tuple[ResourceId, ...] = ()
+    source_tokens: int = Field(default=0, ge=0)
+    sources_truncated: StrictBool = False
     completion: Completion
 
 

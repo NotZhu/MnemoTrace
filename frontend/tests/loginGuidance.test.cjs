@@ -436,9 +436,9 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     ['/facts', '事实管理'],
     ['/timeline', '时间线'],
     ['/ask', '记忆问答'],
-    ['/operations', '写入任务'],
     ['/profile', '用户画像'],
     ['/graph', '关系图谱'],
+    ['/operations', '写入任务'],
     ['/settings', '空间设置'],
   ])
   const logoStyle = tree => {

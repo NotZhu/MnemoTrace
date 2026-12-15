@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from ..adapters.inference import open_inference
 from ..adapters.postgres.migrate import check_migration_readiness, migration_checksums
-from ..adapters.postgres.operations import PostgresOperations
+from ..adapters.postgres.operations import PostgresOperations, SubmissionSettings
 from ..adapters.postgres.pool import runtime_pool
 from ..adapters.postgres.profile_refresh import PostgresProfileRefresh
 from ..adapters.runtime import SystemClock
@@ -35,7 +35,6 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     """创建带版本化路由和进程共享连接池的 ASGI 应用。"""
     pool = runtime_pool(settings.runtime, max_size=8, max_waiting=32)
     runtime_clock = SystemClock() if clock is None else clock
-    operation_store: OperationAccess = PostgresOperations(pool)
     profile_store = PostgresProfileRefresh(pool)
     read_profile: ReadProfile = profile_store.read
     submit_profile_refresh: SubmitProfileRefresh = profile_store.submit
@@ -74,6 +73,15 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             app.state.write_configured = (
                 inference.llm is not None and inference.embedder is not None
             )
+            operation_store: OperationAccess = PostgresOperations(
+                pool,
+                SubmissionSettings(
+                    settings.runtime.extraction_timezone,
+                    settings.queue_limit,
+                    app.state.write_configured,
+                ),
+            )
+            app.state.operations = operation_store
             try:
                 yield
             finally:
@@ -94,12 +102,9 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     app.state.llm = None
     app.state.recall_usage = None
     app.state.clock = runtime_clock
-    app.state.operations = operation_store
     app.state.read_profile = read_profile
     app.state.submit_profile_refresh = submit_profile_refresh
     app.state.write_configured = False
-    app.state.queue_limit = settings.queue_limit
-    app.state.extraction_timezone = settings.runtime.extraction_timezone
     app.state.console_origin = settings.console_origin
     app.state.check_readiness = partial(
         check_migration_readiness,

@@ -47,14 +47,15 @@ def test_deepseek_budget_preserves_literal_tags_and_unicode(
 def test_config_defaults_to_deepseek_and_honors_override(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = config.model_dump(exclude={"tokenizer"})
-    assert Config.model_validate(settings).tokenizer == "deepseek-v4.1-flash"
+    settings = config.model_dump(exclude={"reader": {"tokenizer"}})
+    assert Config.model_validate(settings).reader.tokenizer == "deepseek-v4.1-flash"
 
     encoding = Mock(spec=tiktoken.Encoding)
     encoding.encode.return_value = [1]
     get_encoding = Mock(return_value=encoding)
     monkeypatch.setattr(tiktoken, "get_encoding", get_encoding)
-    reader = reader_for(Config.model_validate({**settings, "tokenizer": "cl100k_base"}))
+    settings["reader"]["tokenizer"] = "cl100k_base"
+    reader = reader_for(Config.model_validate(settings))
 
     assert reader.context((Evidence(text="example"),), full=False) == "example"
     get_encoding.assert_called_once_with("cl100k_base")

@@ -9,10 +9,10 @@ from .contracts import (
     BackendName,
     Case,
     EvaluationError,
-    ResourceId,
     Retrieval,
     Session,
 )
+from .mnemotrace_contract import ResourceId
 from .results.artifacts import Store
 from .scheduling import EvaluationWork
 

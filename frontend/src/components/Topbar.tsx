@@ -49,7 +49,6 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
           onClick={logout}
           disabled={isLoggingOut}
           className="flex items-center gap-1.5 rounded-xl border border-line bg-ink-800 px-3 py-2 text-sm text-ghost transition hover:border-brand-rose/40 hover:text-brand-rose"
-          title={t.topbar.logoutTitle}
         >
           <LogOut className="h-4 w-4" />
           <span className="hidden sm:inline">{isLoggingOut ? '正在退出…' : t.topbar.logout}</span>

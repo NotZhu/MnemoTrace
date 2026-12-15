@@ -29,7 +29,7 @@ function setup(pageName) {
   const results = {
     useFacts: { isSuccess: true, data: { pages: [{ items: [fact], next_cursor: null, evaluated_at: '2026-10-22T08:00:00Z' }] } },
     useSpaceStats: {}, useProfile: {}, useRecall: {},
-    useSessions: {}, useSessionMessages: {}, useFactSources: {},
+    useSessions: {}, useSessionMessages: {}, useFactSources: {}, useProfileFacts: {},
   }
   let active, hookIndex, nextId = 0, tree
   const instances = new Map(), pendingEffects = [], retries = [], mutations = [], toasts = []
@@ -78,8 +78,11 @@ function setup(pageName) {
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null })
       if (name === '../hooks/queries') return queries
       if (name === '../store/auth') return { useAuth: selector => selector({spaceId:'synthetic-space'}) }
-      if (name === '../lib/api') return { apiBaseUrl: () => 'http://synthetic' }
-      if (name === '../store/preferences') return { useSpacePreference: (_page, field) => react.useState(field === 'state' ? 'current' : field === 'categories' ? [] : field === 'topK' ? 10 : field === 'generateAnswer' ? true : false) }
+      if (name === '../lib/api') return { apiBaseUrl: () => 'http://synthetic', ApiError: class ApiError extends Error {} }
+      if (name === '../store/preferences') {
+        const defaults = { state: 'current', categories: [], topK: 10, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false }
+        return { useSpacePreference: (_page, field) => react.useState(field in defaults ? defaults[field] : false) }
+      }
       if (name === '../components/Toast') return { toast: { success: text => toasts.push(text), error() {}, info() {} } }
       if (name.startsWith('../components/')) return new Proxy({}, { get: (_, key) => key === 'cx' ? (...args) => args.filter(Boolean).join(' ') : component(key) })
       return require(name)
@@ -136,7 +139,7 @@ test('Facts 仅保留查看来源和删除操作，不提供编辑或敏感标�
   assert.ok(s.find(n => n.props['aria-label'] === '删除'))
 })
 
-test('会话记录按列表顺序展开指定会话，显示原文并支持分页', () => {
+test('会话记录默认展开首条会话，显示预览与计数胶囊并支持切换与分页', () => {
   const s = setup('Conversations')
   s.results.useSessions = { data: { pages: [{ items: [] }] } }
   assert.equal(s.find(n => n.type === 'PageEmptyState').props.title, '这个空间还没有会话')
@@ -146,7 +149,14 @@ test('会话记录按列表顺序展开指定会话，显示原文并支持分�
   const createdAt = '2026-12-05T03:12:00Z'
   const requests = []
   s.results.useSessions = {
-    data: { pages: [{ items: [first, second].map(session_id => ({ session_id, created_at: createdAt })) }] },
+    data: {
+      pages: [{
+        items: [
+          { session_id: first, created_at: createdAt, preview: '合成会话摘要', message_count: 6, fact_count: 3 },
+          { session_id: second, created_at: createdAt, preview: null, message_count: 0, fact_count: 0 },
+        ],
+      }],
+    },
     hasNextPage: true,
     fetchNextPage: () => requests.push('sessions-next'),
   }
@@ -165,20 +175,38 @@ test('会话记录按列表顺序展开指定会话，显示原文并支持分�
   assert.equal(s.find(n => n.type === 'PageHeader').props.title, '会话记录')
   assert.equal(s.find(n => n.type === 'time').props.dateTime, createdAt)
   assert.equal(s.find(n => n.type === 'textarea'), undefined)
-  assert.deepEqual(requests, [])
-  const session = at => s.nodes().filter(n => n.type === 'button' && 'aria-expanded' in n.props)[at]
-  session(0).props.onClick()
-  const paragraphs = s.nodes().filter(n => n.type === 'p').map(n => n.props.children)
-  assert.deepEqual(paragraphs, ['合成第一条', '合成第二条'])
-  assert.equal(session(0).props['aria-expanded'], true)
-  assert(requests.every(id => id === first))
+
+  const sessionButtons = () => s.nodes().filter(n => n.type === 'button' && 'onClick' in n.props && !('aria-pressed' in n.props))
+  const expandButton = () => s.find(n => n.type === 'button' && 'aria-pressed' in n.props)
+  const spans = () => s.nodes().filter(n => n.type === 'span').map(n => n.props.children)
+  assert.ok(spans().includes('合成会话摘要'))
+  assert.ok(spans().includes('暂无对话内容'))
+  assert.ok(spans().includes('6 条消息'))
+  assert.ok(spans().includes('3 条记忆'))
+  assert.equal(sessionButtons()[0].props['aria-current'], 'true')
+  assert.equal(sessionButtons()[1].props['aria-current'], undefined)
+  assert.equal(expandButton().props['aria-pressed'], false)
+  assert.equal(expandButton().props.title, undefined)
+  expandButton().props.onClick()
+  assert.equal(expandButton().props['aria-pressed'], true)
+  expandButton().props.onClick()
+  assert.equal(expandButton().props['aria-pressed'], false)
+  assert.deepEqual(s.nodes().filter(n => n.type === 'p').map(n => n.props.children), ['合成第一条', '合成第二条'])
+  assert(requests.length > 0 && requests.every(id => id === first))
+
+  // 再次点击当前选中项保持展开，不会关闭右侧对话流。
+  sessionButtons()[0].props.onClick()
+  assert.equal(sessionButtons()[0].props['aria-current'], 'true')
+  assert.deepEqual(s.nodes().filter(n => n.type === 'p').map(n => n.props.children), ['合成第一条', '合成第二条'])
+
   s.find(n => n.type === 'Button' && n.props.children.includes('加载更多会话')).props.onClick()
   s.find(n => n.type === 'Button' && n.props.children.includes('加载更多原文')).props.onClick()
   assert(requests.includes('sessions-next'))
   assert(requests.includes('messages-next'))
 
-  session(1).props.onClick()
-  assert.equal(session(0).props['aria-expanded'], false)
+  sessionButtons()[1].props.onClick()
+  assert.equal(sessionButtons()[0].props['aria-current'], undefined)
+  assert.equal(sessionButtons()[1].props['aria-current'], 'true')
   assert.equal(s.find(n => n.type === 'p' && n.props.children === '合成第一条'), undefined)
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '这个会话暂无原文'))
 })
@@ -191,14 +219,15 @@ test('会话或原文读取失败时重试对应请求，分页失败保留已�
   assert.equal(s.find(n => n.type === 'PageEmptyState'), undefined)
 
   const created_at = '2026-12-05T03:12:00Z'
-  s.results.useSessions = { data: { pages: [{ items: [{ session_id: 'a'.repeat(32), created_at }] }] } }
+  s.results.useSessions = {
+    data: { pages: [{ items: [{ session_id: 'a'.repeat(32), created_at, preview: '首条消息', message_count: 1, fact_count: 0 }] }] },
+  }
   let nextRetries = 0
   s.results.useSessionMessages = {
     isError: true, isFetchNextPageError: true,
     data: { pages: [{ items: [{ message_id: '1', role: 'user', content: '合成已加载原文', recorded_at: created_at }] }] },
     fetchNextPage: () => nextRetries++,
   }
-  s.find(n => n.type === 'button' && n.props['aria-expanded'] === false).props.onClick()
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '合成已加载原文'))
   s.find(n => n.type === 'ErrorState').props.onRetry()
   assert.equal(nextRetries, 1)
@@ -245,44 +274,105 @@ test('Profile 缓存读取失败提供独立重试', () => {
 })
 
 function profileData(overrides = {}) {
-  return {profile: {basic: [{text: 'Synthetic profile text', fact_ids: ['a'], fact_count: 1}],
-    relationships: [], interests: [], habits: [], restrictions: [], goals: [], communication_preferences: []},
-    updated_at: 100, pending_fact_count: 1, needs_refresh: true, refresh_state: null,
-    operation_id: null, ...overrides}
+  return {profile: {basic: [{text: 'Synthetic profile text', fact_ids: ['a']}],
+    preferences: [], constraints: [], communication_preferences: []},
+    updated_at: '2026-01-01T00:00:00Z', next_retry_at: null, refresh_status: 'succeeded',
+    refresh_error: null, ...overrides}
 }
 
-test('Profile 只在点击时刷新，进行中禁用重复提交，失败保留缓存并重试原操作', () => {
+test('Profile 只在点击时刷新，进行中禁用重复提交，失败保留缓存并重新请求刷新', () => {
   const s = setup('Profile')
+  const actionBtn = () => s.find(n => n.type === 'button' && n.props?.['data-profile-action'] === 'refresh')
+  const textOf = node => (typeof node === 'string' ? node : [].concat(node?.props?.children ?? []).flat(Infinity).map(textOf).join(''))
   s.results.useProfile = {data: profileData()}
   s.render()
   assert.equal(s.mutations.length, 0)
-  const refresh = s.find(n => n.type === 'Button' && [].concat(n.props.children ?? []).flat(Infinity).includes('刷新画像'))
+  const refresh = actionBtn()
   assert.ok(refresh)
+  assert.match(textOf(refresh), /刷新画像/)
   refresh.props.onClick()
   assert.equal(s.mutations[0].name, 'useRefreshProfile')
-  s.results.useProfile = {data: profileData({operation_id: 'synthetic-op', refresh_state: 'running'})}
-  assert.ok(s.find(n => n.type === 'Button' && n.props.disabled))
-  s.results.useProfile = {data: profileData({operation_id: 'synthetic-op', refresh_state: 'failed', refresh_error: 'synthetic_failure'})}
+  s.results.useProfile = {data: profileData({refresh_status: 'running'})}
+  assert.equal(actionBtn().props.disabled, true)
+  assert.equal(actionBtn().props['data-state'], 'running')
+  assert.match(textOf(actionBtn()), /刷新中…/)
+  assert.ok(s.find(n => n.type === 'span' && typeof n.props?.children === 'string' && n.props.children.startsWith('更新于 ')))
+  s.results.useProfile = {data: profileData({refresh_status: 'queued', next_retry_at: '2026-01-01T00:00:00Z'})}
+  assert.ok(s.find(n => n.props?.role === 'status' && /^将于 .+ 自动重试$/.test(textOf(n))))
+  assert.ok(s.find(n => n.type === 'span' && typeof n.props?.children === 'string' && n.props.children.startsWith('更新于 ')))
+  s.results.useProfile = {data: profileData({refresh_status: 'succeeded'})}
+  assert.equal(actionBtn().props['data-state'], 'done')
+  assert.match(textOf(actionBtn()), /已刷新/)
+  s.results.useProfile = {data: profileData({refresh_status: 'failed', refresh_error: {code: 'invalid_model_output'}})}
   assert.ok(s.find(n => n.type === 'span' && n.props.children === 'Synthetic profile text'))
-  const retry = s.find(n => n.type === 'Button' && [].concat(n.props.children ?? []).flat(Infinity).includes('重试刷新'))
+  assert.ok(s.find(n => n.props?.role === 'alert' && textOf(n).includes('本次整理结果异常，已保留上次画像')))
+  const retry = actionBtn()
+  assert.match(textOf(retry), /刷新画像/)
   retry.props.onClick()
-  assert.deepEqual(s.mutations.at(-1), {name: 'useRetryOperation', args: ['synthetic-op']})
+  assert.deepEqual(s.mutations.at(-1), {name: 'useRefreshProfile', args: []})
 })
 
-test('Profile 区分尚未生成和成功生成空画像', () => {
+test('Profile 区分尚未生成、生成中、首次失败和成功生成空画像', () => {
   const s = setup('Profile')
-  s.results.useProfile = {data: profileData({profile: {}, updated_at: null})}
-  assert.equal(s.find(n => n.type === 'PageEmptyState').props.title, '尚未生成画像')
+  const actionBtn = () => s.find(n => n.type === 'button' && n.props?.['data-profile-action'] === 'refresh')
+  const emptyState = () => s.find(n => n.type === 'PageEmptyState')
+  const textOf = node => (typeof node === 'string' ? node : [].concat(node?.props?.children ?? []).flat(Infinity).map(textOf).join(''))
+  s.results.useProfile = {data: profileData({profile: null, updated_at: null})}
+  assert.equal(emptyState()?.props.title, '尚未生成画像')
+  assert.equal(emptyState()?.props.hint, undefined)
+  assert.equal(emptyState()?.props.footer, undefined)
+  assert.match(textOf(actionBtn()), /生成画像/)
+  s.results.useProfile = {data: profileData({profile: null, updated_at: null, refresh_status: 'queued'})}
+  assert.equal(emptyState()?.props.title, '正在生成画像…')
+  assert.equal(actionBtn().props.disabled, true)
+  assert.match(textOf(actionBtn()), /生成中…/)
+  s.results.useProfile = {data: profileData({profile: null, updated_at: null, refresh_status: 'queued', next_retry_at: '2026-01-01T00:00:00Z'})}
+  assert.match(emptyState()?.props.title ?? '', /^将于 .+ 自动重试$/)
+  s.results.useProfile = {data: profileData({profile: null, updated_at: null, refresh_status: 'running'})}
+  assert.equal(emptyState()?.props.title, '正在生成画像…')
+  s.results.useProfile = {data: profileData({profile: null, updated_at: null, refresh_status: 'failed', refresh_error: {code: 'invalid_model_output'}})}
+  assert.equal(emptyState()?.props.title, '未能生成画像')
+  assert.equal(emptyState()?.props.hint, undefined)
+  assert.ok(s.find(n => n.type === 'ErrorBanner' && n.props.message === '本次整理结果异常，请稍后重试'))
+  assert.match(textOf(actionBtn()), /重新生成/)
   s.results.useProfile = {data: profileData({profile: {}})}
-  assert.equal(s.find(n => n.type === 'PageEmptyState').props.title, '当前没有可展示的画像条目')
+  assert.equal(emptyState()?.props.title, '当前没有可展示的画像条目')
+  assert.equal(emptyState()?.props.hint, undefined)
 })
 
 test('Profile 按协议栏目顺序展示，不依赖响应对象的键顺序', () => {
   const s = setup('Profile')
-  const entry = { text: 'Synthetic entry', fact_ids: ['a'], fact_count: 1 }
-  s.results.useProfile = { data: profileData({ profile: { goals: [entry], basic: [entry] } }) }
-  assert.deepEqual(s.nodes().filter(node => node.type === 'CardTitle').flatMap(node => node.props.children).filter(Boolean),
-    ['基本信息', '目标与计划'])
+  const entry = { text: 'Synthetic entry', fact_ids: ['a'] }
+  s.results.useProfile = { data: profileData({ profile: { constraints: [entry], basic: [entry] } }) }
+  assert.deepEqual(s.nodes().filter(node => node.type === 'h2').flatMap(node => node.props.children).filter(Boolean),
+    ['基本信息', '约束与禁止事项'])
+})
+
+test('Profile 默认隐藏关联事实，点击胶囊弹出气泡展示依据并支持收起', () => {
+  const s = setup('Profile')
+  const factId = 'f'.repeat(32)
+  s.results.useProfile = { data: profileData({ profile: { basic: [{ text: '偏好深色模式', fact_ids: [factId] }] } }) }
+  s.results.useProfileFacts = {
+    data: {
+      facts: [{
+        fact_id: factId, text: '用户长期开启深色模式', valid_at: '2026-10-01T00:00:00Z',
+        invalid_at: null, recorded_at: '2026-10-01T00:00:00Z', expired_at: null,
+        sensitive: false, source: 'extracted', source_message_ids: [], relation: null, labels: [],
+      }],
+      failedFactIds: [],
+    },
+  }
+  assert.equal(s.find(n => n.props?.['data-profile-popover'] === 'true'), undefined)
+  const pill = s.find(n => n.props?.['data-profile-pill'] === 'true')
+  assert.ok(pill)
+  pill.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 40, top: 460, bottom: 520 }) } })
+  const popover = s.find(n => n.props?.['data-profile-popover'] === 'true')
+  assert.ok(popover)
+  assert.equal(popover.props['data-placement'], 'top')
+  assert.ok(s.find(n => n.type === 'p' && n.props.children === '用户长期开启深色模式'))
+  const close = s.find(n => n.type === 'button' && n.props['aria-label'] === '关闭事实依据')
+  close.props.onClick()
+  assert.equal(s.find(n => n.props?.['data-profile-popover'] === 'true'), undefined)
 })
 
 test('来源读取失败显示错误和当前查询重试，不冒充来源缺失', () => {
@@ -341,7 +431,7 @@ test('Ask 在召回或生成回答期间拦截表单提交', () => {
   const submitted = []
   s.results.useAnswerStream = { phase: 'recalling', start: payload => submitted.push(payload) }
 
-  s.find(node => node.type === 'input').props.onChange({ target: { value: '原来的问题' } })
+  s.find(node => node.type === 'textarea').props.onChange({ target: { value: '原来的问题' } })
   const submit = () => {
     let prevented = false
     s.find(node => node.type === 'form').props.onSubmit({ preventDefault() { prevented = true } })
@@ -375,6 +465,8 @@ test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留�
       }],
       degraded_reason: null,
       rerank_applied: true,
+      source_messages: null,
+      source_messages_truncated: false,
       truncated: false,
     },
     answer: '',
@@ -384,7 +476,7 @@ test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留�
     stop: () => {},
     reset: () => {},
   }
-  const input = s.find(node => node.type === 'input' && node.props?.maxLength === 4096)
+  const input = s.find(node => node.type === 'textarea' && node.props?.maxLength === 4096)
   assert.ok(input)
   input.props.onChange({ target: { value: 'credential?' } })
   const form = s.find(node => node.type === 'form')

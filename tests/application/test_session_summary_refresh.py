@@ -26,7 +26,7 @@ from ..ports.fakes import FakeLLM, FakeStorage
     [(1, timedelta(seconds=5)), (2, timedelta(seconds=10)), (3, None)],
 )
 def test_summary_attempt_deadline_cancels_inference_before_publish(
-    attempt: int, retry_delay: timedelta | None
+    attempt: int, retry_delay: timedelta | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def exercise() -> None:
         entered = asyncio.Event()
@@ -51,7 +51,7 @@ def test_summary_attempt_deadline_cancels_inference_before_publish(
                 return {"summary": "合成摘要"}
 
         space = Space(SpaceId("space"), "owner", "测试空间", 10.0)
-        session = SessionId("session")
+        session = SessionId("private-session-1")
         job = ClaimedSessionSummary(
             space.id, session, space.owner_id, None, 1, attempt, "lease"
         )
@@ -88,3 +88,5 @@ def test_summary_attempt_deadline_cancels_inference_before_publish(
         )
 
     asyncio.run(exercise())
+    assert "session_hash=" in caplog.text
+    assert "private-session-1" not in caplog.text

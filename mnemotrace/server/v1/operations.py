@@ -6,14 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 
 from ...application.operations import (
+    ErasedWrite,
     IdempotencyConflict,
     OperationNotFound,
     QueueFull,
     WriteModelsUnavailable,
 )
 from ...application.remember import UnrepresentableMessageTime
-from ...domain.ids import SessionId, SpaceId
-from ...ports.storage import SessionUnavailable
+from ...domain.ids import SpaceId
 from ..auth import OwnerDependency
 from ..dependencies import OperationsDependency, require_json
 from ..errors import problem_responses
@@ -42,7 +42,7 @@ router = APIRouter(
 
 
 @router.post(
-    "/sessions/{session_id}/remember",
+    "/remember",
     operation_id="remember",
     status_code=202,
     response_model_exclude_none=True,
@@ -51,7 +51,6 @@ router = APIRouter(
 )
 async def remember(
     space_id: ResourceId,
-    session_id: ResourceId,
     body: RememberRequest,
     request: Request,
     response: Response,
@@ -64,15 +63,10 @@ async def remember(
         item = await operations.submit(
             owner_id=owner_id,
             space_id=SpaceId(space_id),
-            session_id=SessionId(session_id),
-            key=key,
-            messages=tuple(message.to_input() for message in body.messages),
-            extraction_timezone=request.app.state.extraction_timezone,
-            queue_limit=request.app.state.queue_limit,
-            configured=request.app.state.write_configured,
+            command=body.to_command(key),
         )
-    except SessionUnavailable as exc:
-        raise HTTPException(404, detail="session_not_found") from exc
+    except ErasedWrite as exc:
+        raise HTTPException(409, detail="write_erased") from exc
     except UnrepresentableMessageTime as exc:
         raise RequestValidationError(
             [

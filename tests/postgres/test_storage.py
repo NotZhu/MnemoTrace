@@ -16,13 +16,40 @@ from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.enums import Role
 from mnemotrace.domain.ids import MessageId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
-from mnemotrace.ports.storage import SessionUnavailable, Storage
+from mnemotrace.ports.storage import SessionIdConflict, SessionUnavailable, Storage
 from mnemotrace.runtime_settings import DatabaseTimeouts, RuntimeSettings
 
 from .conftest import PgDatabase
 from .sample import SESSION, fact, message, pool, run, space
 
 pytestmark = pytest.mark.postgres
+
+
+def test_session_registration_is_strict_but_ensure_reuses(database: PgDatabase) -> None:
+    """创建时间跨事务保持不变，擦除后两种入口都不得复用。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id="owner")
+            scope = space()
+            await storage.create_space(scope)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.ensure_session(SESSION)
+                original = await writer.get_session(SESSION)
+                assert original is not None
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.ensure_session(SESSION)
+                assert await writer.get_session(SESSION) == original
+                with pytest.raises(SessionIdConflict):
+                    await writer.register_session(SESSION)
+                await writer.delete_session_data(SESSION)
+                with pytest.raises(SessionIdConflict):
+                    await writer.ensure_session(SESSION)
+                with pytest.raises(SessionIdConflict):
+                    await writer.register_session(SESSION)
+                assert not await writer.has_session(SESSION)
+
+    run(exercise())
 
 
 def test_runtime_pool_bounds_lock_and_statement_waits(database: PgDatabase) -> None:

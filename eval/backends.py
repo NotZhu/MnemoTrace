@@ -121,6 +121,8 @@ def build_original_backend(
     if name == "bm25" and candidates is not None:
         return OriginalHistory(
             name,
-            candidates=partial(candidates, tokenizer.load_tokenizer(config.tokenizer)),
+            candidates=partial(
+                candidates, tokenizer.load_tokenizer(config.reader.tokenizer)
+            ),
         )
     return OriginalHistory(name)

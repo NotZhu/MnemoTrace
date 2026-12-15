@@ -158,7 +158,7 @@ def test_commit_outcome_unknown_rechecks_lease(active_lease: bool) -> None:
             await writer.register_session(_JOB.session_id)
         storage.fail_commit = True
 
-        assert await _runner(queue, storage).run_once()
+        assert await _runner(queue, storage, llm=_ExtractionModel(0)).run_once()
         ((completed_job, result),) = queue.completions
         assert completed_job == _JOB and result.fact_changes == ()
         assert queue.lease_checks == [_JOB]

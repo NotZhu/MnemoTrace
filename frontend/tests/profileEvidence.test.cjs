@@ -9,19 +9,20 @@ const { renderToStaticMarkup } = require('react-dom/server')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/pages/Profile.tsx')],
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-  external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/Toast', '../hooks/queries'],
+  external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/Toast', '../hooks/queries', '../lib/api'],
 }).outputFiles[0].text
 const moduleData = { exports: {} }
 vm.runInNewContext(source, {
   module: moduleData, exports: moduleData.exports,
   require: name => {
     if (name === '../components/Toast' || name === '../hooks/queries') return {}
+    if (name === '../lib/api') return { ApiError: class ApiError extends Error {} }
     return require(name)
   },
 })
 const { ProfileTag } = moduleData.exports
 const render = (count, text = '咖啡') => renderToStaticMarkup(
-  React.createElement(ProfileTag, { entry: { text, fact_ids: ['a'], fact_count: count } }),
+  React.createElement(ProfileTag, { entry: { text, fact_ids: Array.from({length: count}, (_, i) => String(i)) } }),
 )
 
 test('单条关联事实隐藏次数，多个事实显示乘号和明确含义', () => {

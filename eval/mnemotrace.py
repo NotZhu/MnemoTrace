@@ -1,28 +1,31 @@
 """MnemoTrace 评测使用的 v1 HTTP 请求、写入回执和召回映射。"""
 
 import json
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import monotonic, sleep
 from typing import Literal, Self
 
 import httpx
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue, ValidationError
 
-from .config import Config
+from .config import Config, MemorySettings
 from .contracts import (
     EvaluationError,
     Evidence,
-    ResourceId,
     Retrieval,
     Session,
+    SourceMessage,
     Turn,
     validate_scope,
 )
 from .http import Http, RequestFailed
-
-_RESOURCE_ID = re.compile(r"[a-f0-9]{32}")
+from .mnemotrace_contract import (
+    MAX_BATCH_MESSAGES,
+    MAX_PAGE_SIZE,
+    ResourceId,
+    SessionId,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,21 +51,18 @@ class _SpacePage(BaseModel):
     next_cursor: str | None
 
 
-class _Session(BaseModel):
-    session_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-
-
 class _Operation(BaseModel):
-    operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    session_id: SessionId
+    operation_id: ResourceId
     status: Literal["queued", "running", "succeeded", "failed"]
-    message_ids: list[str] | None = None
+    message_ids: list[ResourceId] | None = None
 
 
 class _Fact(BaseModel):
     text: str
     valid_at: str | None = None
     invalid_at: str | None = None
-    source_message_ids: list[str]
+    source_message_ids: list[ResourceId]
 
 
 def _evidence_text(fact: _Fact) -> str:
@@ -75,9 +75,80 @@ def _evidence_text(fact: _Fact) -> str:
     return fact.text
 
 
+class _SourceMessage(BaseModel):
+    message_id: ResourceId
+    session_id: SessionId
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+    event_time: AwareDatetime | None
+    recorded_at: AwareDatetime
+
+
 class _Recall(BaseModel):
+    source_messages: list[_SourceMessage] | None
+    source_messages_truncated: bool = Field(strict=True)
     evidence: list[_Fact]
     degraded_reason: str | None
+
+
+def _map_sources(
+    recall: _Recall,
+    settings: MemorySettings,
+    source_ids: dict[str, tuple[str, str]],
+) -> tuple[SourceMessage, ...]:
+    """按排名核对响应，原文只能来自当前写入历史。"""
+    if (recall.source_messages is not None) != settings.include_source_messages:
+        raise EvaluationError("原文响应与召回开关不一致")
+    ordered = dict.fromkeys(
+        mid
+        for fact in recall.evidence[: settings.source_top_k]
+        for mid in fact.source_message_ids
+    )
+    positions = {mid: i for i, mid in enumerate(ordered)}
+    previous = -1
+    sources = []
+    for message in recall.source_messages or ():
+        mid = message.message_id
+        if mid not in source_ids or positions.get(mid, -1) <= previous:
+            raise EvaluationError("原文来源或顺序无效")
+        previous = positions[mid]
+        sid, tid = source_ids[mid]
+        sources.append(
+            SourceMessage(
+                message_id=mid,
+                session_id=sid,
+                turn_id=tid,
+                role=message.role,
+                content=message.content,
+                event_time=message.event_time.isoformat()
+                if message.event_time
+                else None,
+                recorded_at=message.recorded_at.isoformat(),
+            )
+        )
+    if recall.source_messages_truncated != (
+        settings.include_source_messages and len(sources) < len(ordered)
+    ):
+        raise EvaluationError("原文截断标记与来源不一致")
+    return tuple(sources)
+
+
+def verify_sources(retrieved: Retrieval, settings: MemorySettings) -> None:
+    """重放时核对冻结的服务响应、原文内容和排名候选的来源范围。"""
+    recall = _response(_Recall, retrieved.raw)
+    ids = {m.message_id: (m.session_id, m.turn_id) for m in retrieved.source_messages}
+    if (
+        _map_sources(recall, settings, ids) != retrieved.source_messages
+        or recall.source_messages_truncated != retrieved.source_messages_truncated
+        or len(recall.evidence) != len(retrieved.evidence)
+    ):
+        raise EvaluationError("原文与服务响应不一致")
+    for fact, item in zip(recall.evidence, retrieved.evidence, strict=True):
+        for mid in fact.source_message_ids:
+            if mid in ids:
+                session, turn = ids[mid]
+                if session not in item.session_ids or turn not in item.turn_ids:
+                    raise EvaluationError("原文与候选来源不一致")
 
 
 def _response[M: BaseModel](model: type[M], raw: JsonValue) -> M:
@@ -101,23 +172,34 @@ def _message(turn: Turn) -> dict[str, JsonValue]:
     return body
 
 
+def _session_id(index: int) -> str:
+    return f"session-{index + 1}"
+
+
 def _batches(
-    turns: tuple[Turn, ...], max_body_bytes: int
+    turns: tuple[Turn, ...], max_body_bytes: int, session_id: str
 ) -> list[tuple[tuple[Turn, ...], list[JsonValue]]]:
     batches = []
     start = 0
     messages: list[JsonValue] = []
-    size = len(b'{"messages":[]}')
+    overhead = len(
+        json.dumps(
+            {"session_id": session_id, "messages": []}, separators=(",", ":")
+        ).encode()
+    )
+    size = overhead
     for index, turn in enumerate(turns):
         message = _message(turn)
         length = len(
             json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
         )
-        if length + len(b'{"messages":[]}') > max_body_bytes:
+        if length + overhead > max_body_bytes:
             raise EvaluationError("单条原文超出后端请求大小")
-        if messages and (len(messages) == 64 or size + 1 + length > max_body_bytes):
+        if messages and (
+            len(messages) == MAX_BATCH_MESSAGES or size + 1 + length > max_body_bytes
+        ):
             batches.append((turns[start:index], messages))
-            start, size, messages = index, len(b'{"messages":[]}'), []
+            start, size, messages = index, overhead, []
         size += length + int(bool(messages))
         messages.append(message)
     if messages:
@@ -129,8 +211,8 @@ def validate_history(history: tuple[Session, ...], config: Config) -> None:
     """在发送网络请求前检查原文能否满足写入协议。"""
     if "mnemotrace" not in config.backends:
         return
-    for session in history:
-        _batches(session.turns, config.max_body_bytes)
+    for index, session in enumerate(history):
+        _batches(session.turns, config.max_body_bytes, _session_id(index))
 
 
 class MnemoTrace:
@@ -138,6 +220,8 @@ class MnemoTrace:
 
     def __init__(self, http: Http, config: Config, owner_id: str) -> None:
         self._http = http
+        assert config.mnemotrace is not None
+        self._settings = config.mnemotrace
         self._max_body_bytes = config.max_body_bytes
         self._write_timeout = config.write_timeout_seconds
         self.owner_id = owner_id
@@ -181,9 +265,11 @@ class MnemoTrace:
         raise AssertionError("重试循环应已返回或抛错")
 
     def _await_operation(
-        self, raw: JsonValue, base: str
+        self, raw: JsonValue, base: str, session_id: str
     ) -> tuple[_Operation, JsonValue]:
         op = _response(_Operation, raw)
+        if op.session_id != session_id:
+            raise EvaluationError("写入会话 ID 不一致")
         deadline = monotonic() + self._write_timeout
         path = f"{base}/operations/{op.operation_id}"
 
@@ -208,7 +294,7 @@ class MnemoTrace:
             remaining_seconds()
             previous_id = op.operation_id
             op = _response(_Operation, response)
-            if op.operation_id != previous_id:
+            if op.operation_id != previous_id or op.session_id != session_id:
                 raise EvaluationError("写入任务响应 ID 不一致")
             raw = response
         if op.status != "succeeded":
@@ -241,36 +327,25 @@ class MnemoTrace:
         receipts: list[JsonValue] = []
         base = f"/v1/spaces/{space.space_id}"
         for index, session in enumerate(history):
-            batches = _batches(session.turns, self._max_body_bytes)
-            if not batches:
-                continue
-            if stop_requested():
-                return None
-            remote = _response(
-                _Session,
-                self._http.request(
-                    "POST",
-                    f"{base}/sessions",
-                    expected=(201,),
-                ),
-            )
-            endpoint = f"{base}/sessions/{remote.session_id}/remember"
+            session_id = _session_id(index)
+            batches = _batches(session.turns, self._max_body_bytes, session_id)
+            endpoint = f"{base}/remember"
             for batch, (turns, messages) in enumerate(batches):
                 if stop_requested():
                     return None
                 key = f"{scope}-{index}-{batch}"
                 op, receipt = self._await_operation(
-                    self._remember(endpoint, {"messages": messages}, key),
+                    self._remember(
+                        endpoint, {"session_id": session_id, "messages": messages}, key
+                    ),
                     base,
+                    session_id,
                 )
                 ids = op.message_ids or []
                 if (
                     len(ids) != len(turns)
                     or len(set(ids)) != len(ids)
-                    or any(
-                        not _RESOURCE_ID.fullmatch(mid) or mid in source_ids
-                        for mid in ids
-                    )
+                    or any(mid in source_ids for mid in ids)
                 ):
                     raise EvaluationError("写入结果不能与原文一一对应")
                 for message_id, turn in zip(ids, turns, strict=True):
@@ -280,10 +355,21 @@ class MnemoTrace:
 
     def retrieve(self, prepared: PreparedSpace, query: str, top_k: int) -> Retrieval:
         """召回事实并映射到数据集既有来源标识。"""
+        settings = self._settings
+        body: dict[str, JsonValue] = {
+            "query": query,
+            "top_k": top_k,
+            "track_usage": False,
+        }
+        if settings.include_source_messages:
+            body.update(
+                include_source_messages=True,
+                source_top_k=settings.source_top_k,
+            )
         raw = self._http.request(
             "POST",
             f"/v1/spaces/{prepared.space_id}/recall",
-            body={"query": query, "top_k": top_k, "track_usage": False},
+            body=body,
         )
         recall = _response(_Recall, raw)
         if recall.degraded_reason is not None:
@@ -306,6 +392,8 @@ class MnemoTrace:
                 )
             )
         return Retrieval(
+            source_messages=_map_sources(recall, settings, prepared.source_ids),
+            source_messages_truncated=recall.source_messages_truncated,
             evidence=tuple(evidence),
             is_ranked=True,
             sources_mappable=sources_mappable,
@@ -320,7 +408,7 @@ class MnemoTrace:
         cursor = None
         visited = set()
         while True:
-            params = {"limit": "100"}
+            params = {"limit": str(MAX_PAGE_SIZE)}
             if cursor is not None:
                 params["cursor"] = cursor
             page = _response(

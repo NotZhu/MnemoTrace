@@ -115,7 +115,7 @@ transaction.
 
 **Read path.** Build a visible candidate set for the space and time, fuse
 lexical, vector, and optional graph rankings with Reciprocal Rank Fusion (RRF),
-optionally rerank, and trim to `top_k` and `max_evidence_chars`.
+optionally rerank, and return up to `top_k` facts. Answer generation and MCP recall also apply a [context budget](docs/reference/http-api.md#召回选项).
 
 Core objects: a **space** scopes memory and access; a **session** groups ordered
 messages. A **fact** has a subject, predicate, object, validity interval, and
@@ -181,7 +181,7 @@ For production deployment, backups, key rotation, and troubleshooting, see the
 
 ## Use the API
 
-The example below creates a session, submits a message batch, and recalls
+The example below submits a message batch, and recalls
 evidence. It assumes `curl` and Python 3; replace the placeholders with the
 `token` and `default_space_id` from `admin issue`.
 
@@ -190,14 +190,11 @@ BASE_URL=http://127.0.0.1:8000
 API_KEY='<token>'
 SPACE_ID='<space_id>'
 
-SESSION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions" \
-  -H "Authorization: Bearer $API_KEY" \
-  | python3 -c 'import json, sys; print(json.load(sys.stdin)["session_id"])')
-
-OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSION_ID/remember" \
+WRITE_KEY=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/remember" \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
-  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4().hex)')" \
+  -H "Idempotency-Key: $WRITE_KEY" \
   -d '{"messages":[{"role":"user","content":"Starting October 1, 2026, I take the subway to work on weekdays."}]}' \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["operation_id"])')
 
@@ -205,10 +202,10 @@ OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSIO
 curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"query":"How do I commute to work?","top_k":3,"max_evidence_chars":600}'
+  -d '{"query":"How do I commute to work?","top_k":3}'
 ```
 
-`remember` returns `202 Accepted` with an `operation_id`. Poll
+`remember` returns `202 Accepted` with `operation_id` and `session_id`. Omit `session_id` for a new conversation or supply a stable ID to create or append to one. HTTP and MCP share idempotency keys within a space. Retry with the original key and unchanged request. Poll
 `GET /v1/spaces/{space_id}/operations/{operation_id}` until `status` is
 `succeeded`, then call `recall`. An abridged response:
 

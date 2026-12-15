@@ -1,5 +1,3 @@
-import { Database, History, MessageSquare, MessagesSquare } from 'lucide-react'
-
 import { ErrorState, PageHeader, Spinner, StatCard } from '../components/ui'
 import { useSpaceStats } from '../hooks/queries'
 import { copy as t } from '../lib/copy'
@@ -30,8 +28,6 @@ export default function Dashboard() {
           <StatCard
             label={t.dashboard.statLive}
             value={counts.current_fact_count}
-            accent="mint"
-            icon={<Database className="h-4 w-4" aria-hidden="true" />}
             meta={totalFacts > 0 ? t.dashboard.statShare(liveShare) : t.dashboard.statEmptyFacts}
             progress={liveShare}
             description={t.dashboard.descLive}
@@ -39,8 +35,6 @@ export default function Dashboard() {
           <StatCard
             label={t.dashboard.statHistorical}
             value={counts.historical_fact_count}
-            accent="amber"
-            icon={<History className="h-4 w-4" aria-hidden="true" />}
             meta={totalFacts > 0 ? t.dashboard.statShare(historicalShare) : t.dashboard.statArchived}
             progress={historicalShare}
             description={t.dashboard.descHistorical}
@@ -48,8 +42,6 @@ export default function Dashboard() {
           <StatCard
             label={t.dashboard.statSessions}
             value={counts.session_count}
-            accent="violet"
-            icon={<MessagesSquare className="h-4 w-4" aria-hidden="true" />}
             meta={
               counts.session_count > 0
                 ? t.dashboard.statAvgFacts(Math.round(totalFacts / counts.session_count))
@@ -61,7 +53,6 @@ export default function Dashboard() {
           <StatCard
             label={t.dashboard.statMessages}
             value={counts.message_count}
-            icon={<MessageSquare className="h-4 w-4" aria-hidden="true" />}
             meta={
               counts.session_count > 0
                 ? t.dashboard.statAvgMessages(Math.round(counts.message_count / counts.session_count))

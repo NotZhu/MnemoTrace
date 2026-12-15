@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
 
+from ..diagnostics import session_digest
 from ..domain.ids import SessionId, SpaceId
 from ..domain.message import Message
 from ..ports.inference import LLM
@@ -134,9 +135,9 @@ class SessionSummaryRunner:
         self, job: ClaimedSessionSummary, code: str, *, retry: bool
     ) -> None:
         _LOG.warning(
-            "会话摘要失败 space_id=%s session_id=%s attempt=%d code=%s",
+            "会话摘要失败 space_id=%s session_hash=%s attempt=%d code=%s",
             job.space_id.value,
-            job.session_id.value,
+            session_digest(job.session_id.value),
             job.attempt,
             code,
         )

@@ -8,6 +8,7 @@ from .application.recall import (
     RecallQuery,
     RecallRelation,
     RecallResult,
+    SourceOptions,
 )
 from .application.remember import (
     MessageInput,
@@ -31,4 +32,5 @@ __all__ = [
     "RememberResult",
     "RememberRetryRequired",
     "SessionUnavailable",
+    "SourceOptions",
 ]

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Copy, Eraser, Save, Trash2 } from 'lucide-react'
+import { Copy, Eraser, Minus, Plus, Save, Trash2, X } from 'lucide-react'
 
 import { Button, Card, CardTitle, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { ConfirmDialog } from '../components/Modal'
@@ -15,6 +15,7 @@ import { newMessageId, type SpacePatch } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import { copy as t } from '../lib/copy'
 import { formatDateTime } from '../lib/format'
+import { DEFAULT_SPACE_PREFERENCES, useSpacePreference } from '../store/preferences'
 
 export default function SpaceSettings() {
   const spaceQuery = useCurrentSpace()
@@ -265,6 +266,8 @@ export default function SpaceSettings() {
         </form>
       </Card>
 
+      <RetrievalSettingsCard />
+
       <Card className="border-brand-rose/25">
         <CardTitle>{t.spaceSettings.dangerTitle}</CardTitle>
         <div className="divide-y divide-line/60">
@@ -347,6 +350,256 @@ export default function SpaceSettings() {
         }
       />
     </div>
+  )
+}
+
+function RetrievalSettingsCard() {
+  const [generateAnswer, setGenerateAnswer] = useSpacePreference('ask', 'generateAnswer')
+  const [asOf, setAsOf] = useSpacePreference('ask', 'asOf')
+  const [topK, setTopK] = useSpacePreference('ask', 'topK')
+  const [sourceTopK, setSourceTopK] = useSpacePreference('ask', 'sourceTopK')
+  const [hideSensitive, setHideSensitive] = useSpacePreference('ask', 'hideSensitive')
+  const [preferRecent, setPreferRecent] = useSpacePreference('ask', 'preferRecent')
+  const [graphEnabled, setGraphEnabled] = useSpacePreference('ask', 'graphEnabled')
+
+  const topKControl = useRef<HTMLDivElement>(null)
+  const sourceTopKControl = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const control = topKControl.current
+    if (!control) return
+    const adjustTopK = (event: WheelEvent) => {
+      if (event.ctrlKey || event.deltaY === 0) return
+      event.preventDefault()
+      setTopK((value) => Math.max(1, Math.min(100, value + (event.deltaY < 0 ? 1 : -1))))
+    }
+    control.addEventListener('wheel', adjustTopK, { passive: false })
+    return () => control.removeEventListener('wheel', adjustTopK)
+  }, [setTopK])
+
+  useEffect(() => {
+    const control = sourceTopKControl.current
+    if (!control) return
+    const adjustSourceTopK = (event: WheelEvent) => {
+      if (event.ctrlKey || event.deltaY === 0) return
+      event.preventDefault()
+      setSourceTopK((value) => Math.max(0, Math.min(100, value + (event.deltaY < 0 ? 1 : -1))))
+    }
+    control.addEventListener('wheel', adjustSourceTopK, { passive: false })
+    return () => control.removeEventListener('wheel', adjustSourceTopK)
+  }, [setSourceTopK])
+
+  const defaults = DEFAULT_SPACE_PREFERENCES.ask
+  const hasCustomSettings = (
+    generateAnswer !== defaults.generateAnswer
+    || asOf !== defaults.asOf
+    || topK !== defaults.topK
+    || sourceTopK !== defaults.sourceTopK
+    || hideSensitive !== defaults.hideSensitive
+    || preferRecent !== defaults.preferRecent
+    || graphEnabled !== defaults.graphEnabled
+  )
+
+  const resetSettings = () => {
+    setGenerateAnswer(defaults.generateAnswer)
+    setAsOf(defaults.asOf)
+    setTopK(defaults.topK)
+    setSourceTopK(defaults.sourceTopK)
+    setHideSensitive(defaults.hideSensitive)
+    setPreferRecent(defaults.preferRecent)
+    setGraphEnabled(defaults.graphEnabled)
+  }
+
+  return (
+    <Card>
+      <CardTitle
+        hint={hasCustomSettings ? (
+          <button
+            type="button"
+            onClick={resetSettings}
+            className="inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-medium text-brand-cyan transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            {t.ask.resetSettings}
+          </button>
+        ) : undefined}
+      >
+        {t.ask.settingsLabel}
+      </CardTitle>
+
+      <div className="divide-y divide-line/60 rounded-xl border border-line/75 bg-ink-700/30 px-4">
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.generateAnswer}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={generateAnswer}
+            aria-label={t.ask.generateAnswer}
+            onClick={() => setGenerateAnswer((v) => !v)}
+            className="inline-flex shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan"
+          >
+            <span aria-hidden="true" className="switch-track">
+              <span className="switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.asOfControlLabel}</span>
+          <div className="flex items-center gap-1.5">
+            <div
+              className={`relative inline-flex h-7 items-center rounded-lg px-2 text-xs transition-colors hover:bg-selected/55 ${
+                asOf ? 'font-medium text-foreground' : 'text-ghost hover:text-foreground'
+              }`}
+            >
+              <input
+                id="ask-as-of"
+                className="ask-date-input peer absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                aria-label={t.ask.asOfLabel}
+                type="date"
+                value={asOf}
+                onChange={(e) => setAsOf(e.target.value)}
+                onClick={(e) => e.currentTarget.showPicker?.()}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none whitespace-nowrap tabular-nums peer-focus-visible:underline peer-focus-visible:underline-offset-4"
+              >
+                {asOf || t.ask.asOfAny}
+              </span>
+            </div>
+            {asOf && (
+              <button
+                type="button"
+                aria-label={t.ask.clearAsOf}
+                onClick={() => setAsOf('')}
+                className="grid h-6 w-6 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground"
+              >
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.topKControlLabel}</span>
+          <div
+            ref={topKControl}
+            title={t.ask.topKHint}
+            className="inline-flex h-7 w-[84px] cursor-ns-resize items-center justify-between rounded-[9px] border border-line/80 bg-ink-700/80 px-0.5"
+          >
+            <button
+              type="button"
+              aria-label={t.ask.decreaseTopK}
+              disabled={topK <= 1}
+              onClick={() => setTopK((v) => Math.max(1, v - 1))}
+              className="grid h-5 w-5 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground disabled:opacity-40"
+            >
+              <Minus aria-hidden="true" className="h-3 w-3" />
+            </button>
+            <output
+              id="ask-top-k"
+              aria-label={t.ask.topKLabel}
+              className="inline-flex flex-1 items-center justify-center text-xs font-medium tabular-nums text-slate-100"
+            >
+              {topK}
+            </output>
+            <button
+              type="button"
+              aria-label={t.ask.increaseTopK}
+              disabled={topK >= 100}
+              onClick={() => setTopK((v) => Math.min(100, v + 1))}
+              className="grid h-5 w-5 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground disabled:opacity-40"
+            >
+              <Plus aria-hidden="true" className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.sourceTopKControlLabel}</span>
+          <div
+            ref={sourceTopKControl}
+            className="inline-flex h-7 w-[84px] cursor-ns-resize items-center justify-between rounded-[9px] border border-line/80 bg-ink-700/80 px-0.5"
+          >
+            <button
+              type="button"
+              aria-label={t.ask.decreaseSourceTopK}
+              disabled={sourceTopK <= 0}
+              onClick={() => setSourceTopK((v) => Math.max(0, v - 1))}
+              className="grid h-5 w-5 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground disabled:opacity-40"
+            >
+              <Minus aria-hidden="true" className="h-3 w-3" />
+            </button>
+            <output
+              id="ask-source-top-k"
+              aria-label={t.ask.sourceTopKLabel}
+              className={`inline-flex flex-1 items-center justify-center text-xs font-medium tabular-nums ${
+                sourceTopK === 0 ? 'text-ghost/75' : 'text-slate-100'
+              }`}
+            >
+              {sourceTopK}
+            </output>
+            <button
+              type="button"
+              aria-label={t.ask.increaseSourceTopK}
+              disabled={sourceTopK >= 100}
+              onClick={() => setSourceTopK((v) => Math.min(100, v + 1))}
+              className="grid h-5 w-5 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground disabled:opacity-40"
+            >
+              <Plus aria-hidden="true" className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.hideSensitive}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hideSensitive}
+            aria-label={t.ask.hideSensitive}
+            onClick={() => setHideSensitive((v) => !v)}
+            className="inline-flex shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan"
+          >
+            <span aria-hidden="true" className="switch-track">
+              <span className="switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.preferRecent}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={preferRecent}
+            aria-label={t.ask.preferRecent}
+            onClick={() => setPreferRecent((v) => !v)}
+            className="inline-flex shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan"
+          >
+            <span aria-hidden="true" className="switch-track">
+              <span className="switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <span className="text-sm font-medium text-slate-100">{t.ask.graphToggle}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={graphEnabled}
+            aria-label={t.ask.graphToggle}
+            onClick={() => setGraphEnabled((v) => !v)}
+            className="inline-flex shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan"
+          >
+            <span aria-hidden="true" className="switch-track">
+              <span className="switch-thumb" />
+            </span>
+          </button>
+        </div>
+      </div>
+    </Card>
   )
 }
 

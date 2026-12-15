@@ -53,7 +53,7 @@ def test_cli_offline_commands_do_not_create_http_clients(
     file = tmp_path / "fixture.toml"
     file.write_text(
         'benchmark = "longmemeval-s"\ndata_dir = "."\nbackends = ["full-context"]\n'
-        'reader_context_tokens = 2000\n[reader]\nbase_url = "http://127.0.0.1:8001/v1"\n'
+        '[reader]\ncontext_tokens = 2000\nbase_url = "http://127.0.0.1:8001/v1"\n'
         'model = "reader"\n[judge]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "judge"\n',
         encoding="utf-8",
     )
@@ -89,7 +89,9 @@ def test_cli_resume_validates_locally_before_connecting(
 ) -> None:
     """本地续跑条件不满足时直接报告原因。"""
     if failure == "context":
-        config = config.model_copy(update={"reader_context_tokens": 50})
+        config = config.model_copy(
+            update={"reader": config.reader.model_copy(update={"context_tokens": 50})}
+        )
     manifest = make_manifest(config, dataset, dataset.cases)
     with Store.create(tmp_path, manifest, dataset.cases) as store:
         directory = store.directory
@@ -196,9 +198,9 @@ def test_cli_keeps_spaces_by_default(
     )
     file = tmp_path / "fixture.toml"
     file.write_text(
-        'benchmark = "longmemeval-s"\ndata_dir = "."\nreader_context_tokens = 2000\n'
+        'benchmark = "longmemeval-s"\ndata_dir = "."\n'
         'question_ids = ["q1", "q2"]\n'
-        '[reader]\nbase_url = "http://127.0.0.1:8001/v1"\nmodel = "reader"\n'
+        '[reader]\ncontext_tokens = 2000\nbase_url = "http://127.0.0.1:8001/v1"\nmodel = "reader"\n'
         '[judge]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "judge"\n'
         '[mnemotrace]\nbase_url = "http://127.0.0.1:8000"\nversion = "fixture"\n'
         'write_model = "writer"\nembedding_model = "embedder"\n'
@@ -528,7 +530,7 @@ def test_cli_cleanup_invalidates_report_before_deleting_renamed_space(
     ("update", "exclude", "message"),
     [
         pytest.param(
-            {"protocol_version": "mnemotrace-eval-2"},
+            {"protocol_version": "unsupported-protocol"},
             set(),
             "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1",
             id="old-protocol",
@@ -557,9 +559,12 @@ def test_cli_rejects_incompatible_manifest_before_processing(
 ) -> None:
     """运行清单不符合当前契约时，命令在连接或导出前终止。"""
     manifest = make_manifest(config, dataset, dataset.cases)
-    invalid_manifest = manifest.model_copy(update=update).model_dump_json(
-        exclude=exclude
+    payload = manifest.model_copy(update=update).model_dump(
+        mode="json", exclude=exclude
     )
+    if "protocol_version" in update:
+        payload["config"]["mnemotrace"]["max_source_chars"] = 8000
+    invalid_manifest = json.dumps(payload)
     with Store.create(tmp_path, manifest, dataset.cases) as store:
         directory = store.directory
     database = directory / "run.sqlite3"

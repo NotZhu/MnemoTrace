@@ -13,6 +13,9 @@ export function Modal({
   footer,
   compact = false,
   placement = 'center',
+  hideClose = false,
+  centeredTitle = false,
+  size = 'default',
 }: {
   open: boolean
   onClose: () => void
@@ -21,6 +24,9 @@ export function Modal({
   footer?: ReactNode
   compact?: boolean
   placement?: 'center' | 'drawer'
+  hideClose?: boolean
+  centeredTitle?: boolean
+  size?: 'default' | 'sm'
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -64,25 +70,27 @@ export function Modal({
           className={
             isDrawer
               ? 'relative z-10 flex h-full w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-line/70 bg-ink-800/95 p-5 shadow-card backdrop-blur-md animate-fade-up sm:p-6'
-              : `card relative z-10 w-full max-w-lg animate-fade-up ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`
+              : `card relative z-10 flex max-h-[85dvh] w-full ${size === 'sm' ? 'max-w-[390px]' : 'max-w-lg'} flex-col overflow-hidden animate-fade-up ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`
           }
         >
-          <div className="mb-4 flex shrink-0 items-center justify-between gap-3">
+          <div className={`mb-4 flex shrink-0 items-center gap-3 ${centeredTitle ? 'justify-center' : 'justify-between'}`}>
             <h3 id={titleId} className={isDrawer ? 'text-[15px] font-semibold tracking-tight' : 'text-base font-semibold'}>{title}</h3>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t.common.cancel}
-              className={
-                isDrawer
-                  ? 'grid h-7 w-7 place-items-center rounded-full bg-ink-700/80 text-ghost transition hover:bg-selected hover:text-foreground'
-                  : 'rounded-lg p-1.5 text-ghost transition hover:text-slate-100'
-              }
-            >
-              <X className={isDrawer ? 'h-3.5 w-3.5' : 'h-5 w-5'} />
-            </button>
+            {!hideClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t.common.cancel}
+                className={
+                  isDrawer
+                    ? 'grid h-7 w-7 place-items-center rounded-full bg-ink-700/80 text-ghost transition hover:bg-selected hover:text-foreground'
+                    : 'rounded-lg p-1.5 text-ghost transition hover:text-slate-100'
+                }
+              >
+                <X className={isDrawer ? 'h-3.5 w-3.5' : 'h-5 w-5'} />
+              </button>
+            )}
           </div>
-          <div className={isDrawer ? 'min-h-0 flex-1 overflow-y-auto pr-0.5' : undefined}>{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">{children}</div>
           {footer && <div className={`${compact ? 'mt-4' : 'mt-6'} flex shrink-0 justify-end gap-2`}>{footer}</div>}
         </div>
       </div>
@@ -102,6 +110,7 @@ export function ConfirmDialog({
   loading = false,
   confirmDisabled = false,
   compact = false,
+  minimal = false,
 }: {
   open: boolean
   onClose: () => void
@@ -113,18 +122,32 @@ export function ConfirmDialog({
   loading?: boolean
   confirmDisabled?: boolean
   compact?: boolean
+  minimal?: boolean
 }) {
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
-      compact={compact}
+      compact={compact || minimal}
+      hideClose={minimal}
+      centeredTitle={minimal}
+      size={minimal ? 'sm' : 'default'}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            {t.common.cancel}
-          </Button>
+          {minimal ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl px-4 py-2 text-sm font-medium text-ghost transition hover:bg-selected/60 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+            >
+              {t.common.cancel}
+            </button>
+          ) : (
+            <Button variant="ghost" onClick={onClose}>
+              {t.common.cancel}
+            </Button>
+          )}
           <Button variant={danger ? 'danger' : 'primary'} loading={loading} disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel ?? t.common.confirm}
           </Button>

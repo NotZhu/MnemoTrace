@@ -11,7 +11,7 @@ import pytest
 from eval import __main__ as cli
 from eval import runner
 from eval.benchmarks.data import Dataset
-from eval.config import Config, Model
+from eval.config import Config, ReaderModel
 from eval.results import report
 from eval.results.artifacts import Manifest, Store
 from tests.eval.support import FakeEvalApi, execute, make_manifest
@@ -21,6 +21,14 @@ from tests.eval.support import FakeEvalApi, execute, make_manifest
 def completed_run(
     tmp_path: Path, config: Config, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
+    assert config.mnemotrace
+    config = config.model_copy(
+        update={
+            "mnemotrace": config.mnemotrace.model_copy(
+                update={"include_source_messages": True}
+            )
+        }
+    )
     root = tmp_path / "runs"
     monkeypatch.setattr(cli, "_RUNS", root)
     monkeypatch.setattr(runner, "code_fingerprint", lambda: "a" * 64)
@@ -71,7 +79,7 @@ def _refresh_digest(directory: Path, name: str, records: int) -> None:
 def test_public_manifest_omits_new_local_only_model_settings(
     config: Config, dataset: Dataset
 ) -> None:
-    class LocalModel(Model):
+    class LocalModel(ReaderModel):
         local_profile: str = "fixture-profile"
 
     class LocalConfig(Config):
@@ -118,6 +126,10 @@ def test_validate_exported_copy(
     assert cli.main() == 0
     rebuilt = json.loads(capsys.readouterr().out)
     assert rebuilt["publishable"] is True
+    backend = rebuilt["backends"]["mnemotrace"]
+    assert backend["mean_source_tokens"] > 0
+    assert backend["source_messages_used"] == 1
+    assert rebuilt["backends"]["bm25"]["source_messages_used"] == 0
     assert rebuilt["settings"] == manifest["config"]
     assert rebuilt == json.loads(
         (published_bundle / "report.json").read_text(encoding="utf-8")
@@ -144,7 +156,8 @@ def test_validate_rejects_invalid_bundle_files(
     elif change == "old_protocol":
         path = published_bundle / "manifest.json"
         manifest = json.loads(path.read_bytes())
-        manifest["protocol_version"] = "mnemotrace-eval-2"
+        manifest["protocol_version"] = "unsupported-protocol"
+        manifest["config"]["mnemotrace"]["max_source_chars"] = 8000
         path.write_text(json.dumps(manifest), encoding="utf-8")
         _refresh_digest(published_bundle, "manifest.json", records=1)
         message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1"
@@ -166,6 +179,8 @@ def test_validate_rejects_invalid_bundle_files(
         ("missing_stage", "缺少 1 条阶段记录"),
         ("duplicate", "逐题记录重复或顺序错误"),
         ("out_of_order", "逐题记录重复或顺序错误"),
+        ("altered_source", "阶段记录无效"),
+        ("wrong_sources", "原文或回答上下文"),
         ("wrong_verdict", "评分与原始输出不一致"),
     ],
 )
@@ -179,6 +194,12 @@ def test_validate_checks_results_even_with_valid_digest(
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
     if change == "missing_row":
         rows.pop(0)
+    elif change == "altered_source":
+        row = next(row for row in rows if row["backend"] == "mnemotrace")
+        row["retrieve"]["payload"]["source_messages"][0]["content"] = "tampered"
+    elif change == "wrong_sources":
+        row = next(row for row in rows if row["backend"] == "mnemotrace")
+        row["answer"]["payload"]["used_source_ids"] = []
     elif change == "missing_stage":
         del rows[0]["score"]
     elif change == "duplicate":

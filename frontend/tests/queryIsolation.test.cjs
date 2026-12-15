@@ -27,9 +27,12 @@ const source = esbuild.buildSync({
   define: { 'import.meta.env.VITE_API_BASE': '""', 'import.meta.env.BASE_URL': '"/ui/"' },
 }).outputFiles[0].text
 
-const spaceA = 'synthetic-space-a', spaceB = 'synthetic-space-b'
+const spaceA = 'a'.repeat(32), spaceB = 'b'.repeat(32)
 const keyFor = space => ['memories', space, {}]
 const response = data => ({ ok: true, status: 200, json: async () => data })
+const profileResponse = data => response({
+  profile: null, updated_at: null, refresh_status: 'idle', next_retry_at: null, refresh_error: null, ...data,
+})
 const turn = () => new Promise(resolve => setImmediate(resolve))
 const resourceId = value => value.toString(16).padStart(32, '0')
 const sourceMessage = messageId => response({
@@ -143,7 +146,7 @@ test('全局重试只使用当前账号的查询，不把当前数据写入其�
     await assert.rejects(s.query(spaceB))
     assert.equal(s.useQueryErrors.getState().failures.length, 1)
     const before = s.requests.length
-    s.respond(async () => response({ user: spaceB, facts: ['synthetic-b-private'] }))
+    s.respond(async () => profileResponse({ user: spaceB, facts: ['synthetic-b-private'] }))
     s.retry()
     await turn()
     assert.equal(s.requests.length - before, 1)
@@ -165,7 +168,7 @@ test('退出时取消进行中的查询，旧请求迟到后不恢复缓存或�
     s.useAuth.getState().clearSession('anonymous')
     assert.equal(s.queryClient.isFetching(), 0)
     s.login(spaceB)
-    finish(response({ user: spaceA, facts: ['synthetic-a-private'] }))
+    finish(profileResponse({ user: spaceA, facts: ['synthetic-a-private'] }))
     await pending
     await turn()
     assert.equal(s.queryClient.getQueryData(keyFor(spaceA)), undefined)
@@ -387,7 +390,7 @@ test('当前账号查询可正常重试，成功后清除错误；无缓存错�
     s.login(spaceA)
     await assert.rejects(s.query(spaceA))
     assert.equal(s.useQueryErrors.getState().failures.length, 1)
-    s.respond(async () => response({ user: spaceA, facts: [] }))
+    s.respond(async () => profileResponse({ user: spaceA, facts: [] }))
     s.retry()
     await turn()
     assert.equal(s.queryClient.getQueryData(keyFor(spaceA)).user, spaceA)
@@ -423,12 +426,12 @@ test('同 Key 新登录取消旧查询，迟到结果不恢复缓存和错误', 
     const oldQuery = s.query(spaceA).catch(() => {})
     s.login(spaceA)
     assert.equal(s.queryClient.isFetching(), 0)
-    finish(response({ user: spaceA, private: 'synthetic-old' }))
+    finish(profileResponse({ user: spaceA, private: 'synthetic-old' }))
     await oldQuery
     await turn()
     assert.equal(s.queryClient.getQueryData(keyFor(spaceA)), undefined)
     assert.equal(s.useQueryErrors.getState().failures.length, 0)
-    s.respond(async () => response({ user: spaceA, current: true }))
+    s.respond(async () => profileResponse({ user: spaceA, current: true }))
     assert.equal((await s.query(spaceA)).current, true)
   } finally { s.cleanup() }
 })

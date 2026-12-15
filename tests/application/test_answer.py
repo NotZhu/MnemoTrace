@@ -1,6 +1,6 @@
 """验证应用层流式问答的证据短路、正常生成和降级行为。"""
 
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import aclosing
 from typing import Literal, overload
 
@@ -12,11 +12,12 @@ from mnemotrace.application.answer import (
     AnswerDoneEvent,
     AnswerStreamEvent,
 )
-from mnemotrace.application.recall import RecallQuery
+from mnemotrace.application.recall import RecallQuery, SourceOptions
 from mnemotrace.domain.entity import Entity
-from mnemotrace.domain.enums import Source
+from mnemotrace.domain.enums import Role, Source
 from mnemotrace.domain.fact import Fact
-from mnemotrace.domain.ids import FactId, SpaceId
+from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
+from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.inference import (
@@ -25,7 +26,7 @@ from mnemotrace.ports.inference import (
     CompletionTruncated,
     InferenceError,
 )
-from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
+from tests.ports.fakes import FakeClock, FakeEmbedder, FakeSpaceSession, FakeStorage
 
 
 class _StreamLLM:
@@ -99,6 +100,8 @@ class _StreamLLM:
 
 async def _prepare_space(
     with_fact: bool = True,
+    *,
+    sources: tuple[MessageId, ...] = (),
 ) -> tuple[FakeStorage, SpaceId, FakeClock]:
     storage = FakeStorage()
     space_id = SpaceId("a" * 32)
@@ -117,14 +120,32 @@ async def _prepare_space(
             invalid_at=None,
             recorded_at=clock.now(),
             expired_at=None,
-            source=Source.MANUAL,
-            provenance=(),
+            source=Source.EXTRACTED if sources else Source.MANUAL,
+            provenance=sources,
             labels=(),
             sensitive=False,
         )
         embedder = FakeEmbedder()
         [vector] = await embedder.embed((fact.text,))
         async with storage.session(space_id, write=True) as writer:
+            if sources:
+                sid = SessionId("c" * 32)
+                await writer.register_session(sid)
+                contents = {0: "长原文".ljust(8001, "长"), 2: "短" * 8000}
+                await writer.append_messages(
+                    tuple(
+                        Message(
+                            mid,
+                            space_id,
+                            sid,
+                            Role.ASSISTANT,
+                            contents.get(i, "短"),
+                            None,
+                            clock.now(),
+                        )
+                        for i, mid in enumerate(sources)
+                    )
+                )
             await writer.upsert_entity(subject)
             await writer.save_facts((fact,), changed_at=clock.now())
             await writer.upsert_vectors(
@@ -273,3 +294,44 @@ async def test_stream_answer_reports_empty_for_whitespace_only_output() -> None:
         AnswerDeltaEvent("\n"),
         AnswerDoneEvent("empty"),
     ]
+
+
+@pytest.mark.anyio
+async def test_sources_use_one_read_and_share_the_stream_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = tuple(MessageId(f"{i:032x}") for i in range(129))
+    storage, space_id, clock = await _prepare_space(sources=ids)
+    llm = _StreamLLM(["合成回答"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    calls: list[tuple[MessageId, ...]] = []
+    read = FakeSpaceSession.get_messages
+
+    async def counted(
+        self: FakeSpaceSession, mids: Sequence[MessageId]
+    ) -> Mapping[MessageId, Message]:
+        calls.append(tuple(mids))
+        found = dict(await read(self, mids))
+        found.pop(ids[1])
+        return found
+
+    monkeypatch.setattr(FakeSpaceSession, "get_messages", counted)
+    default, _ = await service.recall_for_answer(RecallQuery("上海"))
+    assert default.source_messages is None and not calls
+    query = RecallQuery("上海", sources=SourceOptions())
+    result, _ = await service.recall_for_answer(query)
+    assert result.evidence == default.evidence
+    assert result.source_messages_truncated and not result.truncated
+    assert result.source_messages and [m.id for m in result.source_messages] == [ids[2]]
+    assert [event async for event in service.stream_answer(query, result)]
+    assert calls == [ids[:128]]
+    system, prompt = llm.calls[0]
+    assert "speaker" in system and "Sources: M1" in prompt
+    assert "M1 | assistant" in prompt and "短" in prompt and "长原文" not in prompt
+    assert ids[2].value not in prompt

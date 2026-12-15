@@ -17,6 +17,36 @@ from ..domain.values import EntityRef, Label, Predicate
 type FactState = Literal["current", "history", "all"]
 
 
+MAX_GRAPH_EDGES = 120
+
+
+@dataclass(frozen=True)
+class GraphQuery:
+    """按两端名称或谓词匹配关系事实。"""
+
+    state: FactState = "current"
+    exclude_sensitive: bool = True
+    search: str | None = None
+    limit: int = MAX_GRAPH_EDGES
+
+
+@dataclass(frozen=True)
+class GraphRelation:
+    """同一读快照中的关系事实及两端实体。"""
+
+    fact_id: str
+    subject_id: str
+    subject_name: str
+    subject_kind: str
+    predicate: str
+    object_id: str
+    object_name: str
+    object_kind: str
+    text: str
+    valid_at: float | None
+    invalid_at: float | None
+
+
 def validate_min_score(min_score: float | None) -> None:
     """拒绝无法作为检索阈值的非有限分数。"""
     if min_score is not None and not isfinite(min_score):

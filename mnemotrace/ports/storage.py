@@ -14,7 +14,7 @@ from ..domain.profile import Profile
 from ..domain.salience import FactSalience
 from ..domain.space import Space
 from ..domain.values import Predicate
-from .queries import FactFilter, FactQuery, TimelineQuery
+from .queries import FactFilter, FactQuery, GraphQuery, GraphRelation, TimelineQuery
 
 MAX_EMBEDDING_DIMENSIONS = 16_000
 
@@ -41,6 +41,10 @@ class LastSpaceRequired(ValueError):
     """表示删除将使当前账号失去最后一个空间。"""
 
 
+class SessionIdConflict(ValueError):
+    """会话标识已被使用或已擦除。"""
+
+
 class SessionUnavailable(LookupError):
     """表示对话在绑定空间内不可用。"""
 
@@ -51,10 +55,13 @@ class CommitOutcomeUnknown(RuntimeError):
 
 @dataclass(frozen=True)
 class SessionRegistration:
-    """空间中的会话登记及创建时间。"""
+    """空间中的会话登记、预览文本及消息和记忆计数。"""
 
     session_id: SessionId
     created_at: datetime
+    preview: str | None = None
+    message_count: int = 0
+    fact_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -357,6 +364,12 @@ class SpaceReader(Protocol):
         """
         ...
 
+    async def query_graph(
+        self, spec: GraphQuery, *, reference_time: float
+    ) -> Sequence[GraphRelation]:
+        """按收录时间、事实 ID 倒序读取至多 limit + 1 条关系，用于判断截断。"""
+        ...
+
     async def query_facts(
         self, spec: FactQuery, *, reference_time: float
     ) -> Sequence[Fact]:
@@ -586,15 +599,23 @@ class SpaceSession(SpaceReader, Protocol):
     """
 
     async def register_session(self, session_id: SessionId) -> SessionRegistration:
-        """登记由应用生成的新对话标识。
+        """严格登记新的对话标识。
 
         Args:
-            session_id: 后端新生成的标识。
+            session_id: 待登记的标识。
         Returns:
             已登记的会话及创建时间。
 
         Raises:
-            ValueError: 绑定空间内已有同一标识。
+            SessionIdConflict: 标识已存在或已擦除。
+        """
+        ...
+
+    async def ensure_session(self, session_id: SessionId) -> None:
+        """复用当前空间的会话，首次使用时创建。
+
+        Raises:
+            SessionIdConflict: 指定会话已擦除，不能重新创建。
         """
         ...
 

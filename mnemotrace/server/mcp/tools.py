@@ -2,29 +2,37 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Self
 
 from jsonschema import Draft202012Validator
 from mcp import types
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ...application.facts import delete_fact, get_fact
-from ...application.recall import Recall, RecallQuery, resolve_recall_models
+from ...application.recall import (
+    DEFAULT_TOP_K,
+    MAX_QUERY_CHARS,
+    MAX_TOP_K,
+    Recall,
+    RecallPurpose,
+    RecallQuery,
+    resolve_recall_models,
+)
 from ...application.sessions import erase_session, get_session
-from ...domain.ids import FactId, MessageId, SessionId
+from ...domain.ids import FactId, SessionId
 from ..dependencies import business_clock, recall_dependencies
 from ..paginated_reads import (
+    read_message_page,
     read_operation_page,
-    read_session_message_page,
     read_session_page,
 )
-from ..schemas.common import RFC3339, NonblankText, PageQuery, ResourceId
+from ..schemas.common import RFC3339, NonblankText, PageQuery, ResourceId, SessionKey
 from ..schemas.memory import (
     FactResponse,
     MessagePage,
-    MessageResponse,
     RecallFilterRequest,
     RecallResponse,
+    SourceMessageOptions,
 )
 from ..schemas.operations import (
     OperationListQuery,
@@ -36,9 +44,7 @@ from ..schemas.sessions import SessionPage, SessionResponse
 from .access import AuthorizedMcpRequest
 from .settings import McpToolName
 
-_MAX_SOURCE_MESSAGES = 128
 type _ClientId = Annotated[str, Field(pattern=r"^[!-~]{1,128}$")]
-type _SourceBudget = Annotated[int, Field(ge=1, le=16_000)]
 
 
 class _Input(BaseModel):
@@ -47,7 +53,6 @@ class _Input(BaseModel):
 
 class RememberInput(RememberRequest):
     idempotency_key: _ClientId
-    source_id: _ClientId | None = None
 
 
 class OperationInput(_Input):
@@ -59,28 +64,28 @@ class FactInput(_Input):
 
 
 class SessionInput(_Input):
-    session_id: ResourceId
+    session_id: SessionKey
 
 
 class SessionDetailInput(PageQuery):
-    session_id: ResourceId
-    include_messages: bool = False
-    limit: Annotated[int, Field(ge=1, le=20)] = 10
+    session_id: SessionKey
+    include_messages: Annotated[bool, Field(strict=True)] = False
+    limit: Annotated[int, Field(strict=True, ge=1, le=20)] = 10
+
+    @model_validator(mode="after")
+    def validate_message_pagination(self) -> Self:
+        if not self.include_messages and (
+            "limit" in self.model_fields_set or self.cursor is not None
+        ):
+            raise ValueError("指定 limit 或 cursor 时须开启 include_messages")
+        return self
 
 
-class RecallInput(_Input):
-    query: Annotated[NonblankText, Field(max_length=4096)]
-    top_k: Annotated[int, Field(ge=1, le=100)] = 10
+class RecallInput(_Input, SourceMessageOptions):
+    query: Annotated[NonblankText, Field(max_length=MAX_QUERY_CHARS)]
+    top_k: Annotated[int, Field(ge=1, le=MAX_TOP_K)] = DEFAULT_TOP_K
     as_of: RFC3339 | None = None
     filters: RecallFilterRequest | None = None
-    max_evidence_chars: Annotated[int, Field(ge=1, le=24_000)] = 12_000
-    include_source_messages: bool = False
-    max_source_chars: _SourceBudget = 8_000
-
-
-class McpRecallResponse(RecallResponse):
-    source_messages: list[MessageResponse] | None = None
-    source_messages_truncated: bool = False
 
 
 class SessionDetail(SessionResponse):
@@ -94,16 +99,10 @@ class EraseResult(BaseModel):
 async def _remember(
     call: AuthorizedMcpRequest, body: RememberInput
 ) -> OperationResponse:
-    state = call.request.app.state
-    result = await call.operations.submit_mcp(
+    result = await call.operations.submit(
         owner_id=call.owner_id,
         space_id=call.space_id,
-        source_id=body.source_id,
-        key=body.idempotency_key,
-        messages=tuple(message.to_input() for message in body.messages),
-        extraction_timezone=state.extraction_timezone,
-        queue_limit=state.queue_limit,
-        configured=state.write_configured,
+        command=body.to_command(body.idempotency_key),
     )
     return OperationResponse.from_operation(result)
 
@@ -123,7 +122,7 @@ async def _list_operations(
     )
 
 
-async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> McpRecallResponse:
+async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> RecallResponse:
     dependencies = await recall_dependencies(call.request)
     embedder, use_rerank = await resolve_recall_models(
         call.storage, call.space_id, dependencies.embedder, dependencies.reranker
@@ -134,9 +133,10 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> McpRecallRes
         as_of=body.as_of.timestamp() if body.as_of is not None else None,
         rerank=use_rerank,
         filters=body.filters.to_core() if body.filters is not None else None,
-        max_evidence_chars=body.max_evidence_chars,
+        sources=body.to_source_options(),
     )
     result = await Recall(
+        purpose=RecallPurpose.CONTEXT,
         space_id=call.space_id,
         storage=call.storage,
         embedder=embedder,
@@ -144,34 +144,7 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> McpRecallRes
         exclude_sensitive=True,
         reranker=dependencies.reranker,
     ).recall(query)
-    response = McpRecallResponse.from_result(result)
-    if not body.include_source_messages:
-        return response
-
-    # 按召回顺序去重并限制读取的 ID 数，整条原文才纳入字符预算。
-    ids: dict[MessageId, None] = {}
-    for evidence in result.evidence:
-        for source in evidence.source_message_ids:
-            ids[source] = None
-            if len(ids) > _MAX_SOURCE_MESSAGES:
-                break
-        if len(ids) > _MAX_SOURCE_MESSAGES:
-            break
-    ordered = tuple(ids)[:_MAX_SOURCE_MESSAGES]
-    async with call.storage.session(call.space_id) as reader:
-        messages = await reader.get_messages(ordered) if ordered else {}
-    remaining = body.max_source_chars
-    response.source_messages = []
-    response.source_messages_truncated = len(ids) > _MAX_SOURCE_MESSAGES
-    for message_id in ordered:
-        if (message := messages.get(message_id)) is None:
-            continue
-        if len(message.content) > remaining:
-            response.source_messages_truncated = True
-            break
-        response.source_messages.append(MessageResponse.from_message(message))
-        remaining -= len(message.content)
-    return response
+    return RecallResponse.from_result(result)
 
 
 async def _get_fact(call: AuthorizedMcpRequest, body: FactInput) -> FactResponse:
@@ -189,21 +162,16 @@ async def _get_session(
     call: AuthorizedMcpRequest, body: SessionDetailInput
 ) -> SessionDetail:
     session_id = SessionId(body.session_id)
-    session = await get_session(call.storage, call.space_id, session_id)
-    result = SessionResponse.from_registration(session)
-    page = (
-        await read_session_message_page(
-            call.storage,
-            call.space_id,
-            session_id,
-            PageQuery(limit=body.limit, cursor=body.cursor),
+    async with call.storage.session(call.space_id) as reader:
+        session = await get_session(reader, session_id)
+        page = (
+            await read_message_page(reader, session_id, body)
+            if body.include_messages
+            else None
         )
-        if body.include_messages
-        else None
-    )
-    return SessionDetail(
-        session_id=result.session_id, created_at=result.created_at, messages=page
-    )
+    result = SessionDetail.from_registration(session)
+    result.messages = page
+    return result
 
 
 async def _delete_fact(call: AuthorizedMcpRequest, body: FactInput) -> EraseResult:
@@ -270,7 +238,7 @@ TOOLS = {
     for tool in (
         _tool(
             "remember",
-            "Append durable messages. Returns a queued operation; use get_operation to check completion.",
+            "Append messages. Reuse session_id for a conversation (created on first write), or omit for a new session. Retry with the original arguments and key. Check completion with get_operation.",
             RememberInput,
             OperationResponse,
             _remember,
@@ -292,9 +260,9 @@ TOOLS = {
         ),
         _tool(
             "recall",
-            "Retrieve facts valid at the requested time. Request original messages only when needed.",
+            "Retrieve facts valid at the requested time. Request original messages only when needed. Set include_source_messages=true before specifying source_top_k.",
             RecallInput,
-            McpRecallResponse,
+            RecallResponse,
             _recall,
         ),
         _tool(
@@ -313,7 +281,7 @@ TOOLS = {
         ),
         _tool(
             "get_session",
-            "Inspect one session. Set include_messages to page through the original messages.",
+            "Inspect a session. Set include_messages=true to retrieve original messages and use limit or cursor.",
             SessionDetailInput,
             SessionDetail,
             _get_session,

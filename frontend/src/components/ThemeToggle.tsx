@@ -1,20 +1,17 @@
 import { Moon, Sun } from 'lucide-react'
 import { useTheme } from '../store/theme'
-import { copy as t } from '../lib/copy'
 import { revealThemeFrom } from '../lib/themeReveal'
 import { cx } from './ui'
 
 export function ThemeToggle({ className, reveal = false }: { className?: string; reveal?: boolean }) {
   const theme = useTheme((s) => s.theme)
   const toggle = useTheme((s) => s.toggle)
-  const label = theme === 'dark' ? t.theme.switchToLight : t.theme.switchToDark
   return (
     <button
       type="button"
       onClick={(event) => reveal ? revealThemeFrom(event.currentTarget) : toggle()}
       role="switch"
       aria-label="深色模式"
-      title={label}
       aria-checked={theme === 'dark'}
       className={cx('inline-flex h-9 w-[72px] shrink-0 rounded-full border border-line bg-secondary p-[3px] text-ghost transition-colors hover:border-control-line', className)}
     >

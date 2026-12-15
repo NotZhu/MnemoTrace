@@ -18,7 +18,7 @@ from typing import Literal, NamedTuple, Self, overload
 
 from mnemotrace.domain._validation import timestamp
 from mnemotrace.domain.entity import Entity
-from mnemotrace.domain.enums import Source
+from mnemotrace.domain.enums import Role, Source
 from mnemotrace.domain.errors import DomainError
 from mnemotrace.domain.fact import Fact, validate_fact_update
 from mnemotrace.domain.ids import (
@@ -39,6 +39,8 @@ from mnemotrace.ports.inference import Completion
 from mnemotrace.ports.queries import (
     FactFilter,
     FactQuery,
+    GraphQuery,
+    GraphRelation,
     TimelineQuery,
     validate_min_score,
 )
@@ -48,6 +50,7 @@ from mnemotrace.ports.storage import (
     FactChange,
     GraphEdge,
     GraphEdgeBatch,
+    SessionIdConflict,
     SessionRegistration,
     SessionUnavailable,
     SpaceSession,
@@ -121,6 +124,7 @@ class FakeSpaceSession:
         self._erasure_generation = 0
         self._fact_revision = 0
         self._sessions: dict[SessionId, SessionRegistration] = {}
+        self._erased_sessions: set[SessionId] = set()
         self._messages: dict[MessageId, Message] = {}
         self._message_positions: dict[MessageId, int] = {}
         self._next_message_position = count(1)
@@ -165,9 +169,38 @@ class FakeSpaceSession:
         """
         return session_id in self._sessions
 
+    def _hydrate_session(self, session: SessionRegistration) -> SessionRegistration:
+        """按与 PostgreSQL 一致的规则补全会话预览、消息数与关联记忆数。"""
+        messages = [
+            message
+            for message in self._messages.values()
+            if message.session_id == session.session_id
+        ]
+        message_ids = {message.id for message in messages}
+        fact_count = sum(
+            1
+            for fact in self._facts.values()
+            if any(source_id in message_ids for source_id in fact.provenance)
+        )
+        first_user = next(
+            (m.content.strip() for m in messages if m.role is Role.USER and m.content.strip()),
+            None,
+        )
+        first_any = next((m.content.strip() for m in messages if m.content.strip()), None)
+        raw_preview = first_user or first_any
+        preview = raw_preview[:240] if raw_preview else None
+        return SessionRegistration(
+            session.session_id,
+            session.created_at,
+            preview=preview,
+            message_count=len(messages),
+            fact_count=fact_count,
+        )
+
     async def get_session(self, session_id: SessionId) -> SessionRegistration | None:
         """读取测试空间中的会话登记。"""
-        return self._sessions.get(session_id)
+        session = self._sessions.get(session_id)
+        return self._hydrate_session(session) if session is not None else None
 
     async def list_sessions(
         self, *, after: SessionRegistration | None, limit: int
@@ -180,22 +213,19 @@ class FakeSpaceSession:
         sessions = sorted(self._sessions.values(), key=position)
         if after is not None:
             sessions = [item for item in sessions if position(item) > position(after)]
-        return sessions[:limit]
+        return [self._hydrate_session(item) for item in sessions[:limit]]
 
     async def register_session(self, session_id: SessionId) -> SessionRegistration:
-        """在测试空间登记对话。
-
-        Args:
-            session_id: 后端生成的对话标识。
-
-        Raises:
-            ValueError: 标识已登记。
-        """
-        if session_id in self._sessions:
-            raise ValueError("对话标识已存在")
+        """严格创建会话，拒绝重复登记及已擦除的标识。"""
+        if session_id in self._sessions or session_id in self._erased_sessions:
+            raise SessionIdConflict
         session = SessionRegistration(session_id, utc_datetime(self._clock.now()))
         self._sessions[session_id] = session
         return session
+
+    async def ensure_session(self, session_id: SessionId) -> None:
+        if session_id not in self._sessions:
+            await self.register_session(session_id)
 
     async def append_messages(self, messages: Sequence[Message]) -> None:
         """追加一批消息并保留已存在记录的首次收录时刻。
@@ -470,6 +500,44 @@ class FakeSpaceSession:
         default = FactSalience()
         return {fact_id: self._fact_salience.get(fact_id, default) for fact_id in facts}
 
+    async def query_graph(
+        self, spec: GraphQuery, *, reference_time: float
+    ) -> Sequence[GraphRelation]:
+        """按收录时间、事实 ID 倒序读取至多 limit + 1 条关系，用于判断截断。"""
+        filters = FactFilter(state=spec.state, exclude_sensitive=spec.exclude_sensitive)
+        ordered = sorted(
+            self._matching_facts(filters, reference_time),
+            key=lambda f: (f.recorded_at, f.id.value),
+            reverse=True,
+        )
+        rows = []
+        for fact in ordered:
+            if not isinstance(fact.object, EntityRef):
+                continue
+            source = self._entities[fact.subject.entity_id]
+            target = self._entities[fact.object.entity_id]
+            if spec.search and not any(
+                spec.search.casefold() in value.casefold()
+                for value in (source.name, target.name, fact.predicate.value)
+            ):
+                continue
+            rows.append(
+                GraphRelation(
+                    fact.id.value,
+                    source.id.value,
+                    source.name,
+                    source.kind,
+                    fact.predicate.value,
+                    target.id.value,
+                    target.name,
+                    target.kind,
+                    fact.text,
+                    fact.valid_at,
+                    fact.invalid_at,
+                )
+            )
+        return rows[: spec.limit + 1]
+
     async def query_facts(
         self, spec: FactQuery, *, reference_time: float
     ) -> Sequence[Fact]:
@@ -656,7 +724,8 @@ class FakeSpaceSession:
         for message_id in messages:
             del self._messages[message_id]
             del self._message_positions[message_id]
-        self._sessions.pop(session_id, None)
+        if self._sessions.pop(session_id, None) is not None:
+            self._erased_sessions.add(session_id)
         if messages:
             self._erasure_generation += 1
             self._fact_revision += 1
@@ -667,6 +736,7 @@ class FakeSpaceSession:
         self._fact_revision += 1
         self._messages.clear()
         self._message_positions.clear()
+        self._erased_sessions.update(self._sessions)
         self._sessions.clear()
         self._facts.clear()
         self._fact_salience.clear()

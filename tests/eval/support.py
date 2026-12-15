@@ -15,7 +15,7 @@ from eval.spaces import RunSpaces
 
 SPACE_ID = "1" * 32
 OTHER_SPACE_ID = "2" * 32
-SESSION_ID = "3" * 32
+SESSION_ID = "session-1"
 OPERATION_ID = "4" * 32
 MESSAGE_ID = "5" * 32
 SECOND_SPACE_ID = "6" * 32
@@ -100,35 +100,58 @@ class FakeEvalApi:
             self.deleted.append(path)
             del self.spaces[space_id]
             return httpx.Response(204)
-        if path.endswith("/sessions"):
-            return httpx.Response(201, json={"session_id": SESSION_ID})
         if path.endswith("/remember"):
             self.remember_keys.append(request.headers["Idempotency-Key"])
             assert body == {
+                "session_id": SESSION_ID,
                 "messages": [
                     {"role": "user", "content": "format XLSX", "event_time": EVENT_TIME}
-                ]
+                ],
             }
             if len(self.remember_keys) == 1:
                 raise httpx.ReadTimeout("lost acknowledgement", request=request)
             return httpx.Response(
-                202, json={"operation_id": OPERATION_ID, "status": "queued"}
+                202,
+                json={
+                    "operation_id": OPERATION_ID,
+                    "session_id": "session-1",
+                    "status": "queued",
+                },
             )
         if path.endswith(f"/operations/{OPERATION_ID}"):
             if self.fail_write:
                 return httpx.Response(
-                    200, json={"operation_id": OPERATION_ID, "status": "failed"}
+                    200,
+                    json={
+                        "operation_id": OPERATION_ID,
+                        "session_id": "session-1",
+                        "status": "failed",
+                    },
                 )
             return httpx.Response(
                 200,
                 json={
                     "operation_id": OPERATION_ID,
+                    "session_id": "session-1",
                     "status": "succeeded",
                     "message_ids": [MESSAGE_ID],
                 },
             )
         assert path.endswith("/recall")
         assert path.split("/")[3] in self.spaces
+        sources = None
+        if body.pop("include_source_messages", False):
+            assert body.pop("source_top_k") == 3
+            sources = [
+                {
+                    "message_id": MESSAGE_ID,
+                    "session_id": SESSION_ID,
+                    "role": "user",
+                    "content": "format XLSX",
+                    "event_time": EVENT_TIME,
+                    "recorded_at": EVENT_TIME,
+                }
+            ]
         assert body == {"query": "Which format?", "top_k": 20, "track_usage": False}
         flag = "embedding_timeout" if self.fail_recall else None
         return httpx.Response(
@@ -137,6 +160,8 @@ class FakeEvalApi:
                 "evidence": [
                     {"text": "format XLSX", "source_message_ids": [MESSAGE_ID]}
                 ],
+                "source_messages": sources,
+                "source_messages_truncated": False,
                 "degraded_reason": flag,
             },
         )

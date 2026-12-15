@@ -16,6 +16,7 @@ import {
   StaleSessionError,
   type AnswerRequest,
   type AnswerStatus,
+  type FactItem,
   type FactState,
   type GraphQuery,
   type MessageItem,
@@ -48,6 +49,8 @@ export const qk = {
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
+  profileFactsRoot: () => ['profile-facts', ns()] as const,
+  profileFacts: (factIds: readonly string[]) => ['profile-facts', ns(), ...factIds] as const,
   health: () => ['health'] as const,
 }
 
@@ -223,14 +226,14 @@ export function useSessionMessages(sessionId: string) {
 }
 
 function graphScope(params: GraphQuery) {
-  const { live_only: _liveOnly, ...scope } = params
+  const { state: _state, ...scope } = params
   return hashKey([{ ...scope, include_sensitive: params.include_sensitive ?? false }])
 }
 
 export function useGraph(params: GraphQuery = {}, options: { keepPreviousData?: boolean } = {}) {
   const namespace = useAuth((s) => s.spaceId)
   return useQuery({
-    queryKey: qk.graph(params), queryFn: () => api.graph(params), enabled: !!namespace, retry: false,
+    queryKey: qk.graph(params), queryFn: ({ signal }) => api.graph(params, signal), enabled: !!namespace, retry: false,
     // 仅当前开关可借用旧图；搜索、隐私及身份变化必须清除旧响应。
     placeholderData: options.keepPreviousData ? (previousData, previousQuery) => {
       const previousParams = previousQuery?.queryKey[2] as GraphQuery | undefined
@@ -254,33 +257,108 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
 function useInvalidateMemory() {
   const qc = useQueryClient()
   return () => refreshAfterWrite(qc, [
-    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.spaceStats(),
+    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.profileFactsRoot(), qk.spaceStats(),
   ])
+}
+
+export interface ProfileFactsResult {
+  facts: FactItem[]
+  failedFactIds: string[]
+}
+
+export function useProfileFacts(factIds: readonly string[], enabled: boolean) {
+  const spaceId = useAuth((s) => s.spaceId)
+  const uniqueIds = [...new Set(factIds)]
+  const canRead = enabled && !!spaceId && uniqueIds.length > 0
+  const retryRequest = useRef<ProfileFactsResult | null>(null)
+  const query = useQuery({
+    queryKey: qk.profileFacts(uniqueIds),
+    enabled: canRead,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async ({ signal, client, queryKey }): Promise<ProfileFactsResult> => {
+      const requested = retryRequest.current
+      retryRequest.current = null
+      const partial = requested === client.getQueryData(queryKey) ? requested : null
+      const pending = partial?.failedFactIds ?? uniqueIds
+      const facts = new Map(partial?.facts.map(fact => [fact.fact_id, fact]))
+      const failed = new Set<string>()
+      let next = 0
+      async function readFacts() {
+        while (next < pending.length) {
+          signal.throwIfAborted()
+          const factId = pending[next++]
+          try {
+            facts.set(factId, await api.fact(factId, signal))
+          } catch (error) {
+            signal.throwIfAborted()
+            if (error instanceof StaleSessionError) {
+              next = pending.length
+              throw error
+            }
+            if (!(error instanceof ApiError && error.status === 404)) failed.add(factId)
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(FACT_SOURCE_CONCURRENCY, pending.length) }, readFacts))
+      signal.throwIfAborted()
+      return {
+        facts: uniqueIds.flatMap(factId => facts.get(factId) ?? []),
+        failedFactIds: pending.filter(factId => failed.has(factId)),
+      }
+    },
+  })
+  const retryFailed = async () => {
+    if (!canRead || query.fetchStatus !== 'idle') return
+    const partial = query.data?.failedFactIds.length ? query.data : null
+    retryRequest.current = partial
+    try {
+      await query.refetch({ cancelRefetch: false })
+    } finally {
+      if (retryRequest.current === partial) retryRequest.current = null
+    }
+  }
+  return {
+    ...query,
+    data: query.error instanceof StaleSessionError ? undefined : query.data,
+    retryFailed,
+  }
 }
 
 export function useProfile() {
   const enabled = !!useAuth((s) => s.spaceId)
-  return useQuery({ queryKey: qk.profile(), queryFn: api.profile, enabled, retry: false,
-    refetchInterval: query => ['pending', 'running', 'retry_wait'].includes(query.state.data?.refresh_state ?? '') ? 1000 : false })
-}
-
-
-export function useRetryOperation() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({ mutationFn: (id: string) => api.retryOperation(id), onSuccess: invalidate })
+  return useQuery({
+    queryKey: qk.profile(), queryFn: ({ signal }) => api.profile(signal), enabled, retry: false,
+    refetchInterval: ({ state }) => state.status !== 'error'
+      && ['queued', 'running'].includes(state.data?.refresh_status ?? '') ? 1000 : false,
+  })
 }
 
 export function useRefreshProfile() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({ mutationFn: () => api.refreshProfile(), onSuccess: invalidate })
+  const client = useQueryClient()
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
+  return useMutation({
+    retry: false,
+    mutationFn: () => {
+      controller.current = new AbortController()
+      return api.refreshProfile(controller.current.signal)
+    },
+    onMutate: () => currentSession(),
+    // 提交响应丢失时也先核对持久状态，再允许用户重新请求刷新。
+    onSettled: async (_data, _error, _variables, session) => {
+      if (!session || !isCurrentSession(session)) return
+      const queryKey = qk.profile()
+      await client.cancelQueries({ queryKey })
+      if (isCurrentSession(session)) await client.invalidateQueries({ queryKey })
+    },
+  })
 }
-
 
 export function useRemember() {
   const invalidate = useInvalidateMemory()
   return useMutation({
-    mutationFn: (req: string | ({ value: Parameters<typeof api.remember>[0] } & RememberOptions)) =>
-      typeof req === 'string' ? api.remember(req) : api.remember(req.value, req),
+    mutationFn: (req: RememberOptions) => api.remember(req),
     onSuccess: invalidate,
   })
 }

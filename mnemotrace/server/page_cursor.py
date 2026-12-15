@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ..domain.ids import SessionId
 from ..ports.storage import SessionRegistration
-from .schemas.common import NonblankText
+from .schemas.common import NonblankText, SessionKey
 
 
 class InvalidCursor(ValueError):
@@ -47,7 +47,7 @@ class SessionPageCursor(PageCursor):
     """记录会话列表的空间和末尾排序位置。"""
 
     space_id: NonblankText
-    session_id: NonblankText
+    session_id: SessionKey
     created_at: AwareDatetime
 
     @classmethod

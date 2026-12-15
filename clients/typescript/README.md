@@ -43,11 +43,9 @@ const client = new MnemoTraceClient({
   apiKey,
 })
 
-const { session_id } = await client.createSession(spaceId)
 const operation = await client.rememberAndWait(
   spaceId,
-  session_id,
-  '我工作日坐地铁上班。',
+  { messages: [{ role: 'user', content: '我工作日坐地铁上班。' }] },
   { idempotencyKey: randomUUID() },
 )
 if (operation.status === 'failed') {
@@ -57,7 +55,6 @@ if (operation.status === 'failed') {
 const { evidence, degraded_reason } = await client.recall(spaceId, {
   query: '我工作日怎么上班？',
   top_k: 3,
-  max_evidence_chars: 600,
 })
 console.log({
   evidence: evidence.map(({ text }) => text),
@@ -76,7 +73,7 @@ if (sourceId) {
 
 ## 异步写入与重试
 
-`remember` 接受字符串或由 `role`、`content` 和可选 `event_time` 组成的消息数组，返回 `{ handle, operation }`。字符串作为一条 `user` 消息提交。`getOperation(handle)` 查询当前状态，`waitOperation(handle)` 等待任务进入 `succeeded` 或 `failed`。`rememberAndWait` 将提交与等待合为一步。
+`remember(spaceId, request, options)` 接受含 `messages` 数组和可选 `session_id` 的请求，返回 `{ handle, operation }`。复用 `operation.session_id` 可以继续同一会话，也可指定业务 ID 首次创建。重试时保留原请求，首次省略的 ID 不要补填。详见[会话规则](../../docs/reference/http-api.md#提交写入)。`getOperation(handle)` 查询当前状态，`waitOperation(handle)` 等待任务进入 `succeeded` 或 `failed`。`rememberAndWait` 将提交与等待合为一步。
 
 | 结果 | 处理方式 |
 | --- | --- |
@@ -89,11 +86,12 @@ if (sourceId) {
 
 ## 召回与查询
 
-`recall(spaceId, request)` 使用 SDK 导出的 `RecallRequest` 和 `RecallResponse` 类型。历史时点、过滤、预算和降级字段遵循 HTTP v1 契约。 [召回选项](../../docs/reference/http-api.md#召回选项)
+`recall(spaceId, request)` 使用 SDK 导出的 `RecallRequest` 和 `RecallResponse` 类型。`recall` 与 `answer` 可显式传入 `include_source_messages: true`，按 `source_top_k` 选择来源并附加原文。关闭或省略原文开关时请省略 `source_top_k`，即使传默认值也会返回 422。问答会将原文发送给模型。原文可能包含其他敏感信息。历史时点、过滤、预算和降级字段遵循 HTTP v1 契约。 [召回选项](../../docs/reference/http-api.md#召回选项)
 
 `answer(spaceId, request, { signal })` 返回异步迭代器。通过 `for await` 读取 `evidence`、`delta` 和 `done`，用 `done` 中的 `answer_status` 判断结果。若读到流末尾仍缺少完整终态，SDK 会抛出 `invalid_response`。需要停止时可退出迭代或取消 `signal`。 [流式问答契约](../../docs/reference/http-api.md#流式问答)
 
 - `listOperations` 查看空间下的写入任务，`listOperationFactChanges` 查看某个任务产生的事实变更。
+- `getGraph(spaceId, { q: "茶", state: "current" })` 查询实体关系，返回节点、关系和截断标记。参数见 [HTTP API](../../docs/reference/http-api.md)。
 - `listFacts` 查看空间事实，`listFactChanges` 查看单条事实的有效期变化及其依据。
 - `listSessionMessages` 按追加顺序列出会话消息，`getMessage` 使用证据里的 `source_message_ids` 取回原文。
 

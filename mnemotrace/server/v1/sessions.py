@@ -7,11 +7,12 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from ...adapters.runtime import UuidGenerator
 from ...application import sessions
 from ...domain.ids import SessionId, SpaceId
+from ...ports.storage import SessionUnavailable
 from ..auth import AuthorizedStorage
 from ..dependencies import require_empty_body
 from ..errors import problem_responses
-from ..paginated_reads import read_session_message_page, read_session_page
-from ..schemas.common import PageQuery, ResourceId
+from ..paginated_reads import read_message_page, read_session_page
+from ..schemas.common import PageQuery, ResourceId, SessionKey
 from ..schemas.memory import MessagePage
 from ..schemas.sessions import SessionPage, SessionResponse
 from .schemas import CREATED_LOCATION
@@ -64,12 +65,11 @@ async def list_sessions(
 
 @router.get("/{session_id}", operation_id="getSession")
 async def get_session(
-    space_id: ResourceId, session_id: ResourceId, storage: AuthorizedStorage
+    space_id: ResourceId, session_id: SessionKey, storage: AuthorizedStorage
 ) -> SessionResponse:
     """读取空间内指定的会话登记。"""
-    session = await sessions.get_session(
-        storage, SpaceId(space_id), SessionId(session_id)
-    )
+    async with storage.session(SpaceId(space_id)) as reader:
+        session = await sessions.get_session(reader, SessionId(session_id))
     return SessionResponse.from_registration(session)
 
 
@@ -81,7 +81,7 @@ async def get_session(
     dependencies=[Depends(require_empty_body)],
 )
 async def delete_session(
-    space_id: ResourceId, session_id: ResourceId, storage: AuthorizedStorage
+    space_id: ResourceId, session_id: SessionKey, storage: AuthorizedStorage
 ) -> Response:
     """擦除会话、原文、写入任务和摘要。抽取事实在最后一个来源被擦除时撤下。"""
     await sessions.erase_session(storage, SpaceId(space_id), SessionId(session_id))
@@ -91,11 +91,13 @@ async def delete_session(
 @router.get("/{session_id}/messages", operation_id="listSessionMessages")
 async def list_session_messages(
     space_id: ResourceId,
-    session_id: ResourceId,
+    session_id: SessionKey,
     query: Annotated[PageQuery, Query()],
     storage: AuthorizedStorage,
 ) -> MessagePage:
     """按追加位置分页读取已登记会话的原文。"""
-    return await read_session_message_page(
-        storage, SpaceId(space_id), SessionId(session_id), query
-    )
+    identifier = SessionId(session_id)
+    async with storage.session(SpaceId(space_id)) as reader:
+        if not await reader.has_session(identifier):
+            raise SessionUnavailable
+        return await read_message_page(reader, identifier, query)

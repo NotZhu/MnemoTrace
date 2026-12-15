@@ -8,6 +8,8 @@ import type {
   FactChangePage,
   FactListQuery,
   FactPage,
+  GraphQuery,
+  GraphResponse,
   MessagePage,
   MessageResponse,
   OperationFactChangePage,
@@ -21,7 +23,7 @@ import type {
   RecallRequest,
   RecallResponse,
   RememberAndWaitOptions,
-  RememberMessage,
+  RememberRequest,
   RememberOptions,
   RememberSubmission,
   SessionResponse,
@@ -75,6 +77,15 @@ interface RequestOptions {
 
 function isResourceId(id: unknown): id is string {
   return typeof id === 'string' && id.length === 32 && !/[^0-9a-f]/.test(id)
+}
+
+function isSessionId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+}
+
+function requireSessionId(id: string): string {
+  if (!isSessionId(id)) throw new TypeError('会话 ID 格式无效')
+  return id
 }
 
 function requireResourceId(id: string): string {
@@ -136,7 +147,7 @@ function requestTimeout(): MnemoTraceError {
 }
 
 function validateOperation(operation: OperationSummary, response: Response): void {
-  if (!operation || !isResourceId(operation.operation_id)
+  if (!operation || !isResourceId(operation.operation_id) || !isSessionId(operation.session_id)
     || !['queued', 'running', 'succeeded', 'failed'].includes(operation.status)
     || !Number.isInteger(operation.attempts) || operation.attempts < 0) {
     throw invalidResponse(response)
@@ -158,11 +169,23 @@ function isRecallEvidence(value: unknown): value is RecallEvidence {
       && typeof relation.object_entity_id === 'string'))
 }
 
+function isSourceMessage(message: MessageResponse): boolean {
+  return isResourceId(message?.message_id) && isSessionId(message.session_id)
+    && (message.role === 'user' || message.role === 'assistant')
+    && typeof message.content === 'string'
+    && (message.event_time === null || (typeof message.event_time === 'string'
+      && Number.isFinite(Date.parse(message.event_time))))
+    && typeof message.recorded_at === 'string' && Number.isFinite(Date.parse(message.recorded_at))
+}
+
 function isRecallResponse(value: unknown): value is RecallResponse {
   const result = value as Partial<RecallResponse> | null
   return result != null && Array.isArray(result.evidence) && result.evidence.every(isRecallEvidence)
     && (result.degraded_reason === null || result.degraded_reason === 'embedding_timeout'
       || result.degraded_reason === 'reranker_timeout')
+    && typeof result.source_messages_truncated === 'boolean'
+    && (result.source_messages === null || (Array.isArray(result.source_messages)
+      && result.source_messages.every(isSourceMessage)))
     && typeof result.rerank_applied === 'boolean' && typeof result.truncated === 'boolean'
 }
 
@@ -206,26 +229,26 @@ export class MnemoTraceClient {
   }
 
   async createSession(spaceId: string): Promise<SessionResponse> {
-    const { data } = await this.#request<SessionResponse>(`${spacePath(spaceId)}/sessions`, {
+    const { data, response } = await this.#request<SessionResponse>(`${spacePath(spaceId)}/sessions`, {
       method: 'POST',
     })
+    if (!isSessionId(data?.session_id)) throw invalidResponse(response)
     return data
   }
 
   async remember(
     spaceId: string,
-    sessionId: string,
-    messages: readonly RememberMessage[] | string,
+    request: RememberRequest,
     { idempotencyKey, submitTimeoutMs = SUBMIT_TIMEOUT_MS }: RememberOptions,
   ): Promise<RememberSubmission> {
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1
       || idempotencyKey.length > 128 || /[^!-~]/.test(idempotencyKey)) {
       throw new TypeError('idempotencyKey 须包含 1 至 128 个可见 ASCII 字符')
     }
-    const path = `${spacePath(spaceId)}/sessions/${requireResourceId(sessionId)}/remember`
-    const body = JSON.stringify({
-      messages: typeof messages === 'string' ? [{ role: 'user', content: messages }] : messages,
-    })
+    const path = `${spacePath(spaceId)}/remember`
+    const sessionId = request.session_id
+    if (sessionId != null) requireSessionId(sessionId)
+    const body = JSON.stringify(request)
     validateTimeout(submitTimeoutMs)
     const deadline = performance.now() + submitTimeoutMs
     let outcomeUnknown = false
@@ -240,7 +263,7 @@ export class MnemoTraceClient {
         })
         validateOperation(operation, response)
         const handle = { spaceId, operationId: operation.operation_id }
-        if (response.status !== 202 || operation.session_id !== sessionId
+        if (response.status !== 202 || (sessionId != null && operation.session_id !== sessionId)
           || response.headers.get('Location') !== operationPath(handle)) {
           throw invalidResponse(response)
         }
@@ -278,7 +301,7 @@ export class MnemoTraceClient {
     const { session_id, ...filters } = options
     const path = withQuery(`${spacePath(spaceId)}/operations`, {
       ...filters,
-      session_id: session_id == null ? session_id : requireResourceId(session_id),
+      session_id: session_id == null ? session_id : requireSessionId(session_id),
     })
     const { data, response } = await this.#request<OperationPage>(path)
     if (!Array.isArray(data.items)) throw invalidResponse(response)
@@ -326,20 +349,20 @@ export class MnemoTraceClient {
 
   async rememberAndWait(
     spaceId: string,
-    sessionId: string,
-    messages: readonly RememberMessage[] | string,
+    request: RememberRequest,
     { timeoutMs = WAIT_TIMEOUT_MS, ...submit }: RememberAndWaitOptions,
   ): Promise<TerminalOperation> {
     validateTimeout(timeoutMs)
-    const { handle, operation } = await this.remember(spaceId, sessionId, messages, submit)
+    const { handle, operation } = await this.remember(spaceId, request, submit)
     return isTerminal(operation) ? operation : this.waitOperation(handle, { timeoutMs })
   }
 
   async recall(spaceId: string, request: RecallRequest): Promise<RecallResponse> {
-    const { data } = await this.#request<RecallResponse>(`${spacePath(spaceId)}/recall`, {
+    const { data, response } = await this.#request<RecallResponse>(`${spacePath(spaceId)}/recall`, {
       method: 'POST',
       body: JSON.stringify(request),
     })
+    if (!isRecallResponse(data)) throw invalidResponse(response)
     return data
   }
 
@@ -461,7 +484,8 @@ export class MnemoTraceClient {
 
   async getMessage(spaceId: string, messageId: string): Promise<MessageResponse> {
     const path = `${spacePath(spaceId)}/messages/${requireResourceId(messageId)}`
-    const { data } = await this.#request<MessageResponse>(path)
+    const { data, response } = await this.#request<MessageResponse>(path)
+    if (!isSourceMessage(data) || data.message_id !== messageId) throw invalidResponse(response)
     return data
   }
 
@@ -470,6 +494,12 @@ export class MnemoTraceClient {
   ): Promise<FactChangePage> {
     const path = withQuery(`${spacePath(spaceId)}/facts/${requireResourceId(factId)}/changes`, options)
     const { data } = await this.#request<FactChangePage>(path)
+    return data
+  }
+
+  async getGraph(spaceId: string, options: GraphQuery = {}): Promise<GraphResponse> {
+    const path = withQuery(`${spacePath(spaceId)}/graph`, options)
+    const { data } = await this.#request<GraphResponse>(path)
     return data
   }
 
@@ -488,8 +518,11 @@ export class MnemoTraceClient {
   async listSessionMessages(
     spaceId: string, sessionId: string, options: PageQuery = {},
   ): Promise<MessagePage> {
-    const path = withQuery(`${spacePath(spaceId)}/sessions/${requireResourceId(sessionId)}/messages`, options)
-    const { data } = await this.#request<MessagePage>(path)
+    const path = withQuery(`${spacePath(spaceId)}/sessions/${requireSessionId(sessionId)}/messages`, options)
+    const { data, response } = await this.#request<MessagePage>(path)
+    if (!Array.isArray(data?.items) || data.items.some(item => !isSourceMessage(item) || item.session_id !== sessionId)) {
+      throw invalidResponse(response)
+    }
     return data
   }
 

@@ -14,7 +14,14 @@ from ...domain.profile import Profile
 from ...domain.salience import FactSalience
 from ...domain.space import Space, SpaceStats
 from ...domain.values import Predicate
-from ...ports.queries import FactFilter, FactQuery, TimelineQuery, validate_min_score
+from ...ports.queries import (
+    FactFilter,
+    FactQuery,
+    GraphQuery,
+    GraphRelation,
+    TimelineQuery,
+    validate_min_score,
+)
 from ...ports.storage import (
     FactChange,
     GraphEdge,
@@ -55,6 +62,58 @@ _SESSIONS_AFTER_TIMESTAMP = sql.SQL("""
     ({rows} AND created_at < %(created_at)s {order})
     {order}
     """).format(rows=_SESSIONS, order=_SESSION_ORDER)
+
+_SESSION_PREVIEW_LIMIT = 240
+_SESSION_DETAILS_SELECT = sql.SQL("""
+    SELECT s.session_id,
+           s.created_at,
+           COALESCE(
+               CASE WHEN %(include_summary)s THEN (
+                   SELECT NULLIF(btrim(ss.summary_text), '')
+                   FROM mnemotrace.session_summaries AS ss
+                   WHERE ss.space_id = %(space_id)s AND ss.session_id = s.session_id
+               ) END,
+               (
+                   SELECT left(btrim(m.content), {preview_limit})
+                   FROM mnemotrace.messages AS m
+                   WHERE m.space_id = %(space_id)s
+                     AND m.session_id = s.session_id
+                     AND btrim(m.content) <> ''
+                   ORDER BY (m.role <> 'user'), m.append_seq ASC
+                   LIMIT 1
+               )
+           ) AS preview,
+           (
+               SELECT COUNT(*)
+               FROM mnemotrace.messages AS m
+               WHERE m.space_id = %(space_id)s AND m.session_id = s.session_id
+           ) AS message_count,
+           (
+               SELECT COUNT(DISTINCT fp.fact_id)
+               FROM mnemotrace.messages AS m
+               JOIN mnemotrace.fact_provenance AS fp
+                 ON fp.space_id = m.space_id AND fp.message_id = m.message_id
+               WHERE m.space_id = %(space_id)s AND m.session_id = s.session_id
+           ) AS fact_count
+    FROM ({source}) AS s
+    ORDER BY s.created_at DESC, s.session_id
+    """)
+
+_SESSION_ONE = _SESSION_DETAILS_SELECT.format(
+    preview_limit=sql.Literal(_SESSION_PREVIEW_LIMIT),
+    source=sql.SQL("""
+        SELECT session_id, created_at FROM mnemotrace.sessions
+        WHERE space_id = %(space_id)s AND session_id = %(session_id)s
+    """),
+)
+_SESSION_PAGE_FIRST = _SESSION_DETAILS_SELECT.format(
+    preview_limit=sql.Literal(_SESSION_PREVIEW_LIMIT),
+    source=_SESSIONS + _SESSION_ORDER,
+)
+_SESSION_PAGE_AFTER = _SESSION_DETAILS_SELECT.format(
+    preview_limit=sql.Literal(_SESSION_PREVIEW_LIMIT),
+    source=_SESSIONS_AFTER_TIMESTAMP,
+)
 
 _SELECT_FACTS = sql.SQL("""
     SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
@@ -255,33 +314,53 @@ class PostgresReader:
         return await cursor.fetchone() is not None
 
     async def get_session(self, session_id: SessionId) -> SessionRegistration | None:
-        """读取绑定空间中的单条会话登记。"""
+        """读取绑定空间中的单条会话登记及预览元数据。"""
         cursor = await self._conn.execute(
-            """
-            SELECT created_at FROM mnemotrace.sessions
-            WHERE space_id = %s AND session_id = %s
-            """,
-            (self.space_id.value, session_id.value),
+            _SESSION_ONE,
+            {
+                "space_id": self.space_id.value,
+                "session_id": session_id.value,
+                "include_summary": self._session_summary_enabled,
+            },
         )
         row = await cursor.fetchone()
-        return SessionRegistration(session_id, row[0]) if row is not None else None
+        if row is None:
+            return None
+        sid, created_at, preview, message_count, fact_count = row
+        return SessionRegistration(
+            SessionId(sid),
+            created_at,
+            preview=preview,
+            message_count=int(message_count),
+            fact_count=int(fact_count),
+        )
 
     async def list_sessions(
         self, *, after: SessionRegistration | None, limit: int
     ) -> list[SessionRegistration]:
-        """按创建时间倒序和会话标识升序读取绑定空间的会话。"""
-        params: dict[str, object] = {"space_id": self.space_id.value, "limit": limit}
+        """按创建时间倒序和会话标识升序读取绑定空间的会话及预览元数据。"""
+        params: dict[str, object] = {
+            "space_id": self.space_id.value,
+            "limit": limit,
+            "include_summary": self._session_summary_enabled,
+        }
         if after is None:
-            query = _SESSIONS + _SESSION_ORDER
+            query = _SESSION_PAGE_FIRST
         else:
-            query = _SESSIONS_AFTER_TIMESTAMP
+            query = _SESSION_PAGE_AFTER
             params.update(
                 created_at=after.created_at, session_id=after.session_id.value
             )
         cursor = await self._conn.execute(query, params)
         return [
-            SessionRegistration(SessionId(session_id), created_at)
-            for session_id, created_at in await cursor.fetchall()
+            SessionRegistration(
+                SessionId(session_id),
+                created_at,
+                preview=preview,
+                message_count=int(message_count),
+                fact_count=int(fact_count),
+            )
+            for session_id, created_at, preview, message_count, fact_count in await cursor.fetchall()
         ]
 
     async def last_messages(
@@ -442,6 +521,38 @@ class PostgresReader:
                 ),
             )
             return dict(await cursor.fetchall())
+
+    async def query_graph(
+        self, spec: GraphQuery, *, reference_time: float
+    ) -> Sequence[GraphRelation]:
+        """按收录时间、事实 ID 倒序读取至多 limit + 1 条关系，用于判断截断。"""
+        filters = FactFilter(state=spec.state, exclude_sensitive=spec.exclude_sensitive)
+        conditions = fact_conditions(self.space_id, filters, reference_time)
+        if spec.search is not None:
+            conditions.add(
+                """
+                (strpos(casefold(s.name COLLATE pg_catalog.pg_unicode_fast),
+                         casefold(%(term)s::text COLLATE pg_catalog.pg_unicode_fast)) > 0
+                 OR strpos(casefold(o.name COLLATE pg_catalog.pg_unicode_fast),
+                         casefold(%(term)s::text COLLATE pg_catalog.pg_unicode_fast)) > 0
+                 OR strpos(casefold(f.predicate COLLATE pg_catalog.pg_unicode_fast),
+                         casefold(%(term)s::text COLLATE pg_catalog.pg_unicode_fast)) > 0)
+                """,
+                term=spec.search,
+            )
+        conditions.params["limit"] = spec.limit + 1
+        query = sql.SQL("""
+            SELECT f.fact_id, s.entity_id, s.name, s.kind, f.predicate,
+                   o.entity_id, o.name, o.kind, f.text, f.valid_at, f.invalid_at
+            FROM mnemotrace.facts f
+            JOIN mnemotrace.entities s ON (s.space_id, s.entity_id) = (f.space_id, f.subject_id)
+            JOIN mnemotrace.entities o ON (o.space_id, o.entity_id) = (f.space_id, f.object_entity_id)
+            WHERE {}
+            ORDER BY f.recorded_at DESC, f.fact_id DESC LIMIT %(limit)s
+        """).format(conditions.where())
+        async with self._conn.cursor(row_factory=args_row(GraphRelation)) as cursor:
+            await cursor.execute(query, conditions.params)
+            return tuple(await cursor.fetchall())
 
     async def query_facts(
         self, spec: FactQuery, *, reference_time: float

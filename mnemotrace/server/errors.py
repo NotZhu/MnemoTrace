@@ -35,6 +35,7 @@ _DETAILS = {
     "fact_not_found": "事实不存在或不可访问。",
     "message_not_found": "原文不存在或不可访问。",
     "operation_not_found": "任务不存在或不可访问。",
+    "write_erased": "该会话或写入已擦除，请使用新会话和新幂等键。",
     "idempotency_conflict": "该幂等键已用于不同的会话或消息批次。",
     "remember_queue_full": "空间的待处理任务已达上限。",
     "write_models_unavailable": "服务未配置写入所需的补全模型和嵌入模型。",

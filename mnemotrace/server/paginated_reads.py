@@ -4,10 +4,10 @@ from pydantic import BaseModel, ConfigDict
 
 from ..application.operations import OperationStatus
 from ..domain.ids import SessionId, SpaceId
-from ..ports.storage import SessionUnavailable, Storage
+from ..ports.storage import SpaceReader, Storage
 from .dependencies import OperationAccess
 from .page_cursor import SequencePageCursor, SessionPageCursor
-from .schemas.common import NonblankText, PageQuery
+from .schemas.common import NonblankText, PageQuery, SessionKey
 from .schemas.memory import MessagePage, MessageResponse
 from .schemas.operations import (
     OperationListQuery,
@@ -24,7 +24,7 @@ class OperationListScope(BaseModel):
 
     space_id: NonblankText
     status: OperationStatus | None
-    session_id: NonblankText | None
+    session_id: SessionKey | None
 
 
 class MessageListScope(BaseModel):
@@ -33,7 +33,7 @@ class MessageListScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     space_id: NonblankText
-    session_id: NonblankText
+    session_id: SessionKey
 
 
 OperationPageCursor = SequencePageCursor[OperationListScope]
@@ -97,18 +97,17 @@ async def read_session_page(
     )
 
 
-async def read_session_message_page(
-    storage: Storage, space_id: SpaceId, session_id: SessionId, query: PageQuery
+async def read_message_page(
+    reader: SpaceReader, session_id: SessionId, query: PageQuery
 ) -> MessagePage:
-    """检查会话登记并按追加顺序读取一页原文。"""
-    scope = MessageListScope(space_id=space_id.value, session_id=session_id.value)
-    async with storage.session(space_id) as reader:
-        if not await reader.has_session(session_id):
-            raise SessionUnavailable
-        after = MessagePageCursor.position_for(query.cursor, scope)
-        messages = await reader.list_session_messages(
-            session_id, after=after, limit=query.limit + 1
-        )
+    """在已确认会话存在的快照中按追加顺序读取一页原文。"""
+    scope = MessageListScope(
+        space_id=reader.space_id.value, session_id=session_id.value
+    )
+    after = MessagePageCursor.position_for(query.cursor, scope)
+    messages = await reader.list_session_messages(
+        session_id, after=after, limit=query.limit + 1
+    )
     return MessagePage(
         items=[
             MessageResponse.from_message(message)

@@ -49,7 +49,7 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 生产环境由外层 HTTPS 入口将控制台流量转发到本机 `3000`，保留浏览器的 `Origin` 和请求路径。将 `MNEMOTRACE_CONSOLE_ORIGIN` 设为公开 HTTPS 来源，例如 `https://memory.example.com`，浏览器会收到带 `Secure` 属性的会话 Cookie。远程 SDK 如需访问，在 HTTPS 入口配置单独的 API 地址及访问范围，后端端口继续绑定回环地址。 [Docker 端口发布](https://docs.docker.com/engine/network/port-publishing/)
 
-控制台会话表和鉴权函数由 `001_initial.sql` 创建。开发实例使用空 PostgreSQL 数据库按当前基线初始化。已应用旧基线的开发实例需要重建数据库并重新签发 API Key。
+控制台会话表、鉴权函数、会话擦除摘要和 HTTP/MCP 共用的写入回执由 `001_initial.sql` 创建。新版使用独立的空数据库按当前基线初始化，并重新签发 API Key。此次基线变更不提供增量迁移，已有数据库继续配合原版本运行。请勿将新版迁移任务、API 或 worker 指向旧库。
 
 通过 MCP 访问自托管记忆时，按 [MCP 接入与部署](../docs/reference/mcp.md) 配置账号、Bearer 和 HTTPS 入口。
 

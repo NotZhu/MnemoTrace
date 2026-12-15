@@ -40,6 +40,7 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
     fill() {return this}
     moveTo() {return this}
     lineTo() {return this}
+    closePath() {return this}
     stroke(style) {this.lastStroke=style;return this}
   }
   class Text extends Container {
@@ -87,7 +88,7 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
     },
   })
   const controller=await moduleData.exports.createQuartzGraph({clientWidth:900,clientHeight:500,appendChild(){}},data,{
-    settings:{nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showRelations:false,opacityScale:3,...settings},
+    settings:{nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:false,opacityScale:3,...settings},
     selectedId,onSelect(){},signal:new AbortController().signal,viewCache,liveOnly,
   })
   return {controller,simulation,stage,transforms,fitAlphas,restarts:()=>restarts,

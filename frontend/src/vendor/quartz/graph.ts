@@ -38,12 +38,15 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   let settings = { ...options.settings }, currentData = data
   let liveOnly = options.liveOnly ?? false
   let visibleNodeIds = new Set(visibleGraph(data, liveOnly).nodes.map(node => node.id))
+  let liveNodeIds = new Set<string>()
   let selectedId = options.selectedId, hoveredId: string | null = null, focusId: string | null = null
   let disposed = false, dragging = false
   let mounted = false
   let hasLayout = false
   let frame: number | null = null
   let transform = zoomIdentity
+  let smoothCamera: { k: number; x: number; y: number } | null = null
+  let lastRenderTime = 0
   const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
   const tweens = new TweenGroup()
   let entrancePositions: QuartzGraphView['nodes'] | null = null
@@ -78,7 +81,8 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       const value = style.getPropertyValue(name).trim()
       return value ? `rgb(${value.split(/\s+/).join(',')})` : fallback
     }
-    return { node: color('--graph-node', '#9baeca'), link: color('--graph-link', '#718096'),
+    return { node: color('--graph-node', '#9baeca'), nodeMuted: color('--graph-node-muted', '#64748b'),
+      link: color('--graph-link', '#718096'),
       text: color('--graph-text', '#9baeca'), active: color('--graph-active', '#c3d4eb'),
       foreground: color('--memory-text', '#edf3fa'), fontFamily: style.fontFamily }
   }
@@ -99,14 +103,31 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     return { id, neighbors }
   }
 
+  function computeLabelAlpha(item: NodeRenderData, id: string | null, neighbors: Set<string>) {
+    const active = item.node.id === id, neighbor = !!id && neighbors.has(item.node.id)
+    const degreeBoost = Math.max(0, (item.node.radius - 5) / 6) * 0.55
+    const baseOpacity = Math.max(0, Math.min(0.84, ((transform.k + degreeBoost) * settings.opacityScale - 1.75) / 2.2))
+    const mutedScale = liveNodeIds.has(item.node.id) ? 1 : 0.72
+    if (active) return 1
+    if (neighbor) return Math.max(0.82, baseOpacity)
+    return id ? baseOpacity * 0.08 : baseOpacity * mutedScale
+  }
+
+  function syncZoomLabels() {
+    const { id, neighbors } = activeInfo()
+    for (const item of nodeRenderData) {
+      item.labelAlpha = computeLabelAlpha(item, id, neighbors)
+    }
+    requestRender()
+  }
+
   function updateAppearance() {
     tweens.removeAll()
     const { id, neighbors } = activeInfo()
-    const labelOpacity = Math.max(0, Math.min(1, (transform.k * settings.opacityScale - 1.25) / 2.5))
     for (const item of nodeRenderData) {
       const active = item.node.id === id, neighbor = !!id && neighbors.has(item.node.id)
-      const alpha = !id || active ? 1 : neighbor ? 0.9 : 0.12
-      const labelAlpha = active ? 1 : neighbor ? Math.max(0.78, labelOpacity) : id ? labelOpacity * 0.08 : labelOpacity
+      const alpha = !id || active ? 1 : neighbor ? 0.92 : 0.14
+      const labelAlpha = computeLabelAlpha(item, id, neighbors)
       const text = active ? item.node.name : item.overviewName
       if (item.label.text !== text) item.label.text = text
       item.label.zIndex = active ? 2 : neighbor ? 1 : 0
@@ -115,7 +136,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     }
     for (const item of linkRenderData) {
       const connected = item.link.source.id === id || item.link.target.id === id
-      const alpha = !id ? 0.55 : connected ? 0.95 : 0.06
+      const alpha = !id ? 0.45 : connected ? 0.92 : 0.08
       if (preference.matches) item.alpha = alpha
       else new Tween(item, tweens).to({ alpha }, 180).start()
     }
@@ -136,6 +157,24 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   function render(time: number) {
     frame = null
     if (disposed) return
+    const dt = lastRenderTime > 0 ? Math.min(0.05, Math.max(0.004, (time - lastRenderTime) / 1000)) : 1 / 60
+    lastRenderTime = time
+    if (smoothCamera) {
+      const ease = preference.matches ? 1 : 1 - Math.exp(-22 * dt)
+      const nk = transform.k + (smoothCamera.k - transform.k) * ease
+      const nx = transform.x + (smoothCamera.x - transform.x) * ease
+      const ny = transform.y + (smoothCamera.y - transform.y) * ease
+      const done = Math.abs(smoothCamera.k - nk) < 0.001 && Math.abs(smoothCamera.x - nx) < 0.3 && Math.abs(smoothCamera.y - ny) < 0.3
+      const nextTransform = done
+        ? zoomIdentity.translate(smoothCamera.x, smoothCamera.y).scale(smoothCamera.k)
+        : zoomIdentity.translate(nx, ny).scale(nk)
+      if (done) smoothCamera = null
+      transform = nextTransform
+      stage.scale.set(nextTransform.k); stage.position.set(nextTransform.x, nextTransform.y)
+      ;(canvas as HTMLCanvasElement & { __zoom?: ZoomTransform }).__zoom = nextTransform
+      const { id: focusTarget, neighbors: focusNeighbors } = activeInfo()
+      for (const item of nodeRenderData) item.labelAlpha = computeLabelAlpha(item, focusTarget, focusNeighbors)
+    }
     if (playback && applyEntrance(model.nodes, playback.entrance, time - playback.startedAt)) {
       playback = null; entrancePositions = null
     }
@@ -147,35 +186,59 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       if (!gfx.visible) continue
       const x = (node.x ?? 0) + size.width / 2, y = (node.y ?? 0) + size.height / 2
       const radius = node.radius * settings.nodeScale
-      const active = node.id === id
-      gfx.clear().circle(0, 0, radius).fill({ color: active ? palette.active : palette.node })
+      const active = node.id === id || node.id === selectedId
+      const isLive = liveNodeIds.has(node.id)
+      const drawRadius = node.id === id ? radius * 1.12 : radius
+      const nodeColor = active ? palette.active : isLive ? palette.node : palette.nodeMuted
+      gfx.clear()
+      if (active) {
+        gfx.circle(0, 0, drawRadius + 3 / transform.k).stroke({ width: 1.35 / transform.k, color: palette.active, alpha: 0.78 })
+      }
+      gfx.circle(0, 0, drawRadius).fill({ color: nodeColor })
       gfx.position.set(x, y); gfx.alpha = item.alpha
-      gfx.hitArea = new Circle(0, 0, Math.max(radius, 10 / transform.k))
-      label.position.set(x, y - radius - 3 / transform.k)
-      label.scale.set((active ? 1.1 : 1) / transform.k)
+      gfx.hitArea = new Circle(0, 0, Math.max(drawRadius, 10 / transform.k))
+      label.position.set(x, y - drawRadius - 4 / transform.k)
+      label.scale.set((node.id === id ? 1.08 : 1) / transform.k)
       label.alpha = item.labelAlpha
       label.style.fill = id && neighbors.has(node.id) ? palette.foreground : palette.text
     }
     for (const item of linkRenderData) {
       const { link, gfx, label } = item
       gfx.visible = !liveOnly || link.record.live
-      label.visible = gfx.visible && settings.showRelations
+      const active = id === link.source.id || id === link.target.id
+      label.visible = gfx.visible && (settings.showRelations || (active && transform.k > 0.72))
       if (!gfx.visible) continue
       const ax = (link.source.x ?? 0) + size.width / 2, ay = (link.source.y ?? 0) + size.height / 2
       const bx = (link.target.x ?? 0) + size.width / 2, by = (link.target.y ?? 0) + size.height / 2
-      const active = id === link.source.id || id === link.target.id
+      const strokeColor = active ? palette.active : palette.link
       gfx.clear()
       if (link.source === link.target) gfx.circle(ax, ay - 17, 17)
       else if (link.record.live) gfx.moveTo(ax, ay).lineTo(bx, by)
       else dashedLine(gfx, ax, ay, bx, by)
       gfx.stroke({ width: settings.lineWidth * (active ? 1.5 : 1) / transform.k,
-        color: active ? palette.active : palette.link, alpha: item.alpha })
+        color: strokeColor, alpha: item.alpha })
+      if (settings.showArrows && link.source !== link.target && item.alpha > 0.18) {
+        const dx = bx - ax, dy = by - ay
+        const dist = Math.hypot(dx, dy)
+        const targetRadius = link.target.radius * settings.nodeScale + 3.5 / transform.k
+        if (dist > targetRadius + 8 / transform.k) {
+          const ux = dx / dist, uy = dy / dist
+          const tipX = bx - ux * targetRadius, tipY = by - uy * targetRadius
+          const arrowSize = (active ? 5.5 : 4.2) / transform.k
+          gfx.moveTo(tipX, tipY)
+            .lineTo(tipX - ux * arrowSize - uy * arrowSize * 0.55, tipY - uy * arrowSize + ux * arrowSize * 0.55)
+            .lineTo(tipX - ux * arrowSize + uy * arrowSize * 0.55, tipY - uy * arrowSize - ux * arrowSize * 0.55)
+            .closePath()
+            .fill({ color: strokeColor, alpha: Math.min(1, item.alpha * 1.15) })
+        }
+      }
       label.position.set((ax + bx) / 2, (ay + by) / 2 - 7 / transform.k)
       label.scale.set(1 / transform.k); label.alpha = item.alpha
-      label.style.fill = palette.text
+      label.style.fill = active ? palette.active : palette.text
     }
     app.renderer.render(stage)
-    if (playback || tweens.getAll().length) requestRender()
+    if (smoothCamera || playback || tweens.getAll().length) requestRender()
+    else lastRenderTime = 0
   }
 
   function makeLabel(text: string, fontSize: number) {
@@ -220,6 +283,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   function cancelPlayback() {
     playback = null
     entrancePositions = null
+    smoothCamera = null
   }
 
   function mountModel(next: GraphData, {
@@ -252,6 +316,10 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       }
     }
     visibleNodeIds = new Set(visibleGraph(next, liveOnly).nodes.map(node => node.id))
+    liveNodeIds = new Set<string>()
+    for (const edge of next.edges) {
+      if (edge.live) { liveNodeIds.add(edge.source); liveNodeIds.add(edge.target) }
+    }
     simulation.nodes(model.nodes)
     configureQuartzForces(simulation, model, settings)
     hoveredId = null; focusId = null; canvas.title = ''
@@ -366,12 +434,30 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     .extent(() => [[0, 0], [size.width, size.height]])
     .scaleExtent([0.2, 4])
     .on('zoom', ({ transform: next }: { transform: ZoomTransform }) => {
+      smoothCamera = null
       transform = next
       stage.scale.set(next.k); stage.position.set(next.x, next.y)
       for (const item of nodeRenderData) item.gfx.hitArea = new Circle(0, 0, Math.max(item.node.radius * settings.nodeScale, 10 / next.k))
-      updateAppearance()
+      syncZoomLabels()
     })
-  surface.call(zoomBehavior).on('dblclick.zoom', null)
+  surface.call(zoomBehavior).on('dblclick.zoom', null).on('wheel.zoom', null)
+  const smoothWheel = (event: WheelEvent) => {
+    event.preventDefault()
+    cancelPlayback()
+    const bounds = canvas.getBoundingClientRect()
+    const sx = event.clientX - bounds.left
+    const sy = event.clientY - bounds.top
+    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 120 : event.deltaY
+    const clamped = Math.max(-240, Math.min(240, delta))
+    const factor = Math.pow(2, -clamped * (event.ctrlKey ? 0.012 : 0.0042))
+    const base = smoothCamera ?? { k: transform.k, x: transform.x, y: transform.y }
+    const nextK = Math.max(0.2, Math.min(4, base.k * factor))
+    const wx = (sx - base.x) / base.k
+    const wy = (sy - base.y) / base.k
+    smoothCamera = { k: nextK, x: sx - wx * nextK, y: sy - wy * nextK }
+    requestRender()
+  }
+  canvas.addEventListener('wheel', smoothWheel, { passive: false })
   const backgroundClick = (event: MouseEvent) => {
     if (event.defaultPrevented || dragging) return
     const bounds = canvas.getBoundingClientRect()
@@ -428,6 +514,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     if (frame !== null) cancelAnimationFrame(frame)
     surface.on('.drag', null).on('.zoom', null)
     if (dragging) { select(window).on('mousemove.drag mouseup.drag', null); dragEnable(window, true) }
+    canvas.removeEventListener('wheel', smoothWheel)
     canvas.removeEventListener('click', backgroundClick); canvas.removeEventListener('mousedown', focusCanvas)
     app.destroy(true, { children: true, texture: true, textureSource: true })
   }
@@ -471,6 +558,20 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     },
     zoomBy(factor) { surface.call(zoomBehavior.scaleBy, factor, [size.width / 2, size.height / 2]) },
     panBy(x, y) { surface.call(zoomBehavior.translateBy, x / transform.k, y / transform.k) },
+    centerOn(id) {
+      const target = model.nodes.find(node => node.id === id)
+      if (!target || !visibleNodeIds.has(id)) return
+      const scale = Math.max(transform.k, 1.1)
+      const tx = size.width / 2 - ((target.x ?? 0) + size.width / 2) * scale
+      const ty = size.height / 2 - ((target.y ?? 0) + size.height / 2) * scale
+      if (preference.matches) {
+        surface.call(zoomBehavior.transform, zoomIdentity.translate(tx, ty).scale(scale))
+      } else {
+        cancelPlayback()
+        smoothCamera = { k: scale, x: tx, y: ty }
+        requestRender()
+      }
+    },
     fit() { mountModel(currentData, { preservePositions: false, restoreView: false, planEntrance: true }) },
     reset() {
       settings = { ...DEFAULT_QUARTZ_SETTINGS }

@@ -8,8 +8,9 @@ from typing import Literal, Self
 
 import httpx
 
-from .contracts import Case, EvaluationError, ResourceId, scoped_name
+from .contracts import Case, EvaluationError, scoped_name
 from .mnemotrace import MnemoTrace, PreparedSpace
+from .mnemotrace_contract import ResourceId
 from .results.artifacts import IngestRecord, Store
 from .retrieval import PendingHistory, record_retrievals
 from .scheduling import EvaluationWork

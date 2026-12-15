@@ -17,6 +17,8 @@ from eval.contracts import (
     EvaluationError,
     Evidence,
     Retrieval,
+    Session,
+    Turn,
     scoped_name,
 )
 from eval.results.artifacts import IngestRecord, Store
@@ -129,7 +131,12 @@ def test_write_polling_deadline(
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/remember"):
             return httpx.Response(
-                202, json={"operation_id": OPERATION_ID, "status": "queued"}
+                202,
+                json={
+                    "operation_id": OPERATION_ID,
+                    "session_id": "session-1",
+                    "status": "queued",
+                },
             )
         if request.url.path.endswith(f"/operations/{OPERATION_ID}"):
             poll_times.append(now)
@@ -175,7 +182,11 @@ def test_write_polling_deadline(
             assert ingest_failures == [
                 {
                     "error": "写入任务等待超时",
-                    "raw": {"operation_id": OPERATION_ID, "status": "queued"},
+                    "raw": {
+                        "operation_id": OPERATION_ID,
+                        "session_id": "session-1",
+                        "status": "queued",
+                    },
                 }
             ]
             assert store.active() == {("mnemotrace", "history")}
@@ -503,3 +514,60 @@ def test_resume_rebuilds_all_results_for_a_partial_history(
     old_recall = f"/v1/spaces/{SPACE_ID}/recall"
     new_recall = f"/v1/spaces/{SECOND_SPACE_ID}/recall"
     assert recall_paths == [old_recall, old_recall, new_recall, new_recall]
+
+
+def test_ingest_session_ids_and_exact_request_budget(config: Config) -> None:
+    """预检和分批使用相同的请求大小，跨批次复用会话，不发送历史原始标识。"""
+    api = FakeEvalApi()
+    text = "合成原文"
+    history = (
+        Session("private-first", (Turn("t1", "user", text), Turn("t2", "user", text))),
+        Session("private-next", (Turn("t3", "user", text),)),
+    )
+    message = {"role": "user", "content": text}
+    limit = len(
+        httpx.Request(
+            "POST",
+            "http://test",
+            json={"session_id": "session-1", "messages": [message]},
+        ).content
+    )
+    settings = config.model_copy(update={"max_body_bytes": limit})
+    mnemotrace.validate_history(history, settings)
+    with pytest.raises(EvaluationError, match="单条原文"):
+        mnemotrace.validate_history(
+            history, config.model_copy(update={"max_body_bytes": limit - 1})
+        )
+    sessions: list[str] = []
+    keys: set[str] = set()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/remember"):
+            return api.handle(request)
+        assert request.url.path == f"/v1/spaces/{SPACE_ID}/remember"
+        assert len(request.content) == limit
+        body = json.loads(request.content)
+        assert body["messages"] == [message]
+        sessions.append(body["session_id"])
+        keys.add(request.headers["Idempotency-Key"])
+        return httpx.Response(
+            202,
+            json={
+                "operation_id": f"{len(keys):032x}",
+                "session_id": sessions[-1],
+                "status": "succeeded",
+                "message_ids": [f"{len(keys):032x}"],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        backend = mnemotrace.MnemoTrace.connect(client, settings)
+        prepared = backend.ingest(
+            scoped_name("a" * 32, "history"),
+            history,
+            on_created=lambda _: None,
+            stop_requested=lambda: False,
+        )
+    assert prepared is not None
+    assert sessions == ["session-1", "session-1", "session-2"]
+    assert len(keys) == 3

@@ -17,7 +17,14 @@ from typing import Concatenate, Self, TextIO, TypedDict
 from uuid import uuid4
 
 from filelock import FileLock
-from pydantic import Field, JsonValue, StrictBool, TypeAdapter, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 from ..benchmarks.data import Release
 from ..config import Config, PublicConfig
@@ -28,10 +35,10 @@ from ..contracts import (
     EvaluationError,
     ModelCall,
     Record,
-    ResourceId,
     Stage,
     scoped_name,
 )
+from ..mnemotrace_contract import ResourceId
 
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _CASE = TypeAdapter(Case)
@@ -42,19 +49,22 @@ class PublicManifest(Record):
     """固定一次运行使用的数据、代码和预期对照。"""
 
     id: str
+    protocol_version: str
     config: PublicConfig
     dataset: Release
-    protocol_version: str
     code_sha256: str
     source_commit: str | None
     expected_questions: int
     question_ids: tuple[str, ...]
     keep_spaces: StrictBool
 
-    def require_current_protocol(self) -> None:
-        """仅接受当前评测协议。"""
-        if self.protocol_version != PROTOCOL_VERSION:
+    @field_validator("protocol_version")
+    @classmethod
+    def validate_protocol_version(cls, version: str) -> str:
+        """先检查版本，避免旧清单的已删除配置字段掩盖协议错误。"""
+        if version != PROTOCOL_VERSION:
             raise EvaluationError(f"评测协议版本不匹配，当前仅接受 {PROTOCOL_VERSION}")
+        return version
 
 
 _PUBLIC_MANIFEST = TypeAdapter(PublicManifest)
@@ -193,7 +203,7 @@ class Store:
         cls, root: Path, manifest: Manifest, cases: tuple[Case, ...]
     ) -> Iterator[Self]:
         """创建唯一运行目录并写入题目和配置快照。"""
-        manifest.require_current_protocol()
+        PublicManifest.validate_protocol_version(manifest.protocol_version)
         if not _RUN_ID.fullmatch(manifest.id):
             raise ValueError("运行 ID 无效")
         directory = root / manifest.id
@@ -256,7 +266,6 @@ class Store:
             manifest = Manifest.model_validate_json(rows[0][0])
             if directory.name != manifest.id:
                 raise ValueError("运行目录与清单 ID 不一致")
-            manifest.require_current_protocol()
             yield cls(directory, db, manifest)
 
     def questions(self) -> Iterator[Case]:

@@ -1,16 +1,14 @@
+import { isSessionId } from './sessionId'
 import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
 import { isValidApiKey } from './apiKey'
 import { readSseEvents } from './sse'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
-import type {
-  OperationResult,
-  DialogueMessage,
-  Category,
-  GraphResponse,
-  RememberResult,
-  ProfileResult,
-} from '../types'
+import type { Category, GraphView } from '../types'
+
+type ProfileResponse = components['schemas']['ProfileResponse']
+type RefreshAccepted = components['schemas']['ProfileRefreshAccepted']
+type GraphResponse = components['schemas']['GraphResponse']
 
 // 默认从控制台同源请求 API，开发环境由 Vite 代理。可用 VITE_API_BASE 覆盖。
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
@@ -64,7 +62,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public detail?: { code?: string; stored_raw?: boolean; episode_ids?: string[]; operation_id?: string; task?: OperationResult | null },
+    public detail?: { code?: string; stored_raw?: boolean; episode_ids?: string[]; operation_id?: string },
   ) {
     super(message)
     this.name = 'ApiError'
@@ -134,17 +132,8 @@ async function request<T>(
 ): Promise<T> {
   const publicRequest = access === 'public'
   const guard = requestSession(publicRequest)
-  const { spaceId, consoleSessionId } = guard.session
+  const { consoleSessionId } = guard.session
   if (access === 'session' && !consoleSessionId) throw new ApiError(401, t.errors.unauthorized)
-  if (access === 'session' && path.startsWith('/v1/') && path !== '/v1/me'
-    && path !== CONSOLE_SESSION && !path.startsWith('/v1/spaces')) {
-    if (!spaceId) throw new ApiError(422, '请先选择记忆空间')
-    if (typeof init.body === 'string') {
-      init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), space_id: spaceId }) }
-    } else {
-      path += (path.includes('?') ? '&' : '?') + new URLSearchParams({ space_id: spaceId })
-    }
-  }
   const signal = publicRequest ? init.signal
     : init.signal ? AbortSignal.any([init.signal, scopeRequests.signal]) : scopeRequests.signal
   const headers = new Headers(init.headers)
@@ -170,7 +159,7 @@ async function request<T>(
   }
   if (!res.ok) {
     let code: string | undefined
-    let failure: { code?: string; stored_raw?: boolean; episode_ids?: string[]; operation_id?: string; task?: OperationResult | null } | undefined
+    let failure: { code?: string; stored_raw?: boolean; episode_ids?: string[]; operation_id?: string } | undefined
     let detail = t.errors.requestFailed(res.status)
     try {
       const body = await guard.wait(res.json())
@@ -244,7 +233,7 @@ function isSpaceDetail(space: Space): boolean {
 
 function isOperationItem(item: OperationSummary): boolean {
   return isValidResourceId(item?.operation_id)
-    && isValidResourceId(item.session_id)
+    && isSessionId(item.session_id)
     && OPERATION_STATUSES.has(item.status)
     && typeof item.attempts === 'number' && Number.isInteger(item.attempts) && item.attempts >= 0
     && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
@@ -269,19 +258,24 @@ function isFactItem(item: FactItem): boolean {
 
 function isMessageItem(item: MessageItem): boolean {
   return isValidResourceId(item?.message_id)
-    && isValidResourceId(item.session_id)
+    && isSessionId(item.session_id)
     && (item.role === 'user' || item.role === 'assistant')
     && typeof item.content === 'string'
     && isOptionalDateTime(item.event_time)
     && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
 }
 
+// 实体标识是非空字符串，保留服务端原值用于匹配关系端点。
+function isEntityId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
 function isRelationItem(value: RecallEvidence['relation']): boolean {
   if (value === null) return true
   return typeof value === 'object'
-    && typeof value.subject_entity_id === 'string'
+    && isEntityId(value.subject_entity_id)
     && typeof value.predicate === 'string'
-    && typeof value.object_entity_id === 'string'
+    && isEntityId(value.object_entity_id)
 }
 
 function isEvidenceItem(item: RecallEvidence): boolean {
@@ -299,6 +293,9 @@ function isRecallResponse(payload: unknown): payload is RecallResponse {
     && Array.isArray(value.evidence) && value.evidence.every(item => isEvidenceItem(item))
     && (value.degraded_reason === null
       || (value.degraded_reason !== undefined && DEGRADED_REASONS.has(value.degraded_reason)))
+    && typeof value.source_messages_truncated === 'boolean'
+    && (value.source_messages === null || (Array.isArray(value.source_messages)
+      && value.source_messages.every(isMessageItem)))
     && typeof value.rerank_applied === 'boolean'
     && typeof value.truncated === 'boolean'
 }
@@ -337,11 +334,33 @@ export interface TimelineQuery {
   limit?: number
 }
 
-export interface GraphQuery {
-  q?: string
-  live_only?: boolean
-  include_sensitive?: boolean
-  limit?: number
+export type GraphQuery = NonNullable<operations['getGraph']['parameters']['query']>
+
+export function graphView(data: GraphResponse): GraphView {
+  if (!Array.isArray(data?.nodes) || !Array.isArray(data.edges) || typeof data.has_more !== 'boolean'
+    || typeof data.evaluated_at !== 'string' || !isOptionalDateTime(data.evaluated_at)
+    || data.nodes.some(node => !isEntityId(node?.entity_id) || typeof node.name !== 'string'
+      || !node.name.trim() || !['space_user', 'named'].includes(node.kind))) {
+    throw new ApiError(502, t.errors.invalidResponse)
+  }
+  const ids = new Set(data.nodes.map(node => node.entity_id))
+  if (ids.size !== data.nodes.length || data.edges.some(edge => !isValidResourceId(edge?.fact_id)
+    || !ids.has(edge.subject_entity_id) || !ids.has(edge.object_entity_id)
+    || typeof edge.predicate !== 'string' || !edge.predicate.trim() || typeof edge.text !== 'string'
+    || !isOptionalDateTime(edge.valid_at) || !isOptionalDateTime(edge.invalid_at)
+    || !['current', 'history', 'future'].includes(edge.status))) {
+    throw new ApiError(502, t.errors.invalidResponse)
+  }
+  return {
+    has_more: data.has_more,
+    nodes: data.nodes.map(node => ({ id: node.entity_id, name: node.name, type: node.kind === 'space_user' ? '空间用户' : '实体' })),
+    edges: data.edges.map(edge => ({
+      source: edge.subject_entity_id, target: edge.object_entity_id, predicate: edge.predicate,
+      fact_id: edge.fact_id, fact_text: edge.text, status: edge.status, live: edge.status === 'current',
+      valid_at_h: edge.valid_at ? new Date(edge.valid_at).toLocaleString() : undefined,
+      invalid_at_h: edge.invalid_at ? new Date(edge.invalid_at).toLocaleString() : null,
+    })),
+  }
 }
 
 interface SessionPageQuery {
@@ -350,10 +369,8 @@ interface SessionPageQuery {
 }
 
 export interface RememberOptions {
-  session_id?: string
-  wait?: boolean
-  message_id?: string
-  event_time?: number | null
+  body: components['schemas']['RememberRequest']
+  idempotencyKey: string
   signal?: AbortSignal
 }
 
@@ -509,7 +526,7 @@ export const api = {
   },
   async operations(params: OperationsQuery = {}, signal?: AbortSignal): Promise<OperationPage> {
     const spaceId = requireSelectedSpaceId()
-    if (params.session_id !== undefined && !isValidResourceId(params.session_id)) {
+    if (params.session_id !== undefined && !isSessionId(params.session_id)) {
       throw new ApiError(422, t.operations.invalidSessionFilter)
     }
     const page = await request<OperationPage>(`/v1/spaces/${spaceId}/operations${qs(params)}`, { signal })
@@ -548,7 +565,7 @@ export const api = {
     const page = await request<SessionPage>(`/v1/spaces/${spaceId}/sessions${qs(params)}`, { signal })
     if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
       || (page.next_cursor !== null && page.next_cursor === params.cursor)
-      || page.items.some(item => !isValidResourceId(item?.session_id)
+      || page.items.some(item => !isSessionId(item?.session_id)
         || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)))) {
       throw new ApiError(502, t.errors.invalidResponse)
     }
@@ -556,7 +573,7 @@ export const api = {
   },
   async sessionMessages(sessionId: string, params: SessionPageQuery = {}, signal?: AbortSignal): Promise<MessagePage> {
     const spaceId = requireSelectedSpaceId()
-    if (!isValidResourceId(sessionId)) throw new ApiError(422, t.errors.invalidResponse)
+    if (!isSessionId(sessionId)) throw new ApiError(422, t.errors.invalidResponse)
     const page = await request<MessagePage>(`/v1/spaces/${spaceId}/sessions/${sessionId}/messages${qs(params)}`, { signal })
     if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
       || (page.next_cursor !== null && page.next_cursor === params.cursor)
@@ -598,6 +615,15 @@ export const api = {
     }
     return page
   },
+  async fact(factId: string, signal?: AbortSignal): Promise<FactItem> {
+    const spaceId = requireSelectedSpaceId()
+    if (!isValidResourceId(factId)) throw new ApiError(422, t.errors.invalidResponse)
+    const fact = await request<FactItem>(`/v1/spaces/${spaceId}/facts/${factId}`, { signal })
+    if (!isFactItem(fact) || fact.fact_id !== factId) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return fact
+  },
   async message(messageId: string, signal?: AbortSignal): Promise<MessageItem> {
     const spaceId = requireSelectedSpaceId()
     if (!isValidResourceId(messageId)) throw new ApiError(422, t.errors.invalidResponse)
@@ -612,26 +638,28 @@ export const api = {
     if (!isValidResourceId(factId)) throw new ApiError(422, t.errors.invalidResponse)
     await request<void>(`/v1/spaces/${spaceId}/facts/${factId}`, { method: 'DELETE' })
   },
-  retryOperation: (id: string, signal?: AbortSignal) => request<OperationResult>(`/v1/operations/${encodeURIComponent(id)}/retry`, {
-    method: 'POST', body: json({}), signal,
-  }),
   health: (signal?: AbortSignal) => request<Readiness>('/readyz', { signal }, 'public'),
 
-  graph: (params: GraphQuery = {}) => request<GraphResponse>(`/v1/graph${qs(params)}`),
+  async graph(params: GraphQuery = {}, signal?: AbortSignal): Promise<GraphView> {
+    const spaceId = requireSelectedSpaceId()
+    const query = { ...params, q: params.q?.trim() }
+    return graphView(await request<GraphResponse>(`/v1/spaces/${spaceId}/graph${qs(query)}`, { signal }))
+  },
 
-  remember: (value: string | DialogueMessage[], options: RememberOptions = {}) =>
-    request<RememberResult>('/v1/remember', {
+  async remember({ body, idempotencyKey, signal }: RememberOptions): Promise<OperationDetail> {
+    const spaceId = requireSelectedSpaceId()
+    if (body.session_id != null && !isSessionId(body.session_id)) throw new ApiError(422, t.operations.invalidSessionFilter)
+    const result = await request<OperationDetail>(`/v1/spaces/${spaceId}/remember`, {
       method: 'POST',
-      body: json({
-        messages: typeof value === 'string' ? [{
-          message_id: options.message_id ?? newMessageId(),
-          role: 'user', content: value, event_time: options.event_time,
-        }] : value,
-        session_id: options.session_id ?? 'default',
-        wait: options.wait ?? false,
-      }),
-      signal: options.signal,
-    }),
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: json(body),
+      signal,
+    })
+    if (!isOperationItem(result) || (body.session_id != null && body.session_id !== result.session_id)) {
+      throw new ApiError(502, t.errors.invalidResponse)
+    }
+    return result
+  },
 
   async recall(body: RecallRequest, signal?: AbortSignal): Promise<RecallResponse> {
     const spaceId = requireSelectedSpaceId()
@@ -739,6 +767,22 @@ export const api = {
     throw new ApiError(502, t.errors.invalidResponse)
   },
 
-  profile: () => request<ProfileResult>('/v1/profile'),
-  refreshProfile: () => request<OperationResult>('/v1/profile/refresh', { method: 'POST', body: '{}' }),
+  async profile(signal?: AbortSignal): Promise<ProfileResponse> {
+    const data = await request<ProfileResponse>(`/v1/spaces/${requireSelectedSpaceId()}/profile`, { signal })
+    if (!data || !['idle', 'queued', 'running', 'succeeded', 'failed'].includes(data.refresh_status)
+      || !isOptionalDateTime(data.updated_at) || !isOptionalDateTime(data.next_retry_at)
+      || (data.refresh_error !== null && typeof data.refresh_error?.code !== 'string')
+      || (data.profile !== null && Object.keys(t.profile.sections).some(key => {
+        const items = data.profile?.[key as keyof typeof t.profile.sections]
+        return !Array.isArray(items) || items.some(item => typeof item?.text !== 'string' || !item.text.trim()
+          || !Array.isArray(item.fact_ids) || !item.fact_ids.length || !item.fact_ids.every(isValidResourceId))
+      }))) throw new ApiError(502, t.errors.invalidResponse)
+    return data
+  },
+  async refreshProfile(signal?: AbortSignal): Promise<RefreshAccepted> {
+    const data = await request<RefreshAccepted>(`/v1/spaces/${requireSelectedSpaceId()}/profile/refresh`,
+      { method: 'POST', signal })
+    if (!['queued', 'running'].includes(data?.refresh_status)) throw new ApiError(502, t.errors.invalidResponse)
+    return data
+  },
 }

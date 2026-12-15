@@ -25,6 +25,7 @@ from ...domain.salience import FactSalience
 from ...ports.storage import (
     CutoffTrigger,
     FactChange,
+    SessionIdConflict,
     SessionRegistration,
     SessionUnavailable,
     validate_cutoff_triggers,
@@ -51,27 +52,47 @@ class PostgresSession(PostgresReader):
             raise ValueError("记录不属于会话绑定的空间")
 
     async def register_session(self, session_id: SessionId) -> SessionRegistration:
-        """在绑定空间登记由后端生成的对话标识。
+        """严格创建会话，已有或已擦除的标识均不可登记。"""
+        return await self._register_session(session_id, reuse_existing=False)
 
-        Args:
-            session_id: 待登记的对话标识。
-        Returns:
-            新登记及数据库记录的创建时间。
+    async def ensure_session(self, session_id: SessionId) -> None:
+        """首次使用时登记，复用已有会话时保留原创建时间。"""
+        await self._register_session(session_id, reuse_existing=True)
 
-        Raises:
-            ValueError: 绑定空间内已有同一标识。
-        """
+    async def _register_session(
+        self, session_id: SessionId, *, reuse_existing: bool
+    ) -> SessionRegistration:
+        # 空间写锁串行化登记与擦除。命中已有会话时跳过摘要查询和插入。
         cursor = await self._conn.execute(
             """
-            INSERT INTO mnemotrace.sessions (space_id, session_id)
-            VALUES (%s, %s) ON CONFLICT DO NOTHING
-            RETURNING created_at
+            WITH existing AS (
+                SELECT created_at FROM mnemotrace.sessions
+                WHERE %(reuse)s AND space_id = %(space)s AND session_id = %(session)s
+            ), created AS (
+                INSERT INTO mnemotrace.sessions (space_id, session_id)
+                SELECT %(space)s, %(session)s
+                WHERE NOT EXISTS (SELECT FROM existing)
+                  AND NOT EXISTS (
+                      SELECT FROM mnemotrace.erased_sessions
+                      WHERE space_id = %(space)s
+                        AND session_hash = sha256(convert_to(%(session)s, 'UTF8'))
+                  )
+                ON CONFLICT (space_id, session_id) DO NOTHING
+                RETURNING created_at
+            )
+            SELECT created_at FROM existing
+            UNION ALL
+            SELECT created_at FROM created
             """,
-            (self.space_id.value, session_id.value),
+            {
+                "space": self.space_id.value,
+                "session": session_id.value,
+                "reuse": reuse_existing,
+            },
         )
         row = await cursor.fetchone()
         if row is None:
-            raise ValueError("对话标识已存在")
+            raise SessionIdConflict("会话标识已使用或已擦除")
         return SessionRegistration(session_id, row[0])
 
     async def append_messages(self, messages: Sequence[Message]) -> None:
@@ -576,7 +597,14 @@ class PostgresSession(PostgresReader):
                 scope,
             )
             await conn.execute(
-                "DELETE FROM mnemotrace.sessions WHERE space_id = %s AND session_id = %s",
+                """
+                WITH erased AS (
+                    DELETE FROM mnemotrace.sessions WHERE space_id = %s AND session_id = %s
+                    RETURNING space_id, session_id
+                )
+                INSERT INTO mnemotrace.erased_sessions (space_id, session_hash)
+                SELECT space_id, sha256(convert_to(session_id, 'UTF8')) FROM erased
+                """,
                 scope,
             )
             if removed_messages.rowcount > 0:
@@ -596,6 +624,14 @@ class PostgresSession(PostgresReader):
                 )
                 if cursor.rowcount == 0:
                     return
+            await self._conn.execute(
+                """
+                INSERT INTO mnemotrace.erased_sessions (space_id, session_hash)
+                SELECT space_id, sha256(convert_to(session_id, 'UTF8'))
+                FROM mnemotrace.sessions WHERE space_id = %s
+                """,
+                (self.space_id.value,),
+            )
             await self._clear_space_contents()
             await self._advance_erasure_generation()
 

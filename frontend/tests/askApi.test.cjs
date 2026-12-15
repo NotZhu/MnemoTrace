@@ -91,6 +91,11 @@ test('api.recall 与 api.answerStream 遵循 /v1/spaces/{space_id} 契约并校�
     }],
     degraded_reason: null,
     rerank_applied: true,
+    source_messages: [{
+      message_id: messageId, session_id: 'd'.repeat(32), role: 'user',
+      content: '我喜欢美式咖啡', recorded_at: iso, event_time: null,
+    }],
+    source_messages_truncated: false,
     truncated: false,
   }
 
@@ -117,16 +122,16 @@ test('api.recall 与 api.answerStream 遵循 /v1/spaces/{space_id} 契约并校�
     assert.fail(`Unexpected request: ${init.method} ${url}`)
   })
 
-  const recalled = await s.api.recall({ query: '咖啡', top_k: 5, track_usage: false })
+  const recalled = await s.api.recall({ query: '咖啡', top_k: 5, track_usage: false, include_source_messages: true })
   assert.equal(recalled.evidence.length, 1)
   assert.equal(s.requests[0].url, `/v1/spaces/${s.spaceId}/recall`)
-  assert.deepEqual(JSON.parse(s.requests[0].body), { query: '咖啡', top_k: 5, track_usage: false })
+  assert.deepEqual(JSON.parse(s.requests[0].body), { query: '咖啡', top_k: 5, track_usage: false, include_source_messages: true })
 
   let gotEvidence = null
   let gotAnswer = ''
   let gotStatus = null
   await s.api.answerStream(
-    { query: '我喜欢喝什么？', top_k: 10, track_usage: false },
+    { query: '我喜欢喝什么？', top_k: 10, track_usage: false, include_source_messages: true },
     {
       onEvidence(res) { gotEvidence = res },
       onDelta(text) { gotAnswer += text },
@@ -172,7 +177,7 @@ test('api.answerStream 对前置 Problem 错误和残缺流抛出 ApiError', asy
   )
 })
 
-const EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false}\n\n'
+const EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
 const DONE_FRAME = 'event: done\ndata: {"answer_status":"no_evidence"}\n\n'
 
 test('api.answerStream 拒绝缺少终态、末帧未闭合或证据顺序错误的响应', async (t) => {

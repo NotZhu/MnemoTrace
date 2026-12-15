@@ -47,6 +47,9 @@ def _normalize_utc(value: datetime) -> datetime:
 
 
 NonblankText = Annotated[str, AfterValidator(_nonblank_text)]
+SessionKey = Annotated[
+    str, StringConstraints(strict=True, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+]
 ResourceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(_normalize_utc)]
 RFC3339 = Annotated[UtcDatetime, BeforeValidator(_validate_rfc3339_text)]

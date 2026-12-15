@@ -25,6 +25,7 @@ from ...application.operations import (
     WriteModelsUnavailable,
 )
 from ...application.recall import RecallModelUnavailable
+from ...diagnostics import session_digest
 from ...domain.errors import InvalidMessage
 from ...ports.inference import InferenceError
 from ...ports.storage import CommitOutcomeUnknown, SessionUnavailable, SpaceUnavailable
@@ -125,11 +126,12 @@ async def _call_tool(
             target = raw.get(
                 "fact_id" if params.name == "delete_fact" else "session_id"
             )
-            target_id = (
-                target
-                if isinstance(target, str) and RESOURCE_ID.fullmatch(target)
-                else "-"
-            )
+            target_id = "-"
+            if isinstance(target, str):
+                if params.name == "erase_session":
+                    target_id = session_digest(target)
+                elif RESOURCE_ID.fullmatch(target):
+                    target_id = target
             _LOG.info(
                 "mcp_erase tool=%s owner_id=%s space_id=%s target_id=%s request_id=%s status=%s",
                 params.name,

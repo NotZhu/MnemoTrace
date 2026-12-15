@@ -90,7 +90,6 @@ const STAT_TONE_CLASSES: Record<'cyan' | 'violet' | 'mint' | 'amber', string> = 
 export function StatCard({
   label,
   value,
-  icon,
   accent = 'cyan',
   meta,
   description,
@@ -98,7 +97,6 @@ export function StatCard({
 }: {
   label: string
   value: ReactNode
-  icon: ReactNode
   accent?: 'cyan' | 'violet' | 'mint' | 'amber'
   meta?: string
   description?: string
@@ -121,43 +119,42 @@ export function StatCard({
         toggleFlip()
       }}
       className={cx(
-        'stat-flip-scene block h-[114px] w-full cursor-pointer select-none rounded-[20px] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan',
+        'stat-flip-scene block h-[110px] w-full cursor-pointer select-none rounded-[20px] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan',
         STAT_TONE_CLASSES[accent],
       )}
     >
       <div className="stat-flip-inner" style={{ transform: `rotateY(${flipTurns * 180}deg)` }}>
-        <div className="stat-flip-face stat-flip-front flex flex-col justify-between px-[17px] py-[15px]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium text-ghost">{label}</span>
-            <span className="stat-flip-ico grid h-8 w-8 shrink-0 place-items-center rounded-full">
-              {icon}
-            </span>
+        <div className="stat-flip-face stat-flip-front flex flex-col justify-between px-[18px] py-4">
+          <div className="flex items-center gap-2 text-[12.5px] font-medium text-ghost">
+            <span aria-hidden="true" className="stat-flip-bar h-1.5 w-1.5 shrink-0 rounded-full" />
+            <span className="truncate">{label}</span>
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[29px] font-semibold leading-none tracking-[-0.025em] tabular-nums text-slate-100">
+            <span className="text-[30px] font-medium leading-none tracking-[-0.03em] tabular-nums text-slate-100">
               {value}
             </span>
             {meta && (
-              <span className="truncate text-[11.5px] tabular-nums text-ghost/85">
+              <span className="truncate text-[11.5px] tabular-nums text-ghost/80">
                 {meta}
               </span>
             )}
           </div>
         </div>
 
-        <div className="stat-flip-face stat-flip-back flex flex-col justify-between px-4 py-3.5">
-          <div className="stat-flip-accent flex items-center justify-between gap-2 text-xs font-semibold">
+        <div className="stat-flip-face stat-flip-back flex flex-col justify-between px-[17px] py-3.5">
+          <div className="stat-flip-accent flex items-center gap-1.5 text-xs font-semibold">
+            <span aria-hidden="true" className="stat-flip-bar h-1.5 w-1.5 shrink-0 rounded-full" />
             <span className="truncate">
               {label} · <span className="tabular-nums">{value}</span>
             </span>
           </div>
           {clampedProgress !== null && (
-            <div className="h-1 w-full overflow-hidden rounded-full bg-ink-700">
+            <div className="h-[3px] w-full overflow-hidden rounded-full bg-ink-700">
               <div className="stat-flip-bar h-full rounded-full" style={{ width: `${clampedProgress}%` }} />
             </div>
           )}
           {description && (
-            <p className="line-clamp-2 text-xs leading-relaxed text-ghost">
+            <p className="line-clamp-2 text-xs leading-[1.55] text-ghost">
               {description}
             </p>
           )}

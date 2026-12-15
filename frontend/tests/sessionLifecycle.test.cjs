@@ -52,7 +52,7 @@ function setup(options = {}) {
   return {
     ...moduleData.exports, calls,
     respond: next => { handler = next },
-    login: (sessionId, spaceId = 'synthetic-space') => {
+    login: (sessionId, spaceId = 'a'.repeat(32)) => {
       moduleData.exports.useAuth.getState().setSession({
         console_session_id: sessionId, owner_id: 'synthetic-owner', default_space_id: spaceId,
       })
@@ -61,17 +61,25 @@ function setup(options = {}) {
   }
 }
 
-test('string and message array use the same remember endpoint', async () => {
+test('remember 使用当前空间、原幂等键和可选会话标识', async () => {
   const s = setup()
-  s.login('synthetic-A')
-  s.respond(async () => new Response(JSON.stringify({ ok: true })))
-  const messages = [{ message_id: 'm1', role: 'user', content: 'Synthetic source', event_time: 0 }]
-  await s.api.remember('Synthetic source', { session_id: 's', message_id: 'm1', event_time: 0 })
-  await s.api.remember(messages, { session_id: 's' })
-  const [text, batch] = s.calls.requests.map(({ init }) => JSON.parse(init.body))
-  assert.deepEqual(text, batch)
-  assert.deepEqual(batch.messages, messages)
-  assert.equal(batch.session_id, 's')
+  const space = 'a'.repeat(32)
+  s.login('synthetic-A', space)
+  const now = new Date(0).toISOString()
+  s.respond(async () => new Response(JSON.stringify({
+    session_id: 'chat-1', operation_id: 'b'.repeat(32), status: 'queued',
+    attempts: 0, created_at: now, updated_at: now,
+  }), { status: 202 }))
+  const messages = [{ role: 'user', content: 'Synthetic source' }]
+  for (const body of [{ messages }, { messages, session_id: 'chat-1' }]) {
+    const idempotencyKey = body.session_id ?? 'auto'
+    const result = await s.api.remember({ body, idempotencyKey })
+    const { url, init } = s.calls.requests.at(-1)
+    assert.ok(url.endsWith('/v1/spaces/' + space + '/remember'))
+    assert.equal(new Headers(init.headers).get('Idempotency-Key'), idempotencyKey)
+    assert.deepEqual(JSON.parse(init.body), body)
+    assert.equal(result.session_id, 'chat-1')
+  }
 })
 
 test('登录、清理和重新检查会话原子更新账号与空间', () => {
@@ -410,7 +418,7 @@ test('current JSON errors retain server details, invalid JSON fallback and netwo
   s.respond(async () => { throw failure })
   await assert.rejects(s.api.profile(), error => error === failure)
   s.respond(async () => ({ ok: true, status: 204 }))
-  assert.equal(await s.api.profile(), undefined)
+  await assert.rejects(s.api.profile(), error => error.status === 502)
 })
 
 test('timeline browse forwards cancellation and cursor query to fetch', async () => {
@@ -434,9 +442,38 @@ test('switching space with the same key aborts the old scoped request', async ()
   const response = deferred()
   s.respond(() => response.promise)
   const pending = s.api.profile()
-  assert.match(s.calls.requests[0].url, /space_id=synthetic-space/)
+  assert.equal(s.calls.requests[0].url, '/v1/spaces/' + 'a'.repeat(32) + '/profile')
   s.useAuth.getState().selectSpace('synthetic-other')
   assert.equal(s.calls.requests[0].init.signal.aborted, true)
   response.resolve({ok: true, json: async () => ({profile: {}})})
   await assert.rejects(pending, s.StaleSessionError)
+})
+
+test('图谱转换端点、状态和空查询，拒绝悬空边及无效画像', async () => {
+  const s = setup()
+  s.login('synthetic')
+  // 由 Entity.space_user 和 Entity 在合成空间中生成，实体 ID 与事实 ID 格式不同。
+  const spaceId = 'a'.repeat(32)
+  const a = '42e956df-edcc-5290-bc43-434099b36850'
+  const b = '31efa7ca-8551-5059-87b2-5245bdb0b622'
+  const graph = {
+    nodes: [{entity_id:a, name:'用户', kind:'space_user'}, {entity_id:b, name:'茶', kind:'named'}],
+    edges: [{fact_id:'c'.repeat(32), subject_entity_id:a, object_entity_id:b, predicate:'喜欢', text:'喜欢茶',
+      valid_at:'2030-01-01T00:00:00Z', invalid_at:null, status:'future'}],
+    has_more:false, evaluated_at:'2026-01-01T00:00:00Z',
+  }
+  s.respond(async () => ({ok:true, status:200, json:async () => graph}))
+  const view = await s.api.graph({q:'  ',state:'all',include_sensitive:false})
+  assert.equal(s.calls.requests[0].url, '/v1/spaces/' + spaceId + '/graph?state=all&include_sensitive=false')
+  assert.equal(view.edges[0].source, a)
+  assert.equal(view.edges[0].target, b)
+  assert.equal(view.edges[0].live, false)
+  assert.equal(view.edges[0].status, 'future')
+  graph.nodes[1].entity_id = graph.edges[0].object_entity_id = '  '
+  await assert.rejects(s.api.graph(), {status:502})
+  graph.nodes[1].entity_id = graph.edges[0].object_entity_id = b
+  graph.nodes.pop()
+  await assert.rejects(s.api.graph(), {status:502})
+  await assert.rejects(s.api.profile(), {status:502})
+  await assert.rejects(s.api.refreshProfile(), {status:502})
 })

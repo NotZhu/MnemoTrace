@@ -128,7 +128,7 @@ test('全部状态用服务端参考时间区分尚未生效、生效时刻和�
   const statuses = nodes(s.render()).filter(node => node.type === 'li').map(row =>
     nodes(row).find(node => node.type === 'span' && node.props.children?.some?.(value =>
       ['尚未生效', '有效', '已失效'].includes(value)))?.props.children[1])
-  assert.deepEqual(statuses, ['尚未生效', '有效', '已失效', '有效'])
+  assert.deepEqual(statuses, ['尚未生效', undefined, '已失效', undefined])
 })
 
 test('循环游标保留已加载事实并提供重新加载入口', () => {

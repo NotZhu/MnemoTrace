@@ -2,14 +2,12 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import tzinfo
 from typing import Annotated, Protocol, cast
 
 from fastapi import Depends, HTTPException, Request
 
-from ..application.operations import Operation, OperationStatus
+from ..application.operations import Operation, OperationStatus, SubmitCommand
 from ..application.profile_refresh import PendingRefreshStatus, ProfileRefreshState
-from ..application.remember import MessageInput
 from ..domain.ids import SessionId, SpaceId
 from ..domain.profile import Profile
 from ..ports.inference import LLM, Embedder
@@ -27,12 +25,7 @@ class OperationAccess(Protocol):
         *,
         owner_id: str,
         space_id: SpaceId,
-        session_id: SessionId,
-        key: str,
-        messages: tuple[MessageInput, ...],
-        extraction_timezone: tzinfo,
-        queue_limit: int,
-        configured: bool,
+        command: SubmitCommand,
     ) -> Operation: ...
 
     async def list(

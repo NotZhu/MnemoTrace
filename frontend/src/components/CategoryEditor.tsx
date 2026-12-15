@@ -86,7 +86,7 @@ export function CategoryFilter({ value, onChange }: { value: Category[]; onChang
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-ghost transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <div id={panelId} className="absolute right-0 top-full z-30 mt-2 w-[294px] max-w-full rounded-[22px] border border-line/40 bg-ink-800/90 p-3 shadow-card backdrop-blur-md sm:max-w-none">
+        <div id={panelId} className="absolute right-0 top-full z-30 mt-1 w-[294px] max-w-full rounded-[22px] border border-line/40 bg-ink-800/90 p-3 shadow-card backdrop-blur-md sm:max-w-none">
           <CategoryChoices value={value} onChange={onChange} />
           <div className="mt-2 flex h-7 items-center justify-between border-t border-line/40 px-1.5 pt-1.5">
             <span className="text-xs text-ghost">{value.length ? `已选 ${value.length} 项` : '全部标签'}</span>

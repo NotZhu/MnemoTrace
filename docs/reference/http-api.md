@@ -10,7 +10,7 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 - SDK 和命令行的业务请求带上 `Authorization: Bearer <API 密钥>`。服务端从凭据识别账号并校验空间归属。
 - `GET /v1/me` 返回当前账号的 `owner_id` 和 `default_space_id`，响应带有 `Cache-Control: no-store`。同一账号的所有密钥共用默认空间。
 - `PATCH /v1/me` 接受 `{"default_space_id":"<当前账号的空间 ID>"}` 并返回更新后的账号。空间不存在或不可访问时返回 `404 space_not_found`。
-- 路径中的空间、会话、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
+- 路径中的空间、任务、事实和消息 ID 由 API 返回，格式为 32 位小写十六进制。
 - 带 JSON 正文的接口使用 `Content-Type: application/json`；创建会话、删除资源、清空空间和请求画像刷新时发送空正文。
 - 时间使用带时区的 RFC 3339，最多六位小数。列表响应返回 `items` 和 `next_cursor`。
 
@@ -30,10 +30,9 @@ MnemoTrace 以空间组织跨会话记忆。应用把消息写入某个会话，
 | `Idempotency-Key`    | 1–128 个可见 ASCII 字符                             |
 | 列表 `limit`         | 1–100，默认 50                                      |
 | `top_k`              | 1–100，默认 10                                      |
-| `max_evidence_chars` | ≥1，省略时不限制                                    |
 | `query`              | ≤4096 字符                                          |
 | 请求体               | 默认最多 64 KiB，由 `MNEMOTRACE_MAX_BODY_BYTES` 配置 |
-| ID 与时间            | ID 为 32 位小写十六进制；时间为带时区的 RFC 3339     |
+| ID 与时间            | 会话 ID 见[提交写入](#提交写入)，其他 ID 为 32 位小写十六进制；时间为带时区的 RFC 3339     |
 
 ## 写入并召回一条记忆
 
@@ -60,7 +59,7 @@ api_field() {
 
 ### 选择空间
 
-将 `SPACE_ID` 设为 `admin issue` 或 `GET /v1/me` 返回的 `default_space_id`，也可使用当前账号的其他空间 ID。确认请求成功后，继续创建会话。
+将 `SPACE_ID` 设为 `admin issue` 或 `GET /v1/me` 返回的 `default_space_id`，也可使用当前账号的其他空间 ID。确认请求成功后，可直接提交写入。
 
 ```bash
 SPACE_ID='替换为已有空间 ID'
@@ -92,6 +91,8 @@ SPACE_ID=$(api_field space_id -X POST "$BASE_URL/v1/spaces" \
 
 ### 创建会话
 
+只在需要提前获取服务端 ID 时调用。
+
 ```bash
 SESSION_ID=$(api_field session_id -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions")
 ```
@@ -100,19 +101,26 @@ SESSION_ID=$(api_field session_id -X POST "$BASE_URL/v1/spaces/$SPACE_ID/session
 
 ### 提交写入
 
+HTTP 与 MCP 的 `remember` 共用会话和幂等规则。可选的 `session_id` 区分大小写，允许 1 至 128 位英文字母、数字、下划线和连字符。ID 会出现在资源 URL 中，请勿包含个人信息或凭据。
+
+- 省略或传 `null` 时，每个新批次创建独立会话，服务端生成 32 位小写十六进制 ID。
+- 提供 `"session_id":"chat-1"` 时，在当前空间首次创建、后续追加。其他空间独立处理同名会话。
+- 同一空间内重试必须保持原幂等键和请求内容，首次省略 ID 时重试也要省略。HTTP 的 `Idempotency-Key` 对应 MCP 的 `idempotency_key`。跨入口重放返回同一任务，换会话或消息会返回 `idempotency_conflict`。
+- 擦除会话或清空空间后，原会话 ID 和原写入键均不可复用。读取或删除不存在的会话不会创建会话。
+
 每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `event_time`。对新任务，发言时刻须能转换到部署配置的抽取时区，否则返回 `422 invalid_request` 并指向对应的 `event_time` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
 
 ```bash
 WRITE_KEY=$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')
 WRITE_BODY='{"messages":[{"role":"user","content":"我工作日坐地铁上班。"}]}'
 
-OPERATION_ID=$(api_field operation_id -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSION_ID/remember" \
+OPERATION_ID=$(api_field operation_id -X POST "$BASE_URL/v1/spaces/$SPACE_ID/remember" \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $WRITE_KEY" \
   -d "$WRITE_BODY")
 ```
 
-`202 Accepted` 表示服务已持久接收任务，`Location` 指向任务详情。响应包含任务 ID、状态和领取次数：
+`202 Accepted` 表示服务已持久接收任务，`Location` 指向任务详情。响应包含任务 ID、最终会话 ID、状态和领取次数：
 
 ```json
 {
@@ -169,7 +177,7 @@ api "$BASE_URL/v1/spaces/$SPACE_ID/operations/$OPERATION_ID"
 ```bash
 RECALL_RESPONSE=$(api -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
   -H 'Content-Type: application/json' \
-  -d '{"query":"我工作日怎么上班？","top_k":3,"max_evidence_chars":600}') && {
+  -d '{"query":"我工作日怎么上班？","top_k":3}') && {
   printf '%s\n' "$RECALL_RESPONSE"
 
   MESSAGE_ID=$(python3 -X utf8 -c '
@@ -200,7 +208,9 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
   ],
   "degraded_reason": null,
   "rerank_applied": false,
-  "truncated": false
+  "truncated": false,
+  "source_messages": null,
+  "source_messages_truncated": false
 }
 ```
 
@@ -227,7 +237,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 会话 | `GET /v1/spaces/{space_id}/sessions/{session_id}`                  | 读取会话                       |
 | 会话 | `DELETE /v1/spaces/{space_id}/sessions/{session_id}`               | 擦除会话                       |
 | 会话 | `GET /v1/spaces/{space_id}/sessions/{session_id}/messages`         | 列出会话原文                   |
-| 写入 | `POST /v1/spaces/{space_id}/sessions/{session_id}/remember`        | 提交消息批次                   |
+| 写入 | `POST /v1/spaces/{space_id}/remember`                              | 提交消息批次                   |
 | 写入 | `GET /v1/spaces/{space_id}/operations`                             | 列出任务                       |
 | 写入 | `GET /v1/spaces/{space_id}/operations/{operation_id}`              | 读取任务                       |
 | 写入 | `GET /v1/spaces/{space_id}/operations/{operation_id}/fact-changes` | 列出任务的事实变更             |
@@ -239,6 +249,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}/changes`                | 列出事实变更                   |
 | 事实 | `DELETE /v1/spaces/{space_id}/facts/{fact_id}`                     | 删除事实                       |
 | 原文 | `GET /v1/spaces/{space_id}/messages/{message_id}`                  | 读取原文                       |
+| 关系 | `GET /v1/spaces/{space_id}/graph`                                  | 浏览空间内的实体关系 |
 | 画像 | `GET /v1/spaces/{space_id}/profile`                                | 读取画像                       |
 | 画像 | `POST /v1/spaces/{space_id}/profile/refresh`                       | 请求刷新；202 和 `Location`    |
 | 健康 | `GET /livez`                                                       | 存活检查                       |
@@ -330,7 +341,21 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `prefer_recent`      | bool，默认 `false`   | 为近期生效的事实小幅加分，只对省略 `as_of` 的查询生效。                                                          |
 | `track_usage`        | bool，默认 `true`    | 对启用了显著度衰减的空间，可设为 `false` 关闭此次召回的使用记录。                                                |
 | `include_sensitive`  | bool，默认 `false`   | 设为 `true` 可纳入带敏感标记的事实。                                                                             |
-| `max_evidence_chars` | int，≥1，可选       | 限制证据正文的总字符数；预算内只返回完整条目，裁剪时 `truncated` 为 `true`。                                     |
+| `include_source_messages` | bool，默认 `false` | 显式请求关联原文，问答时也会发送给回答模型。 |
+| `source_top_k` | int，1–100，默认 3 | 仅当 `include_source_messages=true` 时可传入，否则返回 `422 invalid_request`。取最终返回的前 K 条事实的来源，实际不足 K 条时使用全部返回事实，最多读取 128 个不同消息 ID。 |
+
+**正文预算**
+
+| 入口 | 事实正文 | 原文正文 |
+|---|---|---|
+| HTTP `/recall` | 仅限制条数，不限制总字符数 | 8000 字符 |
+| HTTP `/answer`、MCP `recall` | 12000 字符 | 8000 字符 |
+
+服务端在排序和 `top_k` 裁剪后按 Unicode 码点计量正文。事实与原文分别计量，调用方无法调整字符上限。事实超限时保留能完整放入的排序前缀，`truncated` 为 `true`。原文只取自最终返回的事实。
+
+开启后，`source_messages` 按事实排名和引用顺序返回去重的完整消息，字段与单条原文接口一致。放不下的消息跳过，后续较短消息仍可返回。超出数量或字符上限、来源已缺失时 `source_messages_truncated` 为真。关闭时分别为 `null` 和 `false`，开启但无可用原文时返回空数组。
+
+**原文可见性**　原文按当前账号和空间权限读取。`as_of` 和 `include_sensitive` 只筛选事实，整条消息可能还包含已过期的信息或敏感内容。仅在允许接收原文时开启，调用问答前还应确认允许向配置的回答模型发送原文。
 
 召回证据字段：
 
@@ -348,7 +373,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 ## 流式问答
 
-`POST /v1/spaces/{space_id}/answer` 接收[召回选项](#召回选项)中的 JSON 字段。省略 `max_evidence_chars` 时，问答使用 12,000 字符的证据正文预算。
+`POST /v1/spaces/{space_id}/answer` 接收[召回选项](#召回选项)中的 JSON 字段。
 
 成功响应为 `200 text/event-stream`，事件按以下顺序发送。
 
@@ -363,6 +388,17 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 ## 列表、分页和审计
 
 列表接口返回 `items` 和 `next_cursor`。首页可传 `limit`（1–100，默认 50）。获取下一页时保留原查询的资源范围和筛选条件，把响应中的 `next_cursor` 原样作为 `cursor` 传入；`next_cursor` 为 `null` 时已到末页。
+
+`GET /v1/spaces/{space_id}/graph` 读取实体间的关系事实，无需配置模型。它与召回中的 `graph` 参数独立。支持下列查询参数。
+
+| 参数 | 语义 |
+|---|---|
+| `q` | 可省略。去除首尾空白后为 1–256 个字符，按两端实体名称或谓词匹配不区分大小写的字面子串。 |
+| `state` | 与事实列表相同，默认 `current`。可选 `history` 或 `all`。 |
+| `include_sensitive` | 默认为 `false`，仅在显式开启时包含敏感事实。 |
+| `limit` | 1–120，默认 120，按关系条数限制。 |
+
+先筛选再按 `recorded_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 仅包含返回关系涉及的实体，按 `entity_id` 去重，提供 `name` 和 `kind`（`named` 或 `space_user`）。`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。无匹配时两个数组均为空。
 
 `GET /v1/spaces/{space_id}/facts` 支持以下筛选参数。使用游标续页时保留原搜索词和其他筛选条件。
 
@@ -443,6 +479,7 @@ HTTP 错误使用 `application/problem+json`。客户端按 `status` 和 `code` 
 | 400       | `invalid_json`、`unexpected_body`                                                                    | 修正 JSON 或按接口要求发送空正文。                                    |
 | 401       | `invalid_api_key`                                                                                    | 核对 Bearer 密钥是否有效。                                            |
 | 404       | `space_not_found`、`session_not_found`、`operation_not_found`、`fact_not_found`、`message_not_found` | 核对资源 ID、所属空间和账号权限。                                     |
+| 409       | `write_erased` | 会话或原写入已擦除。新写入使用新会话和新键。 |
 | 409       | `idempotency_conflict`                                                                               | 恢复原批次时复用原参数。新批次使用新键。                              |
 | 409       | `last_space_required`                                                                               | 账号只剩一个空间。需要移除内容时，使用清空空间操作。                  |
 | 413 / 415 | `request_too_large`、`unsupported_media_type`                                                        | 缩小请求体，或为 JSON 正文设置正确媒体类型。                          |

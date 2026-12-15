@@ -25,7 +25,7 @@ function client(consoleSessionId) {
     require: name => {
       assert.equal(name, '../store/auth')
       return {
-        currentSession: () => ({ consoleSessionId, epoch: 1, spaceId: consoleSessionId ? 'space-test' : null }),
+        currentSession: () => ({ consoleSessionId, epoch: 1, spaceId: consoleSessionId ? 'a'.repeat(32) : null }),
         isCurrentSession: session => session.epoch === 1,
         useAuth: { subscribe() {}, getState: () => ({ clearSession: () => { loggedOut = true } }) },
       }
@@ -35,7 +35,9 @@ function client(consoleSessionId) {
       // Native Headers validates the export path too, just as browser fetch does.
       authorization = new Headers(init.headers).get('Authorization')
       requests++
-      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      return { ok: true, status: init.method === 'POST' ? 202 : 200, json: async () => ({
+        profile: null, updated_at: null, refresh_status: 'queued', next_retry_at: null, refresh_error: null,
+      }) }
     },
   })
   return { api: moduleData.exports.api, requests: () => requests,
@@ -51,14 +53,15 @@ test('召回请求发送空间路径并透传筛选参数', async () => {
   assert.equal(spaceId.length, 32)
 })
 
-test('画像刷新发送空间请求体，读取画像使用缓存接口', async () => {
+test('画像使用空间路径和空刷新正文', async () => {
   const c = client('synthetic-key')
+  const path = '/v1/spaces/' + 'a'.repeat(32) + '/profile'
   await c.api.refreshProfile()
-  assert.equal(c.lastRequest().url, '/v1/profile/refresh')
+  assert.equal(c.lastRequest().url, path + '/refresh')
   assert.equal(c.lastRequest().init.method, 'POST')
-  assert.deepEqual(JSON.parse(c.lastRequest().init.body), {space_id: 'space-test'})
+  assert.equal(c.lastRequest().init.body, undefined)
   await c.api.profile()
-  assert.equal(c.lastRequest().url, '/v1/profile?space_id=space-test')
+  assert.equal(c.lastRequest().url, path)
 })
 
 test('无效 Key 在提交登录前返回中文错误', async () => {

@@ -1,7 +1,7 @@
 """定义 REST 的召回、流式问答和事实列表契约。"""
 
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -14,12 +14,18 @@ from ...application.graph_recall import (
     GraphRecallOptions,
 )
 from ...application.recall import DEFAULT_TOP_K, MAX_QUERY_CHARS, MAX_TOP_K
+from ...domain.entity import EntityKind
 from ...domain.enums import Source
 from ...domain.ids import EntityId
 from ...domain.values import Predicate
-from ...ports.queries import FactState
+from ...ports.queries import MAX_GRAPH_EDGES, FactState
 from ..schemas.common import RFC3339, NonblankText, PageQuery
-from ..schemas.memory import FactResponse, LabelText, RecallFilterRequest
+from ..schemas.memory import (
+    FactResponse,
+    LabelText,
+    RecallFilterRequest,
+    SourceMessageOptions,
+)
 
 IdText = Annotated[NonblankText, StringConstraints(max_length=256)]
 _QueryText = Annotated[NonblankText, StringConstraints(max_length=MAX_QUERY_CHARS)]
@@ -60,7 +66,7 @@ class GraphOptions(BaseModel):
         )
 
 
-class RecallRequest(BaseModel):
+class RecallRequest(SourceMessageOptions):
     """查询单一空间内的事实证据。"""
 
     model_config = ConfigDict(extra="forbid")
@@ -74,7 +80,6 @@ class RecallRequest(BaseModel):
     track_usage: Annotated[bool, Field(strict=True)] = True
     include_sensitive: Annotated[bool, Field(strict=True)] = False
     filters: RecallFilterRequest | None = None
-    max_evidence_chars: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class AnswerRequest(RecallRequest):
@@ -93,6 +98,47 @@ class AnswerDoneEventResponse(BaseModel):
     answer_status: AnswerStatus
 
 
+SearchTerm = Annotated[
+    NonblankText, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+]
+
+
+class GraphParams(BaseModel):
+    """按实体或谓词搜索有界关系图。"""
+
+    model_config = ConfigDict(extra="forbid")
+    state: FactState = "current"
+    include_sensitive: bool = False
+    q: SearchTerm | None = None
+    limit: int = Field(default=MAX_GRAPH_EDGES, ge=1, le=MAX_GRAPH_EDGES)
+
+
+class GraphNode(BaseModel):
+    entity_id: str
+    name: str
+    kind: EntityKind
+
+
+class GraphEdge(BaseModel):
+    fact_id: str
+    subject_entity_id: str
+    predicate: str
+    object_entity_id: str
+    text: str
+    valid_at: datetime | None
+    invalid_at: datetime | None
+    status: Literal["current", "history", "future"]
+
+
+class GraphResponse(BaseModel):
+    """仅包含返回关系涉及的实体，所有状态按同一时刻计算。"""
+
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    has_more: bool
+    evaluated_at: datetime
+
+
 class FactListQuery(PageQuery):
     """筛选事实的业务有效状态并按键集分页。"""
 
@@ -101,13 +147,7 @@ class FactListQuery(PageQuery):
     include_sensitive: bool = False
     labels: list[LabelText] = Field(default_factory=list)
     source: Source | None = None
-    q: (
-        Annotated[
-            NonblankText,
-            StringConstraints(strip_whitespace=True, min_length=1, max_length=256),
-        ]
-        | None
-    ) = None
+    q: SearchTerm | None = None
 
     @model_validator(mode="after")
     def validate_state_time(self) -> Self:

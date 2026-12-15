@@ -11,9 +11,17 @@ import { savedCategories } from '../lib/categories'
 import type { Category } from '../types'
 
 export const DEFAULT_SPACE_PREFERENCES = {
-  graph: { liveOnly: true, hideSensitive: false },
+  graph: { liveOnly: true, hideSensitive: true },
   facts: { state: 'current' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: true },
-  ask: { topK: 10, hideSensitive: true, generateAnswer: true },
+  ask: {
+    topK: 10,
+    sourceTopK: 0,
+    asOf: '',
+    hideSensitive: true,
+    generateAnswer: true,
+    preferRecent: false,
+    graphEnabled: false,
+  },
 }
 type SpacePreferences = typeof DEFAULT_SPACE_PREFERENCES
 type Page = keyof SpacePreferences
@@ -30,6 +38,11 @@ function boolean(value: unknown, fallback: boolean) { return typeof value === 'b
 function number(value: unknown, min: number, max: number, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback
 }
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+function isoDate(value: unknown): string {
+  return typeof value === 'string' && ISO_DATE.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
+    ? value : ''
+}
 function nextValue<T>(value: SetStateAction<T>, previous: T): T {
   return typeof value === 'function' ? (value as (previous: T) => T)(previous) : value
 }
@@ -39,13 +52,14 @@ export function validateGraphSettings(value: unknown): QuartzGraphSettings {
     const [min, max] = ranges[key]
     result[key] = number(input[key], min, max, result[key])
   }
+  result.showArrows = boolean(input.showArrows, result.showArrows)
   result.showRelations = boolean(input.showRelations, result.showRelations)
   return result
 }
 function validateSpace(value: unknown): SpacePreferences {
   const input = record(value), graph = record(input.graph), facts = record(input.facts), ask = record(input.ask)
   return {
-    graph: { liveOnly: boolean(graph.liveOnly, true), hideSensitive: boolean(graph.hideSensitive, false) },
+    graph: { liveOnly: boolean(graph.liveOnly, true), hideSensitive: boolean(graph.hideSensitive, true) },
     facts: {
       state: facts.state === 'current' || facts.state === 'history' || facts.state === 'all'
         ? facts.state : 'current',
@@ -54,8 +68,12 @@ function validateSpace(value: unknown): SpacePreferences {
     },
     ask: {
       topK: Number.isInteger(ask.topK) ? number(ask.topK, 1, 100, 10) : 10,
+      sourceTopK: Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0,
+      asOf: isoDate(ask.asOf),
       hideSensitive: boolean(ask.hideSensitive, true),
       generateAnswer: boolean(ask.generateAnswer, true),
+      preferRecent: boolean(ask.preferRecent, false),
+      graphEnabled: boolean(ask.graphEnabled, false),
     },
   }
 }
@@ -98,7 +116,7 @@ export const usePreferences = create<PreferencesState>()(persist((set, get) => (
   graph: { ...DEFAULT_QUARTZ_SETTINGS }, spaces: {}, activeScope: null,
   setGraph(patch) {
     set(state => ({ graph: validateGraphSettings({ ...state.graph, ...patch }) }))
-    if (patch.showRelations !== undefined) flushPreferences()
+    if (patch.showRelations !== undefined || patch.showArrows !== undefined) flushPreferences()
   },
   resetGraph() { set({ graph: { ...DEFAULT_QUARTZ_SETTINGS } }); flushPreferences() },
   setSpace(page, field, value) {

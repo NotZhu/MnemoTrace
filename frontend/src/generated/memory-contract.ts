@@ -18,14 +18,3 @@ export const CATEGORIES = [
   "user_preferences",
 ] as const
 export type Category = (typeof CATEGORIES)[number]
-
-export const PROFILE_SECTIONS = [
-  "basic",
-  "relationships",
-  "interests",
-  "habits",
-  "restrictions",
-  "goals",
-  "communication_preferences",
-] as const
-export type ProfileSection = (typeof PROFILE_SECTIONS)[number]

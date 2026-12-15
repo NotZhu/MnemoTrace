@@ -1,7 +1,8 @@
-"""从已授权空间的同一快照召回事实证据。"""
+"""从已授权空间召回事实证据，按需批量补充来源原文。"""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
+from enum import Enum
 from math import exp2
 from typing import Literal
 
@@ -10,6 +11,7 @@ from ..domain.enums import Source
 from ..domain.errors import DomainError
 from ..domain.fact import Fact
 from ..domain.ids import EntityId, FactId, MessageId, SpaceId
+from ..domain.message import Message
 from ..domain.salience import FactSalience
 from ..domain.values import EntityRef, Label, Predicate
 from ..ports.inference import Embedder, InferenceError, validate_embedding_batch
@@ -23,6 +25,10 @@ from .ranking import rrf_scores
 DEFAULT_TOP_K = 10
 MAX_TOP_K = 100
 MAX_QUERY_CHARS = 4096
+DEFAULT_SOURCE_TOP_K = 3
+_MAX_SOURCE_CHARS = 8_000
+_MAX_CONTEXT_EVIDENCE_CHARS = 12_000
+_MAX_SOURCE_MESSAGES = 128
 DEFAULT_VECTOR_MIN_COSINE = 0.5
 _RRF_K = 60
 _MAX_RANKING_BOOST = 0.05
@@ -83,6 +89,24 @@ class RecallFilters:
             require_type(self.source, Source, "source")
 
 
+class RecallPurpose(Enum):
+    """普通检索保留候选，模型上下文需要限制事实正文总长度。"""
+
+    RETRIEVAL = "retrieval"
+    CONTEXT = "context"
+
+
+@dataclass(frozen=True)
+class SourceOptions:
+    """指定从最终排名靠前的多少条事实补充原文。"""
+
+    top_k: int = DEFAULT_SOURCE_TOP_K
+
+    def __post_init__(self) -> None:
+        if type(self.top_k) is not int or not 1 <= self.top_k <= MAX_TOP_K:
+            raise ValueError(f"source_top_k 须为 1 至 {MAX_TOP_K} 的整数")
+
+
 @dataclass(frozen=True)
 class RecallQuery:
     """保存已校验的召回查询及排序和证据选项。
@@ -95,7 +119,7 @@ class RecallQuery:
         graph: 图召回设置，省略时使用普通召回。
         prefer_recent: 是否在当前事实中小幅优先近期生效的候选。
         filters: 筛选候选事实的标签和来源。
-        max_evidence_chars: 可选的证据正文总字符预算，须为正整数。
+        sources: 原文补充选项，省略时只返回事实。
 
     Raises:
         ValueError: 查询文本或选项无效。
@@ -109,12 +133,14 @@ class RecallQuery:
     graph: GraphRecallOptions | None = None
     prefer_recent: bool = False
     filters: RecallFilters | None = None
-    max_evidence_chars: int | None = None
+    sources: SourceOptions | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "query", _validate_query(self.query))
         if type(self.top_k) is not int or not 1 <= self.top_k <= MAX_TOP_K:
             raise ValueError(f"top_k 须为 1 至 {MAX_TOP_K} 的整数")
+        if self.sources is not None and not isinstance(self.sources, SourceOptions):
+            raise ValueError("sources 须为 SourceOptions 或 None")
         if type(self.rerank) is not bool:
             raise ValueError("rerank 须为布尔值")
         if self.graph is not None and not isinstance(self.graph, GraphRecallOptions):
@@ -123,10 +149,6 @@ class RecallQuery:
             raise ValueError("prefer_recent 须为布尔值")
         if self.filters is not None and not isinstance(self.filters, RecallFilters):
             raise ValueError("filters 须为 RecallFilters 或 None")
-        if self.max_evidence_chars is not None and (
-            type(self.max_evidence_chars) is not int or self.max_evidence_chars < 1
-        ):
-            raise ValueError("max_evidence_chars 须为正整数")
         object.__setattr__(
             self, "as_of", optional_timestamp(self.as_of, "as_of", DomainError)
         )
@@ -180,6 +202,8 @@ class RecallResult:
     degraded_reason: RecallDegradedReason | None = None
     rerank_applied: bool = False
     truncated: bool = False
+    source_messages: tuple[Message, ...] | None = None
+    source_messages_truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +225,7 @@ class Recall:
         storage: 已绑定认证账号的存储端口。
         embedder: 与事实向量使用相同嵌入空间的查询端口。
         clock: 提供 UTC epoch 秒的时钟。
+        purpose: 召回结果用于普通检索还是模型上下文。
         exclude_sensitive: 由服务端设置，受限调用为真。
         reranker: 由服务端装配且获准接收候选正文的可选重排端口。
         vector_min_cosine: 向量候选的最低余弦分数，包含阈值本身。
@@ -216,12 +241,15 @@ class Recall:
         storage: Storage,
         embedder: Embedder,
         clock: Clock,
+        purpose: RecallPurpose = RecallPurpose.RETRIEVAL,
         exclude_sensitive: bool = False,
         reranker: Reranker | None = None,
         vector_min_cosine: float = DEFAULT_VECTOR_MIN_COSINE,
     ) -> None:
         if embedder is None:
             raise ValueError("Memory 需要配置嵌入模型")
+        if not isinstance(purpose, RecallPurpose):
+            raise TypeError("purpose 须为 RecallPurpose")
         if type(exclude_sensitive) is not bool:
             raise ValueError("exclude_sensitive 须为布尔值")
         if (
@@ -230,6 +258,7 @@ class Recall:
             or not -1 <= vector_min_cosine <= 1
         ):
             raise ValueError("vector_min_cosine 须为 -1 至 1 之间的有限数")
+        self._purpose = purpose
         self._space_id = space_id
         self._storage = storage
         self._embedder = embedder
@@ -311,7 +340,11 @@ class Recall:
                 boost_enabled=use_recency or use_salience,
             )
             if not rrf_ranking:
-                return RecallResult((), embedding_degraded_reason), None
+                return RecallResult(
+                    (),
+                    embedding_degraded_reason,
+                    source_messages=() if query.sources is not None else None,
+                ), None
             rrf_scores_by_id = dict(rrf_ranking)
             candidate_fact_ids = tuple(rrf_scores_by_id)
             facts = await reader.get_facts(
@@ -343,8 +376,8 @@ class Recall:
         degraded_reason = rerank_degraded_reason or embedding_degraded_reason
         final_ids = ranked_fact_ids[:top_k]
         truncated = False
-        if query.max_evidence_chars is not None:
-            remaining = query.max_evidence_chars
+        if self._purpose is RecallPurpose.CONTEXT:
+            remaining = _MAX_CONTEXT_EVIDENCE_CHARS
             for position, fact_id in enumerate(final_ids):
                 remaining -= len(facts[fact_id].text)
                 if remaining < 0:
@@ -365,7 +398,48 @@ class Recall:
             if final_ids and erasure_token is not None and degraded_reason is None
             else None
         )
-        return RecallResult(evidence, degraded_reason, rerank_applied, truncated), usage
+        messages = None
+        sources_truncated = False
+        if query.sources is not None:
+            messages, sources_truncated = await self._source_messages(
+                evidence[: query.sources.top_k]
+            )
+        return RecallResult(
+            evidence,
+            degraded_reason,
+            rerank_applied,
+            truncated,
+            messages,
+            sources_truncated,
+        ), usage
+
+    async def _source_messages(
+        self, evidence: tuple[RecallEvidence, ...]
+    ) -> tuple[tuple[Message, ...], bool]:
+        """按最终排名与来源顺序去重，整条选取授权空间内的原文。"""
+        ids: dict[MessageId, None] = {}
+        for item in evidence:
+            for source in item.source_message_ids:
+                ids[source] = None
+                if len(ids) > _MAX_SOURCE_MESSAGES:
+                    break
+            if len(ids) > _MAX_SOURCE_MESSAGES:
+                break
+        if not ids:
+            return (), False
+        ordered = tuple(ids)[:_MAX_SOURCE_MESSAGES]
+        # 重排期间不占用数据库连接，来源消息在此期间可能已被擦除。
+        async with self._storage.session(self._space_id) as reader:
+            messages = await reader.get_messages(ordered)
+        remaining = _MAX_SOURCE_CHARS
+        selected: list[Message] = []
+        for mid in ordered:
+            message = messages.get(mid)
+            if message is None or len(message.content) > remaining:
+                continue
+            selected.append(message)
+            remaining -= len(message.content)
+        return tuple(selected), len(selected) < len(ids)
 
     async def _retrieve_candidates(
         self,

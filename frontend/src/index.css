@@ -130,23 +130,51 @@
     background-color: transparent;
   }
 
+  /* 关系图谱页：Apple 极简风 × Obsidian 全画布知识图谱（单色蓝灰双主题） */
   .graph-page {
-    @apply flex h-full min-h-0 flex-col gap-4 sm:gap-6;
-  }
-
-  .graph-layout {
-    --graph-background: var(--memory-surface);
+    --graph-background: var(--memory-background);
     --graph-node: var(--memory-accent);
+    --graph-node-muted: var(--memory-field-border);
     --graph-link: var(--memory-muted);
     --graph-text: var(--memory-muted);
     --graph-active: var(--memory-focus);
-    @apply grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[minmax(0,1fr)];
+    --graph-glass-bg: rgb(var(--memory-surface) / 76%);
+    --graph-glass-border: rgb(var(--memory-control-border) / 30%);
+    --graph-glass-inner: rgb(255 255 255 / 5%);
+    --graph-hairline: rgb(var(--memory-accent) / 14%);
+    --graph-float-shadow:
+      0 18px 48px -12px rgb(6 9 14 / 48%),
+      0 2px 10px -2px rgb(6 9 14 / 26%);
+    --graph-pill-shadow: 0 8px 24px -6px rgb(6 9 14 / 38%);
+    @apply flex h-full min-h-0 flex-col;
+  }
+
+  [data-theme='light'] .graph-page {
+    --graph-node-muted: var(--memory-border);
+    --graph-glass-bg: rgb(var(--memory-surface) / 80%);
+    --graph-glass-border: rgb(var(--memory-field-border) / 40%);
+    --graph-glass-inner: rgb(255 255 255 / 80%);
+    --graph-hairline: rgb(var(--memory-accent) / 12%);
+    --graph-float-shadow:
+      0 20px 50px -16px rgb(37 50 69 / 14%),
+      0 2px 10px -2px rgb(37 50 69 / 6%);
+    --graph-pill-shadow:
+      0 8px 24px -8px rgb(37 50 69 / 12%),
+      0 1px 3px rgb(37 50 69 / 5%);
   }
 
   .graph-workspace {
-    @apply relative h-full min-h-0 min-w-0 overflow-hidden rounded-[20px] border border-line shadow-card;
+    @apply relative h-full min-h-0 min-w-0 flex-1 overflow-hidden;
     background: rgb(var(--graph-background));
     color: rgb(var(--graph-text));
+  }
+
+  .graph-glass {
+    background: var(--graph-glass-bg);
+    border: 1px solid var(--graph-glass-border);
+    box-shadow: var(--graph-float-shadow), inset 0 1px 0 var(--graph-glass-inner);
+    backdrop-filter: blur(28px) saturate(160%);
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
   }
 
   .graph-view { @apply relative h-full min-h-0 min-w-0; background: rgb(var(--graph-background)); }
@@ -160,44 +188,196 @@
   }
   .graph-canvas:focus-visible { box-shadow: inset 0 0 0 1px rgb(var(--graph-active) / 50%); }
   .graph-canvas canvas { display: block; width: 100%; height: 100%; }
-  .graph-status { @apply pointer-events-none absolute left-5 top-4 z-10 text-[11px]; }
-  .graph-status h3 { @apply font-normal; }
 
-  .graph-toolbar {
-    @apply absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-line p-1;
-    background: rgb(var(--memory-field) / 95%);
+  .graph-status {
+    @apply pointer-events-none absolute left-5 top-5 z-10 text-xs;
   }
-  .graph-tool {
-    @apply flex h-8 w-8 items-center justify-center rounded-lg transition-colors;
-    color: rgb(var(--graph-text));
+  .graph-status h3 {
+    @apply font-medium tracking-[-0.01em] tabular-nums;
+    color: rgb(var(--memory-text) / 82%);
   }
-  .graph-tool:hover,
-  .graph-tool[aria-expanded='true'] { background: rgb(var(--memory-selected)); color: rgb(var(--graph-active)); }
-  .graph-tool:disabled { opacity: 0.4; cursor: default; }
-  .graph-settings-toggle { @apply absolute right-4 top-3 z-20; }
-  .graph-settings {
-    @apply absolute right-4 top-14 z-20 w-[240px] max-w-[calc(100%-32px)] space-y-4 overflow-y-auto rounded-xl border border-line p-4 shadow-card;
-    max-height: calc(100% - 70px);
+
+  .graph-hud-tr {
+    @apply absolute right-4 top-4 z-30 flex flex-col items-end gap-2.5;
+  }
+  .graph-settings-btn {
+    @apply grid h-9 w-9 place-items-center rounded-xl transition-[background-color,color,transform] duration-150;
+    color: rgb(var(--memory-muted));
+    box-shadow: var(--graph-pill-shadow), inset 0 1px 0 var(--graph-glass-inner);
+  }
+  .graph-settings-btn:hover {
+    background: rgb(var(--memory-selected) / 80%);
+    color: rgb(var(--memory-text));
+  }
+  .graph-settings-btn:active { transform: scale(0.95); }
+  .graph-settings-btn[aria-expanded='true'] {
+    background: rgb(var(--memory-selected));
+    color: rgb(var(--memory-text));
+  }
+
+  .graph-settings-panel {
+    @apply w-[264px] max-w-[calc(100vw-48px)] overflow-y-auto rounded-2xl p-1.5;
+    max-height: calc(100% - 76px);
+    transform-origin: top right;
+    transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .graph-settings-panel[data-open='false'] {
+    @apply pointer-events-none opacity-0;
+    transform: translateY(-6px) scale(0.97);
+  }
+
+  .graph-acc-group {
+    padding: 4px 6px 8px;
+    border-bottom: 1px solid var(--graph-hairline);
+  }
+  .graph-acc-group:last-child {
+    border-bottom: 0;
+    padding-bottom: 4px;
+  }
+  .graph-acc-trigger {
+    @apply flex w-full items-center justify-between px-1 py-1.5 text-xs font-semibold tracking-[-0.01em] text-foreground;
+  }
+  .graph-acc-chev {
+    color: rgb(var(--memory-muted));
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .graph-acc-group[data-open='false'] .graph-acc-chev {
+    transform: rotate(-90deg);
+  }
+  .graph-acc-group[data-open='false'] .graph-acc-body {
+    display: none;
+  }
+  .graph-acc-body {
+    @apply flex flex-col gap-2.5 px-1 pb-1 pt-1;
+  }
+
+  .graph-search-box {
+    @apply flex items-center gap-2 rounded-[10px] px-2.5 py-1.5 transition-colors;
+    background: rgb(var(--memory-field) / 85%);
+    border: 1px solid var(--graph-hairline);
+  }
+  .graph-search-box:focus-within {
+    border-color: rgb(var(--memory-focus) / 70%);
     background: rgb(var(--memory-surface));
+  }
+
+  .graph-ctrl-row {
+    @apply flex items-center justify-between gap-2.5 text-xs;
     color: rgb(var(--memory-muted));
   }
-  .graph-settings h3 { @apply text-xs font-medium text-foreground; }
-  .graph-settings .graph-settings-divider { @apply border-t border-line pt-3; }
-  .graph-setting-row { @apply flex items-center justify-between gap-3 text-[11px]; }
-  .graph-setting-row input { width: 115px; height: 4px; accent-color: rgb(var(--graph-active)); cursor: pointer; }
-  .graph-setting-switch { @apply flex min-h-6 select-none items-center gap-2 rounded text-left text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan; }
-  .graph-inspector {
-    @apply relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-[20px] border border-line bg-ink-800 p-5 shadow-card;
+  .graph-ctrl-row span { @apply whitespace-nowrap; }
+  .graph-setting-switch {
+    @apply inline-flex shrink-0 select-none items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan;
   }
 
-  @screen lg {
-    /* 并排面板共用图标锚点，右侧标题和提示换行不再影响空状态高度。 */
-    .graph-inspector-empty { @apply absolute inset-0; }
-    .graph-empty-state > div,
-    .graph-inspector-empty > div {
-      @apply absolute left-1/2 m-0 w-[calc(100%-3rem)] max-w-md -translate-x-1/2 py-0;
-      top: max(76px, calc(50% - 60px));
-    }
+  .graph-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 106px;
+    height: 3px;
+    border-radius: 999px;
+    background: rgb(var(--memory-border) / 52%);
+    outline: none;
+    cursor: pointer;
+  }
+  .graph-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: rgb(var(--memory-surface));
+    border: 1.5px solid rgb(var(--memory-focus));
+    box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
+    transition: transform 140ms ease;
+  }
+  .graph-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.16);
+  }
+
+  .graph-reset-link {
+    @apply self-end rounded-md px-1.5 py-0.5 text-[11px] transition-colors;
+    color: rgb(var(--memory-muted));
+  }
+  .graph-reset-link:hover {
+    color: rgb(var(--memory-text));
+    background: rgb(var(--memory-selected) / 70%);
+  }
+
+  .graph-toolbar {
+    @apply absolute bottom-4 right-4 z-20 flex items-center gap-0.5 rounded-xl p-1;
+    box-shadow: var(--graph-pill-shadow), inset 0 1px 0 var(--graph-glass-inner);
+  }
+  .graph-tool {
+    @apply flex h-[30px] w-[30px] items-center justify-center rounded-lg transition-colors;
+    color: rgb(var(--memory-muted));
+  }
+  .graph-tool:hover,
+  .graph-tool[aria-expanded='true'] {
+    background: rgb(var(--memory-selected));
+    color: rgb(var(--memory-text));
+  }
+  .graph-tool:disabled { opacity: 0.4; cursor: default; }
+
+  .graph-inspector {
+    @apply absolute bottom-[64px] right-4 top-4 z-40 flex w-[320px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-[18px];
+    transform: translateX(calc(100% + 28px));
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  }
+  .graph-inspector[data-open='true'] {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .graph-insp-head {
+    @apply flex shrink-0 items-start justify-between gap-3 px-[18px] pb-3.5 pt-[18px];
+    border-bottom: 1px solid var(--graph-hairline);
+  }
+  .graph-insp-toolbar {
+    @apply flex shrink-0 gap-1.5 px-[18px] py-2.5;
+    border-bottom: 1px solid var(--graph-hairline);
+  }
+  .graph-seg-btn {
+    @apply flex-1 rounded-[9px] px-2.5 py-1.5 text-xs font-medium transition-colors;
+    color: rgb(var(--memory-muted));
+    background: rgb(var(--memory-field) / 72%);
+    border: 1px solid var(--graph-hairline);
+  }
+  .graph-seg-btn:hover {
+    color: rgb(var(--memory-text));
+    background: rgb(var(--memory-selected) / 70%);
+  }
+  .graph-seg-btn[data-active='true'] {
+    background: rgb(var(--memory-selected));
+    color: rgb(var(--memory-text));
+    border-color: rgb(var(--memory-control-border) / 65%);
+  }
+  .graph-insp-body {
+    @apply flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3.5 pb-4 pt-3;
+  }
+  .graph-rel-item {
+    @apply rounded-xl px-3 py-2.5 transition-colors;
+    background: rgb(var(--memory-field) / 56%);
+    border: 1px solid transparent;
+  }
+  .graph-rel-item:hover {
+    background: rgb(var(--memory-field) / 92%);
+    border-color: var(--graph-hairline);
+  }
+  .graph-rel-pred {
+    @apply mx-1 inline-block rounded-[5px] px-1.5 text-[11px] font-medium;
+    color: rgb(var(--memory-focus));
+    background: rgb(var(--memory-accent) / 13%);
+  }
+  .graph-rel-jump {
+    @apply text-foreground underline underline-offset-[3px] transition-colors;
+    text-decoration-color: rgb(var(--memory-muted) / 38%);
+  }
+  .graph-rel-jump:hover {
+    color: rgb(var(--memory-focus));
+    text-decoration-color: rgb(var(--memory-focus));
   }
 
   .fact-blue-tag {
@@ -223,7 +403,7 @@
   }
 
   .timeline-rail {
-    background-color: rgb(var(--memory-control-border) / 40%);
+    background-color: rgb(var(--memory-control-border) / 60%);
   }
 
   .timeline-diff {
@@ -242,35 +422,185 @@
   }
 
   .switch-track {
-    @apply relative h-6 w-10 shrink-0 rounded-full border border-control-line bg-ink-700 transition-colors;
+    @apply relative h-[22px] w-[38px] shrink-0 rounded-full border-0 transition-colors;
+    background: rgb(42 54 70);
   }
 
   .switch-thumb {
-    @apply absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full border transition-transform duration-150 motion-reduce:transition-none;
-    background: rgb(var(--memory-switch-thumb));
-    border-color: rgb(var(--memory-switch-thumb-border));
+    @apply absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none;
+    background: rgb(241 245 249);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+  }
+
+  [role='switch']:active .switch-thumb {
+    width: 21px;
   }
 
   [role='switch'][aria-checked='true'] .switch-track {
-    @apply border-brand-cyan/70 bg-action-hover;
+    background: rgb(104 130 166);
   }
 
   [role='switch'][aria-checked='true'] .switch-thumb {
-    @apply translate-x-4;
+    transform: translateX(16px);
   }
 
-  [data-theme='light'] [role='switch'][aria-checked='true'] .switch-track {
-    background: rgb(var(--memory-focus));
-    border-color: rgb(var(--memory-focus));
+  [role='switch'][aria-checked='true']:active .switch-thumb {
+    transform: translateX(13px);
   }
-  [data-theme='light'] [role='switch'][aria-checked='true'] .switch-thumb {
+
+  [data-theme='light'] .switch-track {
+    background: rgb(212 221 234);
+  }
+  [data-theme='light'] .switch-thumb {
     background: rgb(255 255 255);
-    border-color: rgb(237 240 245);
+  }
+  [data-theme='light'] [role='switch'][aria-checked='true'] .switch-track {
+    background: rgb(85 109 142);
   }
 
   .graph-setting-switch .switch-track { @apply h-[18px] w-8; }
-  .graph-setting-switch .switch-thumb { @apply h-3 w-3; }
+  .graph-setting-switch .switch-thumb { @apply h-3.5 w-3.5; }
+  [role='switch'].graph-setting-switch:active .switch-thumb { width: 16px; }
   [role='switch'][aria-checked='true'].graph-setting-switch .switch-thumb { transform: translateX(14px); }
+  [role='switch'][aria-checked='true'].graph-setting-switch:active .switch-thumb { transform: translateX(12px); }
+
+  /* 记忆问答页：极简对话消息流 + 气泡内置参考记忆尾注 */
+  .ask-chat-page {
+    --ask-hairline: rgb(var(--memory-accent) / 14%);
+    @apply relative flex h-full min-h-0 flex-1 flex-col;
+  }
+
+  [data-theme='light'] .ask-chat-page {
+    --ask-hairline: rgb(var(--memory-accent) / 12%);
+  }
+
+  .ask-thread-scroll {
+    @apply min-h-0 flex-1 overflow-y-auto px-1 pb-28 pt-2;
+  }
+
+  .ask-thread {
+    @apply mx-auto flex w-full max-w-[760px] flex-col gap-7;
+  }
+
+  .ask-user-bubble {
+    @apply max-w-[82%] whitespace-pre-wrap break-words rounded-[20px] rounded-br-[6px] px-4 py-3 text-[14.5px] leading-[1.65] text-foreground;
+    background: rgb(var(--memory-selected));
+    border: 1px solid rgb(var(--memory-control-border) / 36%);
+  }
+
+  .ask-ai-bubble {
+    @apply w-fit max-w-[88%] overflow-hidden rounded-[20px] rounded-bl-[6px] text-foreground;
+    background: rgb(var(--memory-surface));
+    border: 1px solid rgb(var(--memory-border) / 52%);
+  }
+
+  .ask-ai-text {
+    @apply whitespace-pre-wrap break-words px-[18px] py-3.5 text-[15px] leading-[1.78] tracking-[-0.005em] text-foreground;
+  }
+
+  .ask-ref-footer {
+    border-top: 1px solid var(--ask-hairline);
+    background: rgb(var(--memory-field) / 38%);
+  }
+
+  .ask-ref-footer-solo {
+    background: rgb(var(--memory-field) / 22%);
+  }
+
+  .ask-ref-toggle {
+    @apply flex w-full items-center justify-between gap-3 px-[18px] py-2.5 text-left text-xs text-ghost transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-cyan;
+  }
+
+  .ask-ref-list {
+    @apply flex flex-col;
+    border-top: 1px solid var(--ask-hairline);
+  }
+
+  .ask-ref-row {
+    border-bottom: 1px solid var(--ask-hairline);
+  }
+
+  .ask-ref-row:last-child {
+    border-bottom: 0;
+  }
+
+  .ask-ref-item {
+    @apply flex w-full items-start gap-3 px-[18px] py-3 text-left transition-colors hover:bg-selected/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-cyan;
+  }
+
+  .ask-composer-wrap {
+    @apply pointer-events-none sticky bottom-0 left-0 right-0 z-20 -mx-1 pt-5;
+    background: linear-gradient(to top, rgb(var(--memory-background)) 72%, transparent);
+  }
+
+  .ask-composer-form {
+    @apply pointer-events-auto mx-auto w-full max-w-[760px];
+  }
+
+  .ask-composer {
+    @apply flex items-end gap-2 rounded-[24px] py-2 pl-4 pr-2;
+    background: rgb(var(--memory-surface) / 84%);
+    border: 1px solid rgb(var(--memory-field-border) / 52%);
+    box-shadow: var(--memory-card-shadow);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+  }
+
+  .ask-composer-input {
+    @apply max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] leading-[1.55] text-foreground outline-none placeholder:text-ghost/65;
+  }
+
+  /* 检索加载态：无框微光扫过文字 */
+  .ask-shimmer-loading {
+    @apply inline-flex items-center gap-2 px-1 py-1.5 text-[13.5px] font-medium;
+  }
+
+  .ask-shimmer-dot,
+  .ask-stream-cursor {
+    @apply inline-block h-[7px] w-[7px] rounded-full;
+    background: rgb(var(--memory-focus));
+    animation: ask-pulse-soft 1.3s ease-in-out infinite;
+  }
+
+  .ask-stream-cursor {
+    @apply ml-1.5 align-middle;
+  }
+
+  .ask-shimmer-text {
+    background: linear-gradient(
+      90deg,
+      rgb(var(--memory-muted) / 55%) 0%,
+      rgb(var(--memory-text)) 48%,
+      rgb(var(--memory-muted) / 55%) 100%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: ask-text-shimmer 2.1s linear infinite;
+  }
+
+  .ask-empty-bubble {
+    @apply inline-flex items-center rounded-[20px] rounded-bl-[6px] px-[18px] py-3.5 text-sm text-ghost;
+    background: rgb(var(--memory-surface));
+    border: 1px solid rgb(var(--memory-border) / 52%);
+  }
+
+  .ask-error-bubble {
+    @apply inline-flex items-center gap-2 rounded-[18px] rounded-bl-[6px] px-4 py-3 text-[13px] text-brand-rose;
+    background: rgb(var(--memory-rose) / 8%);
+    border: 1px solid rgb(var(--memory-rose) / 28%);
+  }
+
+  @keyframes ask-text-shimmer {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
+
+  @keyframes ask-pulse-soft {
+    0%, 100% { opacity: 0.35; transform: scale(0.88); }
+    50% { opacity: 1; transform: scale(1.08); }
+  }
 
   /* 日期文字单独按 ISO 格式显示；透明的原生控件保留日历选择与键盘操作。 */
   .ask-date-input::-webkit-calendar-picker-indicator {
@@ -317,7 +647,7 @@
     box-shadow: inset 0 0 0 1px rgb(var(--memory-control-border) / 75%);
   }
 
-  /* 总览统计卡（C2 柔光色晕 + 点击左右 180° 3D 翻转） */
+  /* 总览统计卡（C1-B 极简磨砂 + 点击顺向 360° 3D 翻转） */
   .stat-flip-scene {
     perspective: 900px;
     transition: transform 180ms ease-out;
@@ -344,25 +674,17 @@
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
     border-radius: 20px;
-    border: 1px solid rgb(var(--memory-border) / 65%);
+    border: 1px solid rgb(var(--memory-border) / 62%);
+    background: rgb(var(--memory-surface));
     box-shadow: var(--memory-card-shadow);
     overflow: hidden;
   }
   .stat-flip-front {
     transform: rotateY(0deg);
-    background:
-      radial-gradient(180px 110px at 0% 0%, rgb(var(--stat-tone) / 13%) 0%, transparent 72%),
-      rgb(var(--memory-surface));
   }
   .stat-flip-back {
     transform: rotateY(180deg);
-    background:
-      radial-gradient(180px 110px at 100% 100%, rgb(var(--stat-tone) / 14%) 0%, transparent 72%),
-      rgb(var(--memory-surface));
-  }
-  .stat-flip-ico {
-    background: rgb(var(--stat-tone) / 14%);
-    color: rgb(var(--stat-tone));
+    border-color: rgb(var(--memory-control-border) / 60%);
   }
   .stat-flip-accent {
     color: rgb(var(--stat-tone));
@@ -370,11 +692,262 @@
   .stat-flip-bar {
     background: rgb(var(--stat-tone));
   }
+
+  /* 会话记录页：固定双栏工作台，支持放大右侧对话区收起左侧会话列表 */
+  .conversations-workspace {
+    display: flex;
+    gap: 16px;
+    width: 100%;
+    min-height: 0;
+    transition: gap 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .conversations-workspace[data-expanded='true'] {
+    gap: 0;
+  }
+
+  .conversations-list-pane {
+    width: 332px;
+    flex-shrink: 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    transition:
+      width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 200ms ease,
+      border-color 200ms ease;
+  }
+
+  .conversations-workspace[data-expanded='true'] .conversations-list-pane {
+    width: 0;
+    opacity: 0;
+    border-color: transparent;
+    pointer-events: none;
+  }
+
+  .conversations-list-inner {
+    min-width: 330px;
+  }
+
+  .conversations-reader-pane {
+    position: relative;
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .conversation-pill {
+    @apply inline-flex items-center whitespace-nowrap rounded-[7px] px-[9px] py-[2px] text-[11px] font-medium leading-[1.45] tabular-nums;
+  }
+
+  .conversation-pill-msg {
+    background: rgb(var(--memory-field) / 92%);
+    color: rgb(var(--memory-muted));
+    border: 1px solid rgb(var(--memory-border) / 55%);
+  }
+
+  .conversation-pill-mem {
+    background: rgb(156 177 207 / 14%);
+    color: rgb(186 205 230);
+    border: 1px solid rgb(156 177 207 / 28%);
+  }
+
+  [data-theme='light'] .conversation-pill-mem {
+    background: rgb(229 237 248);
+    color: rgb(62 84 114);
+    border: 1px solid rgb(196 211 232);
+  }
+
+  [aria-current='true'] .conversation-pill-msg {
+    background: rgb(var(--memory-surface) / 72%);
+  }
+
+  .fact-list-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 68px;
+  }
+
+  @media (max-width: 820px) {
+    .conversations-workspace {
+      flex-direction: column;
+      gap: 16px;
+      height: auto !important;
+    }
+    .conversations-list-pane {
+      width: 100%;
+      max-height: 280px;
+    }
+    .conversations-workspace[data-expanded='true'] .conversations-list-pane {
+      display: none;
+    }
+    .conversations-list-inner {
+      min-width: 0;
+    }
+    .conversations-reader-pane {
+      width: 100%;
+      flex: 1 1 auto;
+    }
+  }
+  .profile-pill {
+    @apply inline-flex max-w-full items-center gap-2.5 rounded-[18px] border border-line/80 bg-ink-800 px-4 py-2 text-left text-sm leading-relaxed text-slate-100;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 200ms ease,
+      background-color 200ms ease,
+      box-shadow 220ms ease;
+    animation: profile-pill-in 480ms cubic-bezier(0.22, 1, 0.36, 1) var(--pill-delay, 0ms) both;
+  }
+
+  .profile-pill:hover {
+    border-color: rgb(var(--memory-accent) / 80%);
+    background-color: rgb(var(--memory-field) / 85%);
+    transform: translateY(-2px) scale(1.012);
+    box-shadow: 0 8px 22px rgb(8 11 16 / 18%);
+  }
+
+  [data-theme='light'] .profile-pill:hover {
+    box-shadow: 0 8px 22px rgb(67 87 119 / 10%);
+  }
+
+  .profile-pill[data-active='true'] {
+    border-color: rgb(var(--memory-accent));
+    background-color: rgb(var(--memory-selected));
+  }
+
+  .profile-refresh-btn {
+    @apply inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-transparent bg-transparent px-3.5 text-sm font-medium text-ghost;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .profile-refresh-btn:hover:not(:disabled) {
+    background-color: rgb(var(--memory-selected) / 85%);
+    color: rgb(var(--memory-text));
+  }
+
+  .profile-refresh-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .profile-refresh-btn:disabled {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .profile-refresh-btn[data-state='done'] {
+    background-color: rgb(var(--memory-mint) / 12%);
+    color: rgb(var(--memory-mint));
+  }
+
+  .profile-refresh-icon {
+    transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .profile-refresh-btn:hover:not(:disabled) .profile-refresh-icon {
+    transform: rotate(75deg);
+  }
+
+  .profile-refresh-check {
+    color: rgb(var(--memory-mint));
+    animation: profile-check-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  @keyframes profile-check-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.4);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes profile-pill-in {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .profile-popover {
+    background-color: rgb(var(--memory-surface) / 90%);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    box-shadow: 0 24px 60px rgb(8 11 16 / 42%), 0 2px 10px rgb(8 11 16 / 20%);
+    animation: profile-popover-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-theme='light'] .profile-popover {
+    background-color: rgb(var(--memory-surface) / 92%);
+    box-shadow: 0 24px 60px rgb(67 87 119 / 16%), 0 2px 10px rgb(67 87 119 / 6%);
+  }
+
+  .profile-popover::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    left: 24px;
+    width: 10px;
+    height: 10px;
+    background-color: rgb(var(--memory-surface));
+    border-left: 1px solid rgb(var(--memory-border));
+    border-top: 1px solid rgb(var(--memory-border));
+    transform: rotate(45deg);
+  }
+
+  .profile-popover[data-align='right']::before {
+    left: auto;
+    right: 24px;
+  }
+
+  .profile-popover[data-placement='top']::before {
+    top: auto;
+    bottom: -6px;
+    border-left: 0;
+    border-top: 0;
+    border-right: 1px solid rgb(var(--memory-border));
+    border-bottom: 1px solid rgb(var(--memory-border));
+  }
+
+  @keyframes profile-popover-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97) translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stat-flip-inner {
+  .stat-flip-inner,
+  .conversations-workspace,
+  .conversations-list-pane,
+  .profile-pill,
+  .profile-refresh-btn,
+  .profile-refresh-icon,
+  .graph-settings-panel,
+  .graph-acc-chev,
+  .graph-inspector {
     transition-duration: 0.01ms !important;
+  }
+  .profile-popover,
+  .profile-pill,
+  .profile-refresh-check,
+  .ask-shimmer-dot,
+  .ask-stream-cursor,
+  .ask-shimmer-text {
+    animation: none !important;
+  }
+  .ask-shimmer-text {
+    color: rgb(var(--memory-muted));
   }
 }
 
@@ -383,8 +956,7 @@
   html[data-theme-transition] body,
   html[data-theme-transition] #root :where(div, span, p, h1, h2, h3, h4, h5, h6, header, aside, main, section, form, button, a, label, input, textarea, select, table, thead, tbody, tr, th, td, ul, li, details, summary) {
     transition: background-color 200ms ease-out, color 200ms ease-out,
-      border-color 200ms ease-out, box-shadow 200ms ease-out, text-shadow 200ms ease-out,
-      transform 200ms ease-out, opacity 200ms ease-out !important;
+      border-color 200ms ease-out !important;
   }
 
   html[data-theme-transition] #root .theme-toggle-thumb {

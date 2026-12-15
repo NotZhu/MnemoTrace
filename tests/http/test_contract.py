@@ -1,6 +1,7 @@
 """验证 HTTP 骨架对外公开的契约。"""
 
 import asyncio
+import json
 import socket
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import psycopg
 import pytest
+from fastapi import Request
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient, RemoteProtocolError, Response
 from starlette.types import Message as ASGIMessage
@@ -45,7 +47,9 @@ from mnemotrace.server.dependencies import (
     profile_refresh_submitter,
 )
 from mnemotrace.server.health import readiness_check
+from mnemotrace.server.mcp.access import AuthorizedMcpRequest
 from mnemotrace.server.mcp.settings import MCP_TOOLS
+from mnemotrace.server.mcp.tools import RecallInput, _recall
 from mnemotrace.server.settings import Settings
 from mnemotrace.server.v1.memories import _AnswerStreamingResponse
 from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
@@ -335,7 +339,7 @@ async def test_openapi_routes_and_operation_ids(
             "get": "getSession",
             "delete": "deleteSession",
         },
-        "/v1/spaces/{space_id}/sessions/{session_id}/remember": {"post": "remember"},
+        "/v1/spaces/{space_id}/remember": {"post": "remember"},
         "/v1/spaces/{space_id}/sessions/{session_id}/messages": {
             "get": "listSessionMessages"
         },
@@ -346,6 +350,7 @@ async def test_openapi_routes_and_operation_ids(
         },
         "/v1/spaces/{space_id}/recall": {"post": "recall"},
         "/v1/spaces/{space_id}/answer": {"post": "answer"},
+        "/v1/spaces/{space_id}/graph": {"get": "getGraph"},
         "/v1/spaces/{space_id}/facts": {"get": "listFacts"},
         "/v1/spaces/{space_id}/timeline": {"get": "listTimeline"},
         "/v1/spaces/{space_id}/facts/{fact_id}": {
@@ -380,6 +385,7 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     assert account["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/AccountResponse"
     }
+    session_pattern = "^[A-Za-z0-9_-]{1,128}$"
     resource_pattern = "^[0-9a-f]{32}$"
     assert schemas["AccountResponse"]["required"] == ["owner_id", "default_space_id"]
     assert (
@@ -394,13 +400,24 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         for operation in path.values():
             for parameter in operation.get("parameters", ()):
                 if parameter["in"] == "path":
-                    assert parameter["schema"]["pattern"] == resource_pattern
+                    assert parameter["schema"]["pattern"] == (
+                        session_pattern
+                        if parameter["name"] == "session_id"
+                        else resource_pattern
+                    )
+    request = schemas["RememberRequest"]
+    assert request["required"] == ["messages"]
+    assert request["additionalProperties"] is False
+    assert any(
+        item.get("pattern") == session_pattern
+        for item in request["properties"]["session_id"]["anyOf"]
+    )
     operation_list = spec["paths"]["/v1/spaces/{space_id}/operations"]["get"]
     session_filter = next(
         item for item in operation_list["parameters"] if item["name"] == "session_id"
     )
     assert any(
-        item.get("pattern") == resource_pattern
+        item.get("pattern") == session_pattern
         for item in session_filter["schema"]["anyOf"]
     )
     assert set(schemas["ProfileData"]["required"]) == {
@@ -469,9 +486,14 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     assert "rerank" not in recall_request["required"]
     assert "rerank_applied" in schemas["RecallResponse"]["required"]
     assert "truncated" in schemas["RecallResponse"]["required"]
-    budget = recall_request["properties"]["max_evidence_chars"]["anyOf"]
-    assert any(item == {"type": "integer", "minimum": 1} for item in budget)
-    assert "max_evidence_chars" not in recall_request["required"]
+    assert {"source_messages", "source_messages_truncated"} <= set(
+        schemas["RecallResponse"]["required"]
+    )
+    for name in ("RecallRequest", "AnswerRequest"):
+        fields = schemas[name]["properties"]
+        assert fields["include_source_messages"]["default"] is False
+        assert fields["source_top_k"]["default"] == 3
+        assert {"max_evidence_chars", "max_source_chars"}.isdisjoint(fields)
     labels = schemas["RecallFilterRequest"]["properties"]["labels"]["items"]
     assert "technology" in labels["enum"]
     fact_list = spec["paths"]["/v1/spaces/{space_id}/facts"]["get"]
@@ -502,9 +524,7 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         "path",
         "code",
     }
-    remember = spec["paths"]["/v1/spaces/{space_id}/sessions/{session_id}/remember"][
-        "post"
-    ]
+    remember = spec["paths"]["/v1/spaces/{space_id}/remember"]["post"]
     assert any(
         item["name"] == "Idempotency-Key"
         and item["in"] == "header"
@@ -694,7 +714,7 @@ async def test_resource_locations_and_injected_dependencies() -> None:
         operations.list.return_value = ((1, operation),)
         operations.list_fact_changes.return_value = (operation, ())
         accepted = await client.post(
-            f"{session_path}/remember",
+            f"{space_path}/remember",
             headers={"Idempotency-Key": "synthetic-key"},
             json={"messages": [{"role": "user", "content": "合成原文"}]},
         )
@@ -761,7 +781,7 @@ async def test_remember_maps_submission_failures(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.post(
-            f"{space_path}/sessions/{'b' * 32}/remember",
+            f"{space_path}/remember",
             headers={"Idempotency-Key": "synthetic-key"},
             json={"messages": [{"role": "user", "content": "合成原文"}]},
         )
@@ -830,7 +850,7 @@ async def test_validation_reports_safe_field_locations() -> None:
         ),
         (
             "POST",
-            f"/v1/spaces/{'a' * 32}/sessions/{'b' * 32}/remember",
+            f"/v1/spaces/{'a' * 32}/remember",
             rb'{"messages":[{"role":"user","content":"\ud800"}]}',
             "/messages/0/content",
         ),
@@ -841,6 +861,7 @@ async def test_http_text_rejects_unpaired_surrogates(
 ) -> None:
     """JSON 解码后无法表示为 UTF-8 的文本在 HTTP 装配层统一失败。"""
     app = create_app(Settings(RuntimeSettings("dbname=unused")))
+    app.dependency_overrides[operation_access] = lambda: AsyncMock()
     app.dependency_overrides[authenticated_owner] = lambda: "synthetic-owner"
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -889,6 +910,126 @@ async def test_answer_stream_closes_when_client_disconnects_during_send() -> Non
         timeout=2,
     )
     assert closed
+
+
+@pytest.mark.anyio
+async def test_only_context_endpoints_clip_fact_prefix() -> None:
+    """同一批事实，HTTP 检索保留全部，问答和 MCP 仅返回可放入上下文的前缀。"""
+    storage = FakeStorage()
+    space = Space(SpaceId("a" * 32), "owner", "合成空间", 10.0)
+    await storage.create_space(space)
+    subject = Entity(space.id, "用户")
+    facts = tuple(
+        Fact(
+            id=FactId(key * 32),
+            space_id=space.id,
+            subject=EntityRef(subject.id),
+            predicate=Predicate("偏好"),
+            object=LiteralValue(key),
+            text="合成档案".ljust(6000, key),
+            valid_at=None,
+            invalid_at=None,
+            recorded_at=10.0,
+            expired_at=None,
+            source=Source.MANUAL,
+            provenance=(),
+            labels=(),
+            sensitive=False,
+        )
+        for key in "abc"
+    )
+    async with storage.session(space.id, write=True) as writer:
+        await writer.upsert_entity(subject)
+        await writer.save_facts(facts, changed_at=10.0)
+    app = create_app(
+        Settings(RuntimeSettings("dbname=unused")), clock=FakeClock(at=20.0)
+    )
+    app.dependency_overrides[authorized_storage] = lambda: storage
+    app.state.embedder = FakeEmbedder()
+    path = f"/v1/spaces/{space.id.value}"
+    query = {"query": "合成档案", "include_source_messages": True}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        all_facts = (await client.post(f"{path}/recall", json=query)).json()
+        answer = await client.post(f"{path}/answer", json=query)
+    assert len(all_facts["evidence"]) == 3 and not all_facts["truncated"]
+    expected = all_facts | {"evidence": all_facts["evidence"][:2], "truncated": True}
+    assert json.loads(answer.text.splitlines()[1].removeprefix("data: ")) == expected
+    call = AuthorizedMcpRequest(
+        request=Request({"type": "http", "app": app}),
+        owner_id="owner",
+        space_id=space.id,
+        storage=MagicMock(wraps=storage),
+        operations=MagicMock(),
+        tools=frozenset({"recall"}),
+        instructions=None,
+    )
+    mcp = await _recall(call, RecallInput.model_validate(query))
+    assert mcp.model_dump(mode="json") == expected
+
+
+@pytest.mark.anyio
+async def test_graph_query_contract() -> None:
+    """查询边界与实体关系的有效时间使用相同参考时刻。"""
+    space = Space(SpaceId("a" * 32), "synthetic-owner", "关系", 1.0)
+    storage = FakeStorage()
+    await storage.create_space(space)
+    subject, target = Entity(space.id, "甲"), Entity(space.id, "乙")
+    relation = Fact(
+        id=FactId("b" * 32),
+        space_id=space.id,
+        subject=EntityRef(subject.id),
+        predicate=Predicate("认识"),
+        object=EntityRef(target.id),
+        text="甲认识乙",
+        valid_at=10.0,
+        invalid_at=None,
+        recorded_at=10.0,
+        expired_at=None,
+        provenance=(),
+        labels=(),
+        sensitive=False,
+        source=Source.MANUAL,
+    )
+    async with storage.session(space.id, write=True) as writer:
+        await writer.upsert_entity(subject)
+        await writer.upsert_entity(target)
+        await writer.save_facts(
+            (
+                relation,
+                replace(
+                    relation,
+                    id=FactId("c" * 32),
+                    valid_at=None,
+                    invalid_at=10.0,
+                    expired_at=10.0,
+                ),
+            ),
+            changed_at=10.0,
+        )
+    app = create_app(
+        Settings(RuntimeSettings("dbname=unused")), clock=FakeClock(at=10.0)
+    )
+    app.dependency_overrides[authorized_storage] = lambda: storage
+    path = f"/v1/spaces/{space.id.value}/graph"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for invalid in (
+            "limit=0",
+            "limit=121",
+            "state=other",
+            "other=1",
+            "q=%20",
+            "q=" + "x" * 257,
+            "include_sensitive=bad",
+        ):
+            assert (await client.get(f"{path}?{invalid}")).status_code == 422
+        assert (await client.get(path)).json()["edges"][0]["status"] == "current"
+        history = (await client.get(path + "?state=history")).json()
+        assert [e["status"] for e in history["edges"]] == ["history"]
+        assert history["evaluated_at"] == "1970-01-01T00:00:10Z"
 
 
 @pytest.mark.anyio
@@ -988,10 +1129,46 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
             other.id.value,
         }
         assert all(entry["valid_at"] == item["valid_at"] for entry in evidence)
+        assert recalled.json()["source_messages"] is None
+        options = {
+            "query": "旧档案",
+            "as_of": as_of,
+            "track_usage": False,
+            "include_source_messages": True,
+        }
+        for endpoint in ("recall", "answer"):
+            for fields in (
+                {"source_top_k": 3},
+                {"include_source_messages": False, "source_top_k": 5},
+            ):
+                rejected = await client.post(
+                    f"{path}/{endpoint}", json={"query": "旧档案", **fields}
+                )
+                _assert_problem(rejected, 422, "invalid_request")
+            accepted = await client.post(
+                f"{path}/{endpoint}", json=options | {"top_k": 1, "source_top_k": 100}
+            )
+            assert accepted.status_code == 200, accepted.text
+
+        expanded = await client.post(f"{path}/recall", json=options)
+        assert expanded.json()["source_messages"] == [original.json()]
+        assert expanded.json()["evidence"] == evidence
+        for invalid in (
+            {"source_top_k": 0},
+            {"source_top_k": 101},
+            {"max_source_chars": 8000},
+            {"max_evidence_chars": 600},
+            {"source_top_k": True},
+            {"include_source_messages": "true"},
+        ):
+            for endpoint in ("recall", "answer"):
+                assert (
+                    await client.post(f"{path}/{endpoint}", json=options | invalid)
+                ).status_code == 422
 
         answered = await client.post(
             f"{path}/answer",
-            json={"query": "旧档案", "as_of": as_of, "track_usage": False},
+            json=options,
         )
         assert answered.status_code == 200
         assert answered.headers["content-type"].startswith("text/event-stream")
@@ -1002,6 +1179,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
             if block.strip()
         ]
         assert frames[0][0] == "event: evidence"
+        assert json.loads(frames[0][1].removeprefix("data: ")) == expanded.json()
         assert frames[-1][0] == "event: done"
         assert '"answer_status":"model_not_configured"' in frames[-1][1]
 

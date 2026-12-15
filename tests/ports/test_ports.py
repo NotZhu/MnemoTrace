@@ -8,9 +8,14 @@ from typing import assert_type, cast
 import pytest
 
 from mnemotrace import Memory
+from mnemotrace.application.operations import ErasedWrite
 from mnemotrace.application.profile import read_visible_profile
 from mnemotrace.application.salience import reinforce_context_facts
-from mnemotrace.application.sessions import create_session, create_session_registration
+from mnemotrace.application.sessions import (
+    create_session,
+    create_session_registration,
+    resolve_session,
+)
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.enums import ProfileGroup, Role, Source
 from mnemotrace.domain.fact import Fact
@@ -182,6 +187,29 @@ def test_ports_smoke() -> None:
     asyncio.run(exercise(write=False))
 
 
+def test_resolve_session_skips_used_ids_and_preserves_erasure() -> None:
+    """生成的会话标识不得碰撞已擦除或仍在使用的业务会话。"""
+
+    async def exercise() -> None:
+        storage = FakeStorage()
+        await storage.create_space(_SPACE)
+        ids = FakeIdGenerator()
+        async with storage.session(_SPACE.id, write=True) as writer:
+            erased, active = SessionId("session-0"), SessionId("session-1")
+            assert await resolve_session(writer, erased, ids) == erased
+            await writer.delete_session_data(erased)
+            with pytest.raises(ErasedWrite):
+                await resolve_session(writer, erased, ids)
+            await writer.register_session(active)
+            assert await resolve_session(writer, active, ids) == active
+            assert await resolve_session(writer, None, ids) == SessionId("session-2")
+            await writer.purge_space()
+            with pytest.raises(ErasedWrite):
+                await resolve_session(writer, active, ids)
+
+    asyncio.run(exercise())
+
+
 def test_session_pagination_uses_controlled_time_and_unique_ids() -> None:
     """新会话排在前面，同一时刻登记的会话按标识排序。"""
 
@@ -207,6 +235,32 @@ def test_session_pagination_uses_controlled_time_and_unique_ids() -> None:
             (page_three,) = await reader.list_sessions(after=page_two, limit=1)
             assert (page_one, page_two, page_three) == (latest, first, second)
             assert not await reader.list_sessions(after=page_three, limit=1)
+
+        # 写入消息与关联事实后，会话读取应返回首条用户消息预览、消息数与去重记忆数。
+        first_msg = Message(
+            MessageId("m1"), _SPACE.id, first_id, Role.ASSISTANT, "开场白", None, 21.0
+        )
+        user_msg = Message(
+            MessageId("m2"), _SPACE.id, first_id, Role.USER, "偏好浅烘手冲咖啡", None, 22.0
+        )
+        fact = replace(
+            _FACT, provenance=(first_msg.id, user_msg.id), source=Source.EXTRACTED
+        )
+        async with storage.session(_SPACE.id, write=True) as writer:
+            await writer.append_messages((first_msg, user_msg))
+            await writer.upsert_entity(_SUBJECT)
+            await writer.save_facts((fact,), changed_at=22.0)
+        async with storage.session(_SPACE.id) as reader:
+            hydrated = await reader.get_session(first_id)
+            assert hydrated is not None
+            assert hydrated.preview == "偏好浅烘手冲咖啡"
+            assert hydrated.message_count == 2
+            assert hydrated.fact_count == 1
+            empty = await reader.get_session(second_id)
+            assert empty is not None
+            assert empty.preview is None
+            assert empty.message_count == 0
+            assert empty.fact_count == 0
 
     asyncio.run(exercise())
 

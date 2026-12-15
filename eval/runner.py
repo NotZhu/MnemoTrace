@@ -24,6 +24,7 @@ from .contracts import (
 )
 from .http import Chat, Http
 from .mnemotrace import validate_history
+from .mnemotrace_contract import MAX_QUERY_CHARS
 from .reader import Reader
 from .results.artifacts import IngestRecord, Manifest, Store, run_id
 from .results.provenance import code_fingerprint, source_commit
@@ -34,11 +35,7 @@ from .spaces import RunSpaces
 
 def reader_for(config: Config) -> Reader:
     """用配置的输出余量计算可供提示词使用的窗口。"""
-    return Reader(
-        config.tokenizer,
-        config.evidence_tokens,
-        config.reader_context_tokens - config.reader.max_output_tokens,
-    )
+    return Reader.from_config(config)
 
 
 def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, ...]:
@@ -53,7 +50,7 @@ def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, .
     full_context = ""
     verified: set[str] = set()
     for case in selected:
-        if "mnemotrace" in config.backends and len(case.query.text) > 4096:
+        if "mnemotrace" in config.backends and len(case.query.text) > MAX_QUERY_CHARS:
             raise EvaluationError(f"题目 {case.id} 超出 MnemoTrace 查询字符上限")
         if case.history_id not in verified:
             try:

@@ -14,8 +14,11 @@ from mnemotrace import (
     RecallFilters,
     RecallQuery,
     RecallResult,
+    SourceOptions,
 )
 from mnemotrace.application.recall import (
+    Recall,
+    RecallPurpose,
     _candidates_within_boost,
     _channel_candidate_limit,
     _graph_edge_budget,
@@ -24,9 +27,10 @@ from mnemotrace.application.recall import (
     _score_with_boosts,
 )
 from mnemotrace.domain.entity import Entity
-from mnemotrace.domain.enums import Source
+from mnemotrace.domain.enums import Role, Source
 from mnemotrace.domain.fact import Fact
-from mnemotrace.domain.ids import FactId, SpaceId
+from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
+from mnemotrace.domain.message import Message
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
@@ -585,7 +589,7 @@ def test_recall_query_normalizes_text_and_uses_default_options() -> None:
     assert query.graph is None
     assert not query.prefer_recent
     assert query.filters is None
-    assert query.max_evidence_chars is None
+    assert query.sources is None
 
 
 @pytest.mark.parametrize(
@@ -753,12 +757,21 @@ def test_recall_returns_empty_evidence_for_no_hits() -> None:
     asyncio.run(exercise())
 
 
-def test_character_budget_keeps_a_complete_reranked_prefix_and_tracks_only_that_prefix() -> (
-    None
-):
-    """按 Unicode 码点裁切重排结果，超限后保留证据顺序。"""
+@pytest.mark.parametrize(
+    ("first_size", "top_k", "count", "truncated"),
+    [
+        (12_000, 1, 1, False),
+        (12_001, 3, 0, True),
+        (11_998, 3, 1, True),
+        (11_990, 3, 3, False),
+    ],
+)
+def test_context_budget_keeps_and_tracks_reranked_prefix(
+    first_size: int, top_k: int, count: int, truncated: bool
+) -> None:
+    """按 Unicode 码点保留完整前缀，不越过放不下的事实。"""
     storage = FakeStorage()
-    first = _fact("b", "预算 甲🙂")
+    first = _fact("b", "预算".ljust(first_size, "🙂"))
     second = _fact("c", "预算 第二条更长")
     last = _fact("a", "预算")
 
@@ -769,7 +782,8 @@ def test_character_budget_keeps_a_complete_reranked_prefix_and_tracks_only_that_
             scores = {first.id: 0.9, second.id: 0.8, last.id: 0.7}
             return tuple((fact_id, scores[fact_id]) for fact_id, _ in documents)
 
-    reader = Memory.for_recall(
+    reader = Recall(
+        purpose=RecallPurpose.CONTEXT,
         space_id=_SPACE.id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -783,33 +797,84 @@ def test_character_budget_keeps_a_complete_reranked_prefix_and_tracks_only_that_
             await writer.upsert_entity(_SUBJECT)
             await writer.save_facts((last, first, second), changed_at=10.0)
         order = (first.id, second.id, last.id)
-        assert len(first.text) == 5
-        for top_k, budget, expected, truncated in (
-            (3, None, order, False),
-            (3, 5, order[:1], True),
-            (3, 5 + len(last.text), order[:1], True),
-            (3, 4, (), True),
-            (3, sum(len(item.text) for item in (first, second, last)), order, False),
-            (1, 5, order[:1], False),
-        ):
-            result, usage = await reader.recall_with_usage(
-                RecallQuery(
-                    "预算", rerank=True, top_k=top_k, max_evidence_chars=budget
-                ),
-                track_usage=True,
-            )
-            assert result.rerank_applied
-            assert result.truncated is truncated
-            assert tuple(item.fact_id for item in result.evidence) == expected
-            assert (usage.fact_ids if usage else ()) == expected
-        no_hits = await reader.recall(RecallQuery("无关查询", max_evidence_chars=1))
+        expected = order[:count]
+        result, usage = await reader.recall_with_usage(
+            RecallQuery("预算", rerank=True, top_k=top_k),
+            track_usage=True,
+        )
+        assert result.rerank_applied
+        assert result.truncated is truncated
+        assert tuple(item.fact_id for item in result.evidence) == expected
+        assert (usage.fact_ids if usage else ()) == expected
+        no_hits = await reader.recall(RecallQuery("无关查询", sources=SourceOptions()))
         assert not no_hits.evidence and not no_hits.truncated
+        assert no_hits.source_messages == ()
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("budget", (False, 0, -1, 1.5, "5"))
-def test_recall_query_rejects_invalid_character_budget(budget: object) -> None:
-    """字符预算只接受正整数。"""
-    with pytest.raises(ValueError, match="max_evidence_chars"):
-        RecallQuery("预算", max_evidence_chars=cast(int, budget))
+@pytest.mark.parametrize("rank", (False, True, 0, -1, 101, 1.5, "5"))
+def test_source_options_reject_invalid_rank(rank: object) -> None:
+    with pytest.raises(ValueError, match="source_top_k"):
+        SourceOptions(top_k=cast(int, rank))
+
+
+@pytest.mark.anyio
+async def test_source_selection_follows_final_rank_and_fact_budget() -> None:
+    storage, embedder = FakeStorage(), FakeEmbedder()
+    reader = Memory.for_recall(
+        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=FakeClock()
+    )
+    await storage.create_space(_SPACE)
+    session = SessionId("s")
+    messages = tuple(
+        Message(
+            MessageId(key),
+            _SPACE.id,
+            session,
+            Role.USER,
+            key * (7998 if key == "a" else 1),
+            None,
+            1.0,
+        )
+        for key in "abc"
+    )
+    async with storage.session(_SPACE.id, write=True) as writer:
+        await writer.register_session(session)
+        await writer.append_messages(messages)
+        await writer.upsert_entity(_SUBJECT)
+        facts = tuple(
+            replace(
+                _fact(key, ("合成消息" + key).ljust(6001, key)),
+                source=Source.EXTRACTED,
+                provenance=(messages[0].id, messages[i].id),
+            )
+            for i, key in enumerate("bc", 1)
+        )
+        await writer.save_facts(facts, changed_at=10.0)
+    query = RecallQuery("合成消息", sources=SourceOptions())
+    both = await reader.recall(query)
+    assert len(both.evidence) == 2 and both.source_messages
+    assert sum(len(m.content) for m in both.source_messages) == 8000
+    assert not both.source_messages_truncated
+    first = both.evidence[0]
+    assert tuple(m.id for m in both.source_messages) == (
+        *first.source_message_ids,
+        both.evidence[1].source_message_ids[-1],
+    )
+    one = await reader.recall(replace(query, sources=SourceOptions(top_k=1)))
+    assert (
+        one.evidence == both.evidence
+        and one.source_messages == both.source_messages[:2]
+    )
+    context = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=embedder,
+        clock=FakeClock(),
+        purpose=RecallPurpose.CONTEXT,
+    )
+    clipped = await context.recall(query)
+    assert clipped.truncated and clipped.source_messages == one.source_messages
+    assert not clipped.source_messages_truncated
+    assert len(clipped.evidence) == 1 and not both.truncated

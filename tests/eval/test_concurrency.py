@@ -21,11 +21,11 @@ from eval.contracts import (
     Case,
     EvaluationError,
     Evidence,
-    ResourceId,
     Retrieval,
     Session,
 )
 from eval.mnemotrace import MnemoTrace, PreparedSpace
+from eval.mnemotrace_contract import ResourceId
 from eval.results.artifacts import Store
 from eval.results.report import build_report
 from eval.scheduling import EvaluationWork
@@ -370,13 +370,16 @@ def test_interrupt_finishes_accepted_write_without_submitting_next_batch(
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal message_count
         path = request.url.path
-        if path.endswith("/sessions"):
-            calls.append("session")
         if path.endswith("/remember"):
             calls.append("remember")
             message_count = len(json.loads(request.content)["messages"])
             return httpx.Response(
-                202, json={"operation_id": OPERATION_ID, "status": "queued"}
+                202,
+                json={
+                    "operation_id": OPERATION_ID,
+                    "session_id": "session-1",
+                    "status": "queued",
+                },
             )
         if path.endswith(f"/operations/{OPERATION_ID}"):
             accepted.set()
@@ -386,6 +389,7 @@ def test_interrupt_finishes_accepted_write_without_submitting_next_batch(
                 200,
                 json={
                     "operation_id": OPERATION_ID,
+                    "session_id": "session-1",
                     "status": "succeeded",
                     "message_ids": [f"{i:032x}" for i in range(message_count)],
                 },
@@ -416,7 +420,7 @@ def test_interrupt_finishes_accepted_write_without_submitting_next_batch(
     ):
         with pytest.raises(KeyboardInterrupt):
             execute(store, dataset, runner.reader_for(config), client)
-        assert calls == ["session", "remember", "succeeded", "delete"]
+        assert calls == ["remember", "succeeded", "delete"]
         assert store.active() == set()
         assert not any(event["stage"] == "ingest" for event in store.events())
 

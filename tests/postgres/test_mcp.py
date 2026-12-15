@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import httpx
@@ -19,19 +20,29 @@ from mcp.shared.exceptions import MCPError
 
 from mnemotrace import worker
 from mnemotrace.adapters.postgres.identity import issue_key
-from mnemotrace.adapters.postgres.operations import PostgresOperations
+from mnemotrace.adapters.postgres.operations import (
+    PostgresOperationQueue,
+    PostgresOperations,
+    SubmissionSettings,
+)
+from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.adapters.postgres.storage import PostgresStorage
 from mnemotrace.adapters.runtime import SystemClock, UuidGenerator
 from mnemotrace.application.operations import OperationRunner
 from mnemotrace.application.remember import Remember
+from mnemotrace.diagnostics import session_digest
+from mnemotrace.domain.ids import SessionId
+from mnemotrace.ports.storage import SessionRegistration, SessionUnavailable
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.app import create_app
+from mnemotrace.server.mcp.access import AuthorizedMcpRequest
 from mnemotrace.server.mcp.settings import McpSettings
+from mnemotrace.server.mcp.tools import SessionDetailInput, _get_session
 from mnemotrace.server.settings import Settings
 
 from ..ports.fakes import FakeEmbedder
 from .conftest import PgDatabase
-from .sample import pool, run
+from .sample import SESSION, message, pool, resource_id, run, space
 from .test_operations import _FACT, _Model
 
 pytestmark = pytest.mark.postgres
@@ -198,9 +209,11 @@ def test_mcp_write_replay_publish_recall_and_erasure(
             ) as rest,
         ):
             app.state.embedder = FakeEmbedder()
-            app.state.write_configured = True
+            app.state.operations = PostgresOperations(
+                conn, SubmissionSettings(UTC, 10, True)
+            )
             runner = OperationRunner(
-                PostgresOperations(conn),
+                PostgresOperationQueue(conn),
                 lambda job: Remember(
                     space_id=job.space_id,
                     storage=PostgresStorage(conn, owner_id=job.owner_id),
@@ -221,7 +234,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                             "event_time": "2025-01-01T00:00:00Z",
                         }
                     ],
-                    "source_id": "synthetic-chat",
+                    "session_id": "synthetic-chat",
                     "idempotency_key": "write-1",
                 }
                 second_args = args | {
@@ -238,13 +251,34 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                 )
                 assert not first.is_error and receipt is not None, first
                 assert not second.is_error and other_receipt is not None, second
-                assert receipt["session_id"] == other_receipt["session_id"]
+                assert (
+                    receipt["session_id"]
+                    == other_receipt["session_id"]
+                    == "synthetic-chat"
+                )
+                endpoint = f"/v1/spaces/{key.default_space_id}/remember"
+                replay = await rest.post(
+                    endpoint,
+                    headers={"Idempotency-Key": "write-1"},
+                    json={
+                        "session_id": args["session_id"],
+                        "messages": args["messages"],
+                    },
+                )
+                assert replay.status_code == 202, replay.text
+                assert replay.json()["operation_id"] == receipt["operation_id"]
+                conflict = await rest.post(
+                    endpoint,
+                    headers={"Idempotency-Key": "write-1"},
+                    json={"messages": args["messages"]},
+                )
+                assert conflict.status_code == 409
                 assert receipt["operation_id"] != other_receipt["operation_id"]
                 assert (
                     await mcp.call_tool("remember", args)
                 ).structured_content == receipt
                 changed = await mcp.call_tool(
-                    "remember", args | {"source_id": "another"}
+                    "remember", args | {"session_id": "another"}
                 )
                 assert changed.structured_content == {"code": "idempotency_conflict"}
                 assert await runner.run_once()
@@ -290,25 +324,37 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                 }
 
                 search = {"query": _FACT, "as_of": "2025-01-02T00:00:00Z"}
+                for invalid_source in (
+                    {"source_top_k": 3},
+                    {"include_source_messages": False, "source_top_k": 5},
+                ):
+                    rejected = await mcp.call_tool("recall", search | invalid_source)
+                    assert rejected.is_error and rejected.structured_content == {
+                        "code": "invalid_request"
+                    }
                 recalled = await mcp.call_tool("recall", search)
                 assert (
                     not recalled.is_error and recalled.structured_content is not None
                 ), recalled
                 evidence = recalled.structured_content["evidence"]
                 assert evidence[0]["text"] == _FACT
-                assert "source_messages" not in recalled.structured_content
+                assert recalled.structured_content["source_messages"] is None
+                assert recalled.structured_content["source_messages_truncated"] is False
                 raw = await mcp.call_tool(
                     "recall", search | {"include_source_messages": True}
                 )
                 assert raw.structured_content is not None
                 assert raw.structured_content["source_messages"][0]["content"] == _FACT
-                short = await mcp.call_tool(
-                    "recall",
-                    search | {"include_source_messages": True, "max_source_chars": 1},
+                listed = await mcp.list_tools()
+                schema = next(
+                    t.input_schema for t in listed.tools if t.name == "recall"
                 )
-                assert short.structured_content is not None
-                assert short.structured_content["source_messages"] == []
-                assert short.structured_content["source_messages_truncated"] is True
+                for removed in ("max_source_chars", "max_evidence_chars"):
+                    assert removed not in schema["properties"]
+                    invalid = await mcp.call_tool("recall", search | {removed: 1})
+                    assert invalid.is_error and invalid.structured_content == {
+                        "code": "invalid_request"
+                    }
                 fact = await mcp.call_tool(
                     "get_fact", {"fact_id": evidence[0]["fact_id"]}
                 )
@@ -317,6 +363,42 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                     and fact.structured_content["text"] == _FACT
                 )
                 session_id = receipt["session_id"]
+                for invalid_page in (
+                    {"limit": 10},
+                    {"cursor": "abc123"},
+                    {"include_messages": False, "limit": 5},
+                    {"include_messages": False, "cursor": "abc123"},
+                    {"include_messages": "true"},
+                    {"include_messages": True, "limit": 1.0},
+                ):
+                    rejected = await mcp.call_tool(
+                        "get_session", {"session_id": session_id, **invalid_page}
+                    )
+                    assert rejected.is_error and rejected.structured_content == {
+                        "code": "invalid_request"
+                    }
+                basic = await mcp.call_tool(
+                    "get_session", {"session_id": session_id, "cursor": None}
+                )
+                assert (
+                    basic.structured_content is not None
+                    and basic.structured_content.get("messages") is None
+                )
+                page_args = {
+                    "session_id": session_id,
+                    "include_messages": True,
+                    "limit": 1,
+                }
+                first_page = await mcp.call_tool("get_session", page_args)
+                assert first_page.structured_content is not None
+                messages = first_page.structured_content["messages"]
+                assert len(messages["items"]) == 1 and messages["next_cursor"]
+                next_page = await mcp.call_tool(
+                    "get_session", page_args | {"cursor": messages["next_cursor"]}
+                )
+                assert next_page.structured_content is not None
+                assert next_page.structured_content["messages"]["next_cursor"] is None
+                assert len(next_page.structured_content["messages"]["items"]) == 1
                 session = await mcp.call_tool(
                     "get_session", {"session_id": session_id, "include_messages": True}
                 )
@@ -335,7 +417,98 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                 ).structured_content == {
                     "code": "fact_not_found",
                 }
-                assert f"target_id={session_id}" in caplog.text
+                assert f"target_id={session_digest(session_id)}" in caplog.text
+                assert f"target_id={session_id}" not in caplog.text
+                original = {"messages": args["messages"]}
+                http = await rest.post(
+                    endpoint, headers={"Idempotency-Key": "auto"}, json=original
+                )
+                assert http.status_code == 202
+                auto = await mcp.call_tool(
+                    "remember", original | {"idempotency_key": "auto"}
+                )
+                assert auto.structured_content is not None
+                assert (
+                    auto.structured_content["operation_id"]
+                    == http.json()["operation_id"]
+                )
+                assert (
+                    auto.structured_content["session_id"] == http.json()["session_id"]
+                )
+                assert (
+                    await mcp.call_tool("remember", args | {"source_id": "legacy"})
+                ).is_error
+                auto_erased = await mcp.call_tool(
+                    "erase_session", {"session_id": http.json()["session_id"]}
+                )
+                assert auto_erased.structured_content == {"deleted": True}
+                replay = await rest.post(
+                    endpoint, headers={"Idempotency-Key": "auto"}, json=original
+                )
+                assert (
+                    replay.status_code == 409
+                    and replay.json()["code"] == "write_erased"
+                )
                 assert _FACT not in caplog.text and _TOKEN not in caplog.text
+
+    run(exercise())
+
+
+def test_session_detail_reads_one_snapshot_during_erasure(database: PgDatabase) -> None:
+    """会话登记读取后另一事务擦除会话，本次仍返回同一快照中的原文。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime, max_size=2) as connections:
+            scope = space()
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            source = message(scope, resource_id("source"))
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.register_session(SESSION)
+                await writer.append_messages((source,))
+
+            observed = MagicMock(wraps=storage)
+            call = AuthorizedMcpRequest(
+                request=MagicMock(),
+                owner_id=scope.owner_id,
+                space_id=scope.id,
+                storage=observed,
+                operations=MagicMock(),
+                tools=frozenset({"get_session"}),
+                instructions=None,
+            )
+            query = SessionDetailInput(session_id=SESSION.value)
+            with patch.object(
+                PostgresReader, "list_session_messages", side_effect=AssertionError
+            ):
+                detail = await _get_session(call, query)
+            assert detail.messages is None
+            observed.session.assert_called_once_with(scope.id)
+            observed.reset_mock()
+            read = PostgresReader.get_session
+
+            async def erase_after_read(
+                reader: PostgresReader, identifier: SessionId
+            ) -> SessionRegistration | None:
+                registration = await read(reader, identifier)
+                async with storage.session(scope.id, write=True) as writer:
+                    await writer.delete_session_data(identifier)
+                return registration
+
+            with (
+                patch.object(PostgresReader, "get_session", erase_after_read),
+                patch.object(PostgresReader, "has_session", side_effect=AssertionError),
+            ):
+                detail = await _get_session(
+                    call,
+                    SessionDetailInput(session_id=SESSION.value, include_messages=True),
+                )
+            observed.session.assert_called_once_with(scope.id)
+            assert detail.messages is not None
+            assert [item.message_id for item in detail.messages.items] == [
+                source.id.value
+            ]
+            with pytest.raises(SessionUnavailable):
+                await _get_session(call, query)
 
     run(exercise())

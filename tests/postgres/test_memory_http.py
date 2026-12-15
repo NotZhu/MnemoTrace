@@ -3,7 +3,7 @@
 import asyncio
 import json
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -34,7 +34,7 @@ from mnemotrace.ports.storage import CutoffTrigger, Storage
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server import app as server_app
 from mnemotrace.server.settings import Settings
-from tests.ports.fakes import FakeClock, FakeEmbedder
+from tests.ports.fakes import FakeClock, FakeEmbedder, FakeLLM
 
 from .conftest import PgDatabase
 from .sample import SESSION, fact, message, pool, resource_id, run, space
@@ -867,9 +867,8 @@ def test_http_recall_matches_core_order_and_boundaries(
                 {"filters": {"labels": "technology"}},
                 {"filters": {"source": "invalid"}},
                 {"filters": {"unexpected": True}},
-                {"max_evidence_chars": False},
-                {"max_evidence_chars": "5"},
-                {"max_evidence_chars": 0},
+                {"max_evidence_chars": 600},
+                {"max_source_chars": 8000},
                 {"prefer_salient": True},
             )
             for invalid in invalid_inputs:
@@ -1286,7 +1285,6 @@ def test_http_rejects_invalid_resource_ids(
         async with _http(Settings(RuntimeSettings(database.runtime))) as client:
             for path in (
                 f"/v1/spaces/{bad_id}",
-                f"{corpus.path}/sessions/{bad_id}",
                 f"{corpus.path}/messages/{bad_id}",
                 f"{corpus.path}/facts/{bad_id}",
                 f"{corpus.path}/operations/{bad_id}",
@@ -1297,8 +1295,12 @@ def test_http_rejects_invalid_resource_ids(
                     "invalid_request",
                 ), response.text
             response = await client.get(
+                f"{corpus.path}/sessions/{bad_id}!", headers=corpus.headers
+            )
+            assert response.status_code == 422
+            response = await client.get(
                 corpus.path + "/operations",
-                params={"session_id": bad_id},
+                params={"session_id": bad_id + "!"},
                 headers=corpus.headers,
             )
             assert (response.status_code, response.json()["code"]) == (
@@ -1409,6 +1411,8 @@ def test_http_recall_inference_configuration_and_errors(
                 "degraded_reason": "embedding_timeout",
                 "rerank_applied": False,
                 "truncated": False,
+                "source_messages": None,
+                "source_messages_truncated": False,
             }
             failure = await client.post(
                 path, headers=corpus.headers, json={"query": "invalid"}
@@ -1420,7 +1424,7 @@ def test_http_recall_inference_configuration_and_errors(
 
 
 @pytest.mark.parametrize(
-    "after_queue", ("write", "disable", "purge", "expire", "sensitive", "budget")
+    "after_queue", ("write", "disable", "purge", "expire", "sensitive", "top_k")
 )
 def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
     database: PgDatabase,
@@ -1646,16 +1650,13 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             provider_mode = "ok"
             assert not calls
 
-            if after_queue == "budget":
-                budget = len(items[0].text)
-                empty = await recall(max_evidence_chars=budget - 1)
-                assert evidence(empty) == () and empty.json()["truncated"] is True
+            if after_queue == "top_k":
                 expected = boosted[:1]
-                response = await recall(max_evidence_chars=budget)
-                assert response.json()["truncated"] is True
+                response = await recall(top_k=1)
             else:
                 expected = boosted
                 response = await recall()
+            assert response.json()["truncated"] is False
             assert evidence(response) == expected
             usage, require_memory_decay = await queued
             assert usage.space_id == scope_id
@@ -1706,5 +1707,64 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
                 if after_queue == "write"
                 else original_salience
             )
+
+    run(exercise())
+
+
+def test_answer_releases_only_connection_while_waiting_for_model_and_streaming(
+    database: PgDatabase, corpus: Corpus
+) -> None:
+    """模型等待首块及流式输出间隙，另一个请求都能使用池中唯一的连接。"""
+
+    async def exercise() -> None:
+        app = server_app.create_app(Settings(RuntimeSettings(database.runtime)))
+        entered, resume = asyncio.Event(), asyncio.Event()
+        streamed, finish = asyncio.Event(), asyncio.Event()
+
+        class PausedModel(FakeLLM):
+            async def stream_complete(
+                self, *, system: str, prompt: str
+            ) -> AsyncGenerator[str, None]:
+                entered.set()
+                await resume.wait()
+                yield "第一段"
+                streamed.set()
+                await finish.wait()
+                yield "第二段"
+
+        async with (
+            app.router.lifespan_context(app),
+            pool(database.runtime, max_size=1) as connections,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+                headers=corpus.headers,
+            ) as client,
+        ):
+            app.state.pool = connections
+            app.state.embedder = FakeEmbedder()
+            app.state.llm = PausedModel()
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                answer = tasks.create_task(
+                    client.post(
+                        corpus.path + "/answer",
+                        json={
+                            "query": "dispatchtag",
+                            "track_usage": False,
+                            "include_source_messages": True,
+                        },
+                    )
+                )
+                for waiting, release in ((entered, resume), (streamed, finish)):
+                    await waiting.wait()
+                    response = await client.get(
+                        corpus.path + "/sessions/" + SESSION.value
+                    )
+                    assert response.status_code == 200, response.text
+                    release.set()
+            result = answer.result()
+            assert result.status_code == 200
+            assert result.text.count("event: delta") == 2
+            assert "event: done" in result.text
 
     run(exercise())

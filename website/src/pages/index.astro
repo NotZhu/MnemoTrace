@@ -239,17 +239,19 @@ python eval/validate_results.py --expected-rows 500 --require-complete --system 
     <details id="api-example" class="integration-code">
       <summary>HTTP API 调用示例</summary>
       <pre id="api-snippet" tabindex="0"><code># 连接本地服务，设置自己的命名空间
-B=http://127.0.0.1:8000
-K=my-app
+B=http://127.0.0.1:8000/v1/spaces/$MNEMOTRACE_SPACE_ID
+K=$MNEMOTRACE_API_KEY
+WRITE_KEY=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
 
 # 写入：告诉它一件需要记住的事
-curl -X POST "$B/v1/remember" \
+curl -X POST "$B/remember" \
   -H "Authorization: Bearer $K" \
   -H "Content-Type: application/json" \
-  -d '&#123;"content":"我喜欢简洁的回答，先给结论，再解释原因。"&#125;'
+  -H "Idempotency-Key: $WRITE_KEY" \
+  -d '&#123;"messages":[&#123;"role":"user","content":"我喜欢简洁的回答，先给结论，再解释原因。"&#125;]&#125;'
 
-# 召回：带着问题找回相关记忆
-curl -X POST "$B/v1/recall" \
+# 等待 GET $B/operations/&lt;operation_id&gt; 返回 succeeded 后召回
+curl -X POST "$B/recall" \
   -H "Authorization: Bearer $K" \
   -H "Content-Type: application/json" \
   -d '&#123;"query":"我希望你怎样回答问题？"&#125;'</code></pre>

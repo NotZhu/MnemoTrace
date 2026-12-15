@@ -5,7 +5,7 @@ import { MnemoTraceClient, MnemoTraceError, OperationWaitTimeout } from 'mnemotr
 
 const BASE = 'https://synthetic.invalid/proxy'
 const SPACE_ID = 'a'.repeat(32)
-const SESSION_ID = 'b'.repeat(32)
+const SESSION_ID = 'chat_ABC-1'
 const OPERATION_ID = 'c'.repeat(32)
 const FACT_ID = 'd'.repeat(32)
 const MESSAGE_ID = 'e'.repeat(32)
@@ -72,9 +72,12 @@ test('reads and sets the account default space with its bearer key', async () =>
 
 test('rejects invalid resource IDs in paths and filters before sending requests', async () => {
   const sdk = client(async () => assert.fail('Invalid ID reached fetch'))
+  for (const invalid of ['', 'a/b', 'a b', '会话', 'a'.repeat(129)]) {
+    await assert.rejects(sdk.listOperations(SPACE_ID, { session_id: invalid }), TypeError)
+    await assert.rejects(sdk.remember(SPACE_ID, { session_id: invalid, messages: [] }, KEY), TypeError)
+  }
   for (const invalid of ['old-id', '~YS9i', 'a/b', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32)]) {
     await assert.rejects(sdk.createSession(invalid), TypeError)
-    await assert.rejects(sdk.listOperations(SPACE_ID, { session_id: invalid }), TypeError)
     await assert.rejects(sdk.getOperation({ ...HANDLE, operationId: invalid }), TypeError)
   }
 })
@@ -92,7 +95,7 @@ test('replays lost submissions and reads the original message after recall', asy
     switch (path) {
       case SPACE + '/sessions':
         return json({ session_id: SESSION_ID, created_at: TIME }, 201)
-      case SESSION + '/remember':
+      case SPACE + '/remember':
         if (requests.length === 2) throw new TypeError('synthetic response was lost')
         return accepted(operation('queued'))
       case OPERATION:
@@ -109,6 +112,8 @@ test('replays lost submissions and reads the original message after recall', asy
           }],
           degraded_reason: null,
           rerank_applied: false,
+          source_messages: null,
+          source_messages_truncated: false,
           truncated: false,
         })
       case SPACE + '/messages/' + messageId:
@@ -125,19 +130,19 @@ test('replays lost submissions and reads the original message after recall', asy
     }
   })
   const { session_id } = await sdk.createSession(HANDLE.spaceId)
-  assert.deepEqual(await sdk.rememberAndWait(HANDLE.spaceId, session_id, '默认导出 CSV。', KEY), success)
+  assert.deepEqual(await sdk.rememberAndWait(HANDLE.spaceId, { session_id, messages: [{ role: 'user', content: '默认导出 CSV。' }] }, KEY), success)
   const recall = await sdk.recall(HANDLE.spaceId, { query: '导出', rerank: false, track_usage: false })
   const message = await sdk.getMessage(HANDLE.spaceId, recall.evidence[0].source_message_ids[0])
   assert.equal(message.content, '默认导出 CSV。')
   assert.deepEqual(requests.map(({ method, path }) => [method, path]), [
     ['POST', SPACE + '/sessions'],
-    ['POST', SESSION + '/remember'],
-    ['POST', SESSION + '/remember'],
+    ['POST', SPACE + '/remember'],
+    ['POST', SPACE + '/remember'],
     ['GET', OPERATION],
     ['POST', SPACE + '/recall'],
     ['GET', SPACE + '/messages/' + messageId],
   ])
-  assert.deepEqual(JSON.parse(requests[1].body), { messages: [{ role: 'user', content: message.content }] })
+  assert.deepEqual(JSON.parse(requests[1].body), { session_id, messages: [{ role: 'user', content: message.content }] })
   assert.equal(requests[1].body, requests[2].body)
   for (const submission of requests.slice(1, 3)) {
     assert.equal(submission.headers.get('Idempotency-Key'), KEY.idempotencyKey)
@@ -153,7 +158,7 @@ test('honors both retryable server errors and stops after the third submission',
     assert.equal(init.headers.get('Idempotency-Key'), KEY.idempotencyKey)
     return problem(responseCodes[calls++], 503)
   })
-  await assert.rejects(sdk.remember(HANDLE.spaceId, SESSION_ID, '合成原文', KEY), {
+  await assert.rejects(sdk.remember(HANDLE.spaceId, { messages: [{ role: 'user', content: '合成原文' }] }, KEY), {
     code: 'submit_outcome_unknown',
     status: 503,
     requestId: 'request-1',
@@ -168,7 +173,7 @@ test('preserves an unknown submission outcome when replay is rejected', async ()
     if (submissions.length === 1) throw new TypeError('synthetic response was lost')
     return problem('database_unavailable', 503)
   })
-  await assert.rejects(sdk.remember(HANDLE.spaceId, SESSION_ID, '合成原文', KEY), error => {
+  await assert.rejects(sdk.remember(HANDLE.spaceId, { messages: [{ role: 'user', content: '合成原文' }] }, KEY), error => {
     assert.ok(error instanceof MnemoTraceError)
     assert.equal(error.code, 'submit_outcome_unknown')
     assert.equal(error.status, 503)
@@ -187,7 +192,7 @@ test('surfaces idempotency conflicts without resubmitting', async () => {
     calls++
     return problem('idempotency_conflict', 409)
   })
-  await assert.rejects(sdk.remember(HANDLE.spaceId, SESSION_ID, '合成原文', KEY), error => {
+  await assert.rejects(sdk.remember(HANDLE.spaceId, { messages: [{ role: 'user', content: '合成原文' }] }, KEY), error => {
     assert.ok(error instanceof MnemoTraceError)
     assert.equal(error.code, 'idempotency_conflict')
     assert.equal(error.status, 409)
@@ -204,14 +209,14 @@ test('invalid Location fails the submission without starting a poll', async () =
     return accepted(operation('queued'), 'https://other.invalid' + OPERATION)
   })
   await assert.rejects(sdk.rememberAndWait(
-    HANDLE.spaceId, SESSION_ID, '合成原文', { ...KEY, timeoutMs: 30 },
+    HANDLE.spaceId, { messages: [{ role: 'user', content: '合成原文' }] }, { ...KEY, timeoutMs: 30 },
   ), { code: 'invalid_response' })
   assert.equal(calls, 1)
 })
 
 test('rejects invalid attempt counts in operation responses', async t => {
   for (const [name, request] of [
-    ['submission', sdk => sdk.remember(SPACE_ID, SESSION_ID, '合成原文', KEY)],
+    ['submission', sdk => sdk.remember(SPACE_ID, { messages: [{ role: 'user', content: '合成原文' }] }, KEY)],
     ['detail', sdk => sdk.getOperation(HANDLE)],
     ['list', sdk => sdk.listOperations(SPACE_ID)],
   ]) {
@@ -231,16 +236,26 @@ test('rejects invalid attempt counts in operation responses', async t => {
   }
 })
 
+test('validates generated and explicitly requested session IDs', async () => {
+  const messages = [{ role: 'user', content: '新会话' }]
+  const sdk = client(async () => accepted(operation('queued')))
+  const created = await sdk.remember(SPACE_ID, { messages }, KEY)
+  assert.equal(created.operation.session_id, SESSION_ID)
+  await assert.rejects(sdk.remember(SPACE_ID, { session_id: 'other', messages }, KEY), { code: 'invalid_response' })
+  const invalid = client(async () => accepted(operation('queued', { session_id: 'invalid/path' })))
+  await assert.rejects(invalid.remember(SPACE_ID, { messages }, KEY), { code: 'invalid_response' })
+})
+
 test('returns a terminal replay without polling', async () => {
   const failure = operation('failed', { error: { code: 'inference_failed', stage: 'embedding' } })
   const sdk = client(async (url, init) => {
-    assert.equal(url, BASE + SESSION + '/remember')
+    assert.equal(url, BASE + SPACE + '/remember')
     assert.equal(init.method, 'POST')
     assert.deepEqual(JSON.parse(init.body), { messages: [{ role: 'assistant', content: '合成回复' }] })
     return accepted(failure)
   })
   assert.deepEqual(await sdk.rememberAndWait(
-    HANDLE.spaceId, SESSION_ID, [{ role: 'assistant', content: '合成回复' }], KEY,
+    HANDLE.spaceId, { messages: [{ role: 'assistant', content: '合成回复' }] }, KEY,
   ), failure)
 })
 
@@ -251,7 +266,7 @@ test('rejects an invalid wait budget before submitting', async () => {
     return accepted(operation('queued'))
   })
   await assert.rejects(sdk.rememberAndWait(
-    HANDLE.spaceId, SESSION_ID, '合成原文', { ...KEY, timeoutMs: 0 },
+    HANDLE.spaceId, { messages: [{ role: 'user', content: '合成原文' }] }, { ...KEY, timeoutMs: 0 },
   ), RangeError)
   assert.equal(calls, 0)
 })
@@ -393,7 +408,7 @@ test('pages operations and follows audit evidence back to a session message', as
 test('sends recall filters and budget, and repeats labels on fact pages', async () => {
   const labels = ['technology', 'professional_details']
   const filters = { labels, source: 'extracted' }
-  const recall = { query: '导出', filters, max_evidence_chars: 15 }
+  const recall = { query: '导出', filters, include_source_messages: true, source_top_k: 1 }
   const requests = []
   const sdk = client(async (url, init) => {
     const target = new URL(url)
@@ -401,7 +416,7 @@ test('sends recall filters and budget, and repeats labels on fact pages', async 
     requests.push(path)
     if (path === SPACE + '/recall') {
       assert.deepEqual(JSON.parse(init.body), recall)
-      return json({ evidence: [], degraded_reason: null, rerank_applied: false, truncated: true })
+      return json({ evidence: [], degraded_reason: null, rerank_applied: false, source_messages: null, source_messages_truncated: false, truncated: true })
     }
     assert.equal(path, SPACE + '/facts')
     assert.deepEqual(target.searchParams.getAll('labels'), labels)
@@ -431,6 +446,11 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
     }],
     degraded_reason: null,
     rerank_applied: true,
+    source_messages: [{
+      message_id: MESSAGE_ID, session_id: SESSION_ID, role: 'user',
+      content: '喜欢 TypeScript', recorded_at: TIME, event_time: null,
+    }],
+    source_messages_truncated: false,
     truncated: false,
   }
   const encoder = new TextEncoder()
@@ -448,14 +468,14 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
     assert.equal(url, BASE + SPACE + '/answer')
     assert.equal(init.method, 'POST')
     assert.equal(init.headers.get('Accept'), 'text/event-stream')
-    assert.deepEqual(JSON.parse(init.body), { query: '喜欢什么语言？', track_usage: false })
+    assert.deepEqual(JSON.parse(init.body), { query: '喜欢什么语言？', track_usage: false, include_source_messages: true })
     return new Response(stream, {
       status: 200,
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     })
   })
   const events = []
-  for await (const event of sdk.answer(HANDLE.spaceId, { query: '喜欢什么语言？', track_usage: false })) {
+  for await (const event of sdk.answer(HANDLE.spaceId, { query: '喜欢什么语言？', track_usage: false, include_source_messages: true })) {
     events.push(event)
   }
   assert.deepEqual(events, [
@@ -481,7 +501,7 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
   })
 })
 
-const ANSWER_EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false}\n\n'
+const ANSWER_EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
 const ANSWER_DONE_FRAME = 'event: done\ndata: {"answer_status":"no_evidence"}\n\n'
 
 test('requires complete and ordered answer events with valid payloads', async (t) => {
@@ -538,4 +558,19 @@ test('cancels an open answer body on early exit, invalid data, or completion', a
       assert.equal(stream.locked, false)
     })
   }
+})
+
+test('getGraph 使用空间路径并保留字面搜索和筛选参数', async () => {
+  const graph = { nodes: [], edges: [], has_more: false, evaluated_at: TIME }
+  const sdk = client(async url => {
+    const target = new URL(url)
+    assert.equal(target.pathname, '/proxy' + SPACE + '/graph')
+    assert.deepEqual(Object.fromEntries(target.searchParams), {
+      q: '北京%_', state: 'all', include_sensitive: 'false', limit: '12',
+    })
+    return json(graph)
+  })
+  assert.deepEqual(await sdk.getGraph(HANDLE.spaceId, {
+    q: '北京%_', state: 'all', include_sensitive: false, limit: 12,
+  }), graph)
 })

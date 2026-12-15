@@ -23,9 +23,9 @@ const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashbo
   { to: '/facts', key: 'facts', icon: Database },
   { to: '/timeline', key: 'timeline', icon: Clock },
   { to: '/ask', key: 'ask', icon: Search },
-  { to: '/operations', key: 'operations', icon: ListTodo },
   { to: '/profile', key: 'profile', icon: UserRound },
   { to: '/graph', key: 'graph', icon: Share2 },
+  { to: '/operations', key: 'operations', icon: ListTodo },
   { to: '/settings', key: 'spaceSettings', icon: SlidersHorizontal },
 ]
 

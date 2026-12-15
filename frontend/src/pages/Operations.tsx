@@ -1,3 +1,4 @@
+import { isSessionId } from '../lib/sessionId'
 import { useState } from 'react'
 import { ArrowRight, ListTodo, RefreshCw, Search, X } from 'lucide-react'
 
@@ -20,8 +21,6 @@ import { copy as t } from '../lib/copy'
 import { formatDateTime } from '../lib/format'
 
 type StatusFilter = 'all' | OperationStatus
-
-const RESOURCE_ID = /^[0-9a-f]{32}$/
 
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: t.operations.statusAll },
@@ -53,9 +52,8 @@ export default function Operations() {
   const [sessionDraft, setSessionDraft] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  const trimmedSession = sessionDraft.trim()
-  const invalidSession = trimmedSession.length > 0 && !RESOURCE_ID.test(trimmedSession)
-  const validSession = !invalidSession && trimmedSession.length > 0 ? trimmedSession : undefined
+  const invalidSession = sessionDraft.length > 0 && !isSessionId(sessionDraft)
+  const validSession = !invalidSession && sessionDraft.length > 0 ? sessionDraft : undefined
 
   const list = useOperationList({
     status: statusFilter === 'all' ? undefined : statusFilter,
@@ -63,7 +61,7 @@ export default function Operations() {
   })
 
   const items = invalidSession ? [] : (list.data?.pages.flatMap((page) => page.items) ?? [])
-  const hasFilters = statusFilter !== 'all' || trimmedSession.length > 0
+  const hasFilters = statusFilter !== 'all' || sessionDraft.length > 0
 
   const clearFilters = () => {
     setStatusFilter('all')

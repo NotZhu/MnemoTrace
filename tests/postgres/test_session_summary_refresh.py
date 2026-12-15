@@ -30,7 +30,11 @@ from mnemotrace.application.task_policy import MAX_ATTEMPTS, ClaimOutcome, Lease
 from mnemotrace.domain.ids import SessionId
 from mnemotrace.domain.space import Space
 from mnemotrace.ports.inference import CompletionRefused
-from mnemotrace.ports.storage import CommitOutcomeUnknown, SpaceUnavailable
+from mnemotrace.ports.storage import (
+    CommitOutcomeUnknown,
+    SessionIdConflict,
+    SpaceUnavailable,
+)
 from mnemotrace.runtime_settings import RuntimeSettings
 
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeLLM
@@ -504,7 +508,8 @@ def test_erasure_deletes_summary_and_invalidates_paused_worker(
                             scope.space.id, write=True
                         ) as writer:
                             await writer.delete_session_data(SESSION)
-                            await writer.register_session(SESSION)
+                            with pytest.raises(SessionIdConflict):
+                                await writer.register_session(SESSION)
                     elif erase == "purge":
                         await scope.storage.purge_space(
                             scope.space.id, key="synthetic-purge"

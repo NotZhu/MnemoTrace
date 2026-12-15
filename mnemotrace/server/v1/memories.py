@@ -13,11 +13,12 @@ from starlette.types import Send
 from ...application import facts
 from ...application.answer import Answer, AnswerDeltaEvent
 from ...application.recall import Recall, RecallQuery, resolve_recall_models
+from ...domain.entity import EntityKind
 from ...domain.ids import FactId, MessageId, SpaceId
-from ...domain.time import utc_datetime
+from ...domain.time import optional_utc_datetime, utc_datetime
 from ...domain.values import Label
 from ...ports.inference import Embedder
-from ...ports.queries import FactFilter, FactQuery, TimelineQuery
+from ...ports.queries import FactFilter, FactQuery, GraphQuery, TimelineQuery
 from ...ports.reranker import Reranker
 from ..auth import AuthorizedStorage
 from ..dependencies import (
@@ -49,6 +50,10 @@ from .memory_schemas import (
     AnswerRequest,
     FactListQuery,
     FactPage,
+    GraphEdge,
+    GraphNode,
+    GraphParams,
+    GraphResponse,
     RecallRequest,
     TimelineEntryResponse,
     TimelinePage,
@@ -110,7 +115,7 @@ async def _prepare_recall(
         prefer_recent=body.prefer_recent,
         rerank=use_rerank,
         filters=body.filters.to_core() if body.filters is not None else None,
-        max_evidence_chars=body.max_evidence_chars,
+        sources=body.to_source_options(),
     )
     return space, embedder, reranker, query
 
@@ -209,6 +214,58 @@ async def answer(
                     )
 
     return _AnswerStreamingResponse(event_stream())
+
+
+@router.get("/graph", operation_id="getGraph")
+async def get_graph(
+    space_id: ResourceId,
+    query: Annotated[GraphParams, Query()],
+    storage: AuthorizedStorage,
+    clock: ClockDependency,
+) -> GraphResponse:
+    """读取空间内可见的实体关系，按关系条数截断。"""
+    spec = GraphQuery(
+        state=query.state,
+        exclude_sensitive=not query.include_sensitive,
+        search=query.q,
+        limit=query.limit,
+    )
+    at = clock.now()
+    async with storage.session(SpaceId(space_id)) as reader:
+        rows = await reader.query_graph(spec, reference_time=at)
+    nodes: dict[str, GraphNode] = {}
+    edges = []
+    for row in rows[: query.limit]:
+        for entity_id, name, kind in (
+            (row.subject_id, row.subject_name, row.subject_kind),
+            (row.object_id, row.object_name, row.object_kind),
+        ):
+            if entity_id not in nodes:
+                nodes[entity_id] = GraphNode(
+                    entity_id=entity_id, name=name, kind=EntityKind(kind)
+                )
+        edges.append(
+            GraphEdge(
+                fact_id=row.fact_id,
+                subject_entity_id=row.subject_id,
+                object_entity_id=row.object_id,
+                predicate=row.predicate,
+                text=row.text,
+                valid_at=optional_utc_datetime(row.valid_at),
+                invalid_at=optional_utc_datetime(row.invalid_at),
+                status="history"
+                if row.invalid_at is not None and row.invalid_at <= at
+                else "future"
+                if row.valid_at is not None and row.valid_at > at
+                else "current",
+            )
+        )
+    return GraphResponse(
+        nodes=list(nodes.values()),
+        edges=edges,
+        has_more=len(rows) > query.limit,
+        evaluated_at=utc_datetime(at),
+    )
 
 
 @router.get("/facts", operation_id="listFacts")

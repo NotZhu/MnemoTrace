@@ -1,6 +1,7 @@
 """在 PostgreSQL 中接收、领取和原子完成记忆写入任务。"""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import timedelta, tzinfo
 from hashlib import sha256
 from json import dumps
@@ -20,6 +21,7 @@ from ...application.operations import (
     OperationNotFound,
     OperationStatus,
     QueueFull,
+    SubmitCommand,
     WriteModelsUnavailable,
 )
 from ...application.remember import (
@@ -28,6 +30,7 @@ from ...application.remember import (
     RememberStage,
     validate_message_event_times,
 )
+from ...application.sessions import resolve_session
 from ...application.task_policy import (
     LEASE_DURATION,
     MAX_ATTEMPTS,
@@ -35,7 +38,8 @@ from ...application.task_policy import (
     LeaseLost,
 )
 from ...domain.ids import SessionId, SpaceId
-from ...ports.storage import FactChange, SessionUnavailable, SpaceSession
+from ...ports.storage import FactChange, SpaceSession
+from ..runtime import UuidGenerator
 from .reader import PostgresReader
 from .session import PostgresSession
 from .storage import PostgresStorage
@@ -88,114 +92,64 @@ def _lease(job: ClaimedOperation) -> dict[str, str]:
     }
 
 
-class PostgresOperations:
-    """将任务接收绑定到账号，将状态更新绑定到有效租约。"""
+@dataclass(frozen=True)
+class SubmissionSettings:
+    extraction_timezone: tzinfo
+    queue_limit: int
+    configured: bool
 
-    def __init__(self, pool: AsyncConnectionPool[AsyncConnection[TupleRow]]) -> None:
+
+class PostgresOperations:
+    """在授权空间内接收和查询记忆写入任务。"""
+
+    def __init__(
+        self,
+        pool: AsyncConnectionPool[AsyncConnection[TupleRow]],
+        submission: SubmissionSettings,
+    ) -> None:
         self._pool = pool
+        self._submission = submission
 
     async def submit(
-        self,
-        *,
-        owner_id: str,
-        space_id: SpaceId,
-        session_id: SessionId,
-        key: str,
-        messages: tuple[MessageInput, ...],
-        extraction_timezone: tzinfo,
-        queue_limit: int,
-        configured: bool,
+        self, *, owner_id: str, space_id: SpaceId, command: SubmitCommand
     ) -> Operation:
-        """授权并持久接收输入，或返回该幂等键对应的原任务。"""
-        return await self._submit(
-            owner_id,
-            space_id,
-            session_id,
-            key,
-            messages,
-            extraction_timezone,
-            queue_limit,
-            configured,
-        )
-
-    async def submit_mcp(
-        self,
-        *,
-        owner_id: str,
-        space_id: SpaceId,
-        source_id: str | None,
-        key: str,
-        messages: tuple[MessageInput, ...],
-        extraction_timezone: tzinfo,
-        queue_limit: int,
-        configured: bool,
-    ) -> Operation:
-        """按来源归组并在同一空间事务中登记写入回执。"""
-        return await self._submit(
-            owner_id,
-            space_id,
-            source_id,
-            key,
-            messages,
-            extraction_timezone,
-            queue_limit,
-            configured,
-        )
-
-    async def _submit(
-        self,
-        owner_id: str,
-        space_id: SpaceId,
-        target: SessionId | str | None,
-        key: str,
-        messages: tuple[MessageInput, ...],
-        extraction_timezone: tzinfo,
-        queue_limit: int,
-        configured: bool,
-    ) -> Operation:
-        session_id = target if isinstance(target, SessionId) else None
-        source_id = target if isinstance(target, str) else None
+        """按空间和幂等键接收批次，在同一事务内定位会话。"""
+        settings = self._submission
+        session_id = command.session_id
+        messages = command.messages
         payload = [
             {"role": item.role, "content": item.content, "event_time": item.event_time}
             for item in messages
         ]
+        # 以提交时的会话标识计算摘要，自动分配的标识不参与重放匹配。
         request_hash = sha256(
-            dumps(
-                (session_id.value if session_id is not None else source_id, payload)
-            ).encode()
+            dumps((session_id.value if session_id else None, payload)).encode()
         ).digest()
-        # MCP 幂等键独立于 HTTP 会话写入，且在自动分配会话前即可重放。
-        key_hash = sha256(
-            (key if session_id is not None else "\0mcp:" + key).encode()
-        ).digest()
+        key_hash = sha256(command.idempotency_key.encode()).digest()
         storage = PostgresStorage(self._pool, owner_id=owner_id)
         async with storage.session(space_id, write=True) as writer:
             conn = cast(PostgresSession, writer)._conn
-            if session_id is None:
-                receipt = await conn.execute(
-                    """
-                    SELECT remember_id FROM mnemotrace.mcp_remember_receipts
-                    WHERE space_id = %s AND key_hash = %s
-                    """,
-                    (space_id.value, key_hash),
-                )
-                if await receipt.fetchone() == (None,):
-                    raise ErasedWrite
             cursor = await conn.execute(
-                f"SELECT request_hash, {_FIELDS} FROM {_TABLE} WHERE space_id = %s AND key_hash = %s",
+                f"""
+                SELECT request_hash, {_FIELDS}
+                FROM mnemotrace.remember_receipts r
+                LEFT JOIN {_TABLE} o ON o.space_id = r.space_id AND o.operation_id = r.remember_id
+                WHERE r.space_id = %s AND r.key_hash = %s
+                """,
                 (space_id.value, key_hash),
             )
             existing = await cursor.fetchone()
             if existing is not None:
+                if existing[0] is None:
+                    raise ErasedWrite
                 if existing[0] != request_hash:
                     raise IdempotencyConflict
                 return _operation(existing[1:])
-            if session_id is not None and not await writer.has_session(session_id):
-                raise SessionUnavailable
             validate_message_event_times(
-                (item.event_time for item in messages), timezone=extraction_timezone
+                (item.event_time for item in messages),
+                timezone=settings.extraction_timezone,
             )
-            if not configured:
+            if not settings.configured:
                 raise WriteModelsUnavailable
             cursor = await conn.execute(
                 f"SELECT count(*) FROM {_TABLE} WHERE space_id = %s AND status IN ('queued', 'running')",
@@ -203,25 +157,20 @@ class PostgresOperations:
             )
             count = await cursor.fetchone()
             assert count is not None
-            if count[0] >= queue_limit:
+            if count[0] >= settings.queue_limit:
                 raise QueueFull
-            is_mcp = session_id is None
-            if session_id is None:
-                session_id = await self._mcp_session(
-                    cast(PostgresSession, writer), source_id
-                )
+            session_id = await resolve_session(writer, session_id, UuidGenerator())
             cursor = await conn.execute(
                 f"""
                 INSERT INTO {_TABLE}
-                    (operation_id, space_id, session_id, key_hash, request_hash, messages)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                    (operation_id, space_id, session_id, request_hash, messages)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING {_FIELDS}
                 """,
                 (
                     uuid4().hex,
                     space_id.value,
                     session_id.value,
-                    key_hash,
                     request_hash,
                     Jsonb(payload),
                 ),
@@ -229,40 +178,14 @@ class PostgresOperations:
             row = await cursor.fetchone()
             assert row is not None
             operation = _operation(row)
-            if is_mcp:
-                await conn.execute(
-                    """
-                    INSERT INTO mnemotrace.mcp_remember_receipts (space_id, key_hash, remember_id)
-                    VALUES (%s, %s, %s)
-                    """,
-                    (space_id.value, key_hash, operation.operation_id),
-                )
+            await conn.execute(
+                """
+                INSERT INTO mnemotrace.remember_receipts (space_id, key_hash, remember_id)
+                VALUES (%s, %s, %s)
+                """,
+                (space_id.value, key_hash, operation.operation_id),
+            )
             return operation
-
-    @staticmethod
-    async def _mcp_session(writer: PostgresSession, source_id: str | None) -> SessionId:
-        if source_id is None:
-            return (await writer.register_session(SessionId(uuid4().hex))).session_id
-        source_hash = sha256(source_id.encode()).digest()
-        scope = (writer.space_id.value, source_hash)
-        cursor = await writer._conn.execute(
-            "SELECT session_id FROM mnemotrace.mcp_sources WHERE space_id = %s AND source_hash = %s",
-            scope,
-        )
-        row = await cursor.fetchone()
-        if row is not None:
-            if row[0] is None:
-                raise ErasedWrite
-            return SessionId(row[0])
-        session = await writer.register_session(SessionId(uuid4().hex))
-        await writer._conn.execute(
-            """
-            INSERT INTO mnemotrace.mcp_sources (space_id, source_hash, session_id)
-            VALUES (%s, %s, %s)
-            """,
-            (*scope, session.session_id.value),
-        )
-        return session.session_id
 
     async def get(
         self, owner_id: str, space_id: SpaceId, operation_id: str
@@ -343,6 +266,13 @@ class PostgresOperations:
                 exclude_sensitive=exclude_sensitive,
             )
             return operation, changes
+
+
+class PostgresOperationQueue:
+    """供 Worker 领取任务，并在有效租约内提交执行结果。"""
+
+    def __init__(self, pool: AsyncConnectionPool[AsyncConnection[TupleRow]]) -> None:
+        self._pool = pool
 
     async def claim(self) -> ClaimedOperation | ClaimOutcome:
         """领取可执行的会话队首任务，或结算已耗尽次数的过期任务。"""

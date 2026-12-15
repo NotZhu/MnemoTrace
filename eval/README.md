@@ -24,7 +24,7 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
    uv sync --locked --group eval
    ```
 
-2. 将示例 TOML 复制到 `.artifacts/longmemeval.toml`。准备锁定的数据文件，填写实际服务、模型和服务版本。设置或更换 `reader.model` 时，同时将 `reader_context_tokens` 设为该服务提供的上下文窗口，并核对 `tokenizer` 是否适用于该回答模型。 [配置模板](longmemeval.example.toml) · [配置项](#基准与运行配置)
+2. 将示例 TOML 复制到 `.artifacts/longmemeval.toml`。准备锁定的数据文件，填写实际服务、模型和服务版本。设置或更换 `reader.model` 时，同时将 `reader.context_tokens` 设为该服务提供的上下文窗口，并核对 `reader.tokenizer` 是否适用于该回答模型。 [配置模板](longmemeval.example.toml) · [配置项](#基准与运行配置)
 
    `data_dir` 相对于配置文件解析。例如，将数据放在 `.artifacts/eval-data/longmemeval-s` 时，复制后的配置应填写 `data_dir = "eval-data/longmemeval-s"`。配置顶层的 `question_ids` 可指定少量真实题目 ID 供试跑。 [数据锁](benchmarks/dataset-lock.json)
 
@@ -39,6 +39,8 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 
 ## 基准与运行配置
 
+MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`、`session-2` 等标识，首次写入自动建会话。同一会话的所有批次复用标识，各批使用独立幂等键。请求大小预检包含会话标识和 JSON 包装。
+
 | 基准 | `benchmark` | 全量题数 | `data_dir` 下的输入 | 问答评分 |
 | --- | --- | ---: | --- | --- |
 | LongMemEval_S | `longmemeval-s` | 500 | `longmemeval_s_cleaned.json` | [上游裁判模板](benchmarks/longmemeval-judge.json)，由裁判模型返回 `yes` 或 `no`。 [数据来源](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) |
@@ -49,15 +51,21 @@ MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时�
 
 | 配置 | 填写要求 |
 | --- | --- |
-| `[reader]` | 填写回答端点、模型版本和输出上限。`reader_context_tokens` 记录回答模型上下文窗口。 |
-| `tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据截断、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
+| `[reader]` | 填写回答端点、模型版本和输出上限。`reader.context_tokens` 记录回答模型上下文窗口。 |
+| `reader.tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据截断、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
 | `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
 | `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
 | `answer_score_queue_capacity` | 等待答评的题数，默认 10。每份历史先提交已返回的召回结果，队列满时等待空位再派发答评。 |
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
-| 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判费用使用对应模型段配置的输入、输出价格，单位为每百万 token 的美元金额。 |
+| 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。各模型段的输入、输出价格（input_usd_per_million 和 output_usd_per_million）须同时填写或同时省略，单位为美元/百万 token。省略时费用未知，均为零表示免费。 |
+
+### 可选的来源原文
+
+在 `[mnemotrace]` 中显式设置 `include_source_messages = true` 即可启用。需要调整时可按 [HTTP 召回选项](../docs/reference/http-api.md#召回选项) 配置 `source_top_k`。服务端控制原文返回规模，评测端仅按 token 预算组装上下文。仅使用服务返回且能映射到本次历史的原文。事实先占用 `evidence_tokens`，剩余额度内按返回顺序追加完整消息，跳过放不下的消息。原文另受 `source_max_tokens`（默认 1536）限制，标识、角色、时间和分隔符计入预算。关闭时，显式填写 `source_top_k` 或 `source_max_tokens`都会在加载配置时触发警告，不影响运行。开启时，原文会发送给回答模型并保存在运行记录中，发布前须复核。
+
+排名指标仅使用事实候选。上下文覆盖额外核验实际装入的原文。逐题答案记录 `used_source_ids`、`source_tokens` 和 `sources_truncated`。分组报告统计使用的消息总数 `source_messages_used`、使用和截断原文的题数 `questions_with_sources` 和 `sources_truncated_questions`，以及所有已回答题目（含零用量）的 `mean_source_tokens`。启用时，重算和校验需要同一 tokenizer，离线环境须预先准备缓存。
 
 LongMemEval_S 含有单条消息打包后超过 64 KiB 的历史。示例设置 `max_body_bytes = 131072`。评测服务同步设置 `MNEMOTRACE_MAX_BODY_BYTES=131072`，使 API 接收评测端按 128 KiB 打包的请求。回答或裁判直连 DeepSeek 官方接口或阿里云百炼 DashScope 兼容接口时，可在对应模型段分别设置 `disable_thinking = "deepseek"` 或 `disable_thinking = "dashscope"`。 [配置模板](longmemeval.example.toml)
 
@@ -107,7 +115,7 @@ LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金�
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令使用协议 `mnemotrace-eval-1`。此前的开发期运行或公开包使用创建时的代码处理，包括仍需清理空间的旧运行。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
+评测命令使用协议 `mnemotrace-eval-1`。仅接受当前协议的运行和公开包。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"
@@ -155,6 +163,6 @@ uv run --locked python -m eval cleanup --run-dir ".artifacts/eval/<run_id>"
 
 - 命令解析、预检、执行和续跑入口。 [命令入口](__main__.py) · [运行流程](runner.py)
 - 静态注册表指向各基准定义。新增基准时，基准类型、注册表和数据锁使用同一名称。每个基准声明数据加载、判分、排名截断、适用的 BM25 切块和报告指标。基准扩展字段须与所在报告的核心字段名称互异。 [基准注册表](benchmarks/registry.py) · [基准定义](benchmarks/definition.py)
-- 全文与 BM25 的原文候选、MnemoTrace 的 HTTP 请求和统一的回答输入。 [本地对照组](backends.py) · [MnemoTrace HTTP 适配器](mnemotrace.py) · [回答模块](reader.py)
+- 全文与 BM25 的原文候选、MnemoTrace 的 HTTP 请求和统一的回答输入。 [本地对照组](backends.py) · [MnemoTrace HTTP 适配器](mnemotrace.py) · [HTTP 限制与标识格式](mnemotrace_contract.py) · [回答模块](reader.py)
 - 远端空间的登记、保留与清理。确认清理后，SQLite 在同一事务中撤销登记并保存清理事件。 [评测空间生命周期](spaces.py) · [本地记录](results/artifacts.py)
 - 逐题记录、源码指纹和报告重算。 [结果模块](results/) · [离线评测测试](../tests/eval/)

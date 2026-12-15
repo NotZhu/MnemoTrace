@@ -13,8 +13,11 @@ from eval.contracts import (
     BackendName,
     Benchmark,
     EvaluationError,
+    Evidence,
     ModelCall,
+    Retrieval,
     Session,
+    SourceMessage,
     Turn,
 )
 from eval.http import Chat, Http
@@ -29,7 +32,10 @@ def test_preflight_reports_base_prompt_limit_for_bm25(
     config: Config, dataset: Dataset
 ) -> None:
     config = config.model_copy(
-        update={"backends": ("bm25",), "reader_context_tokens": 50}
+        update={
+            "backends": ("bm25",),
+            "reader": config.reader.model_copy(update={"context_tokens": 50}),
+        }
     )
     with pytest.raises(EvaluationError, match="题目 q1 的基础回答提示超出模型窗口"):
         preflight(config, dataset, reader_for(config))
@@ -38,7 +44,9 @@ def test_preflight_reports_base_prompt_limit_for_bm25(
 def test_preflight_rejects_full_context_outside_model_window(
     config: Config, dataset: Dataset
 ) -> None:
-    config = config.model_copy(update={"reader_context_tokens": 50})
+    config = config.model_copy(
+        update={"reader": config.reader.model_copy(update={"context_tokens": 50})}
+    )
     with pytest.raises(EvaluationError, match="题目 q1 的全文请求超出模型窗口"):
         preflight(config, dataset, reader_for(config))
 
@@ -176,6 +184,8 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
                 "source_message_ids": [mid],
             },
         ],
+        "source_messages": None,
+        "source_messages_truncated": False,
         "degraded_reason": None,
     }
 
@@ -193,3 +203,124 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
         "[until 2023-03-01T00:00:00Z] Old membership.",
         "Prefers concise replies.",
     ]
+
+
+@pytest.mark.parametrize(
+    "total,source,expected", [(4096, 1536, True), (60, 1536, False), (4096, 10, False)]
+)
+def test_pack_whole_sources_with_two_budgets(
+    config: Config, total: int, source: int, expected: bool
+) -> None:
+    assert config.mnemotrace
+    memory = config.mnemotrace.model_copy(
+        update={"include_source_messages": True, "source_max_tokens": source}
+    )
+    reader = reader_for(
+        config.model_copy(update={"evidence_tokens": total, "mnemotrace": memory})
+    )
+    messages = tuple(
+        SourceMessage(
+            message_id=key * 32,
+            session_id="s",
+            turn_id=key,
+            role="assistant",
+            content=text,
+            event_time=None,
+            recorded_at="2026-01-01T00:00:00Z",
+        )
+        for key, text in (("a", "长" * 700), ("b", "详情"))
+    )
+    retrieval = Retrieval(
+        evidence=(Evidence(text="事实" * 5, session_ids=("s",), turn_ids=("a", "b")),),
+        is_ranked=True,
+        sources_mappable=True,
+        source_messages=messages,
+    )
+    context = reader.pack(retrieval, full=False)
+    assert context.truncated and reader.token_count(context.text) <= total
+    assert context.source_tokens <= source
+    assert context.ids == (("b" * 32,) if expected else ())
+    assert ("详情" in context.text) is expected
+    assert "长" not in context.text and context.text.startswith("事实" * 5)
+
+
+def test_sources_follow_response_not_server_internal_limits(config: Config) -> None:
+    """评测按来源映射核验返回值，允许服务使用不同的字符和读取数量预算。"""
+    assert config.mnemotrace
+    settings = config.mnemotrace.model_copy(update={"include_source_messages": True})
+    mids = [f"{i:032x}" for i in range(129)]
+    mapping = {mid: ("s", mid) for mid in mids}
+    raw = {
+        "evidence": [{"text": "合成事实", "source_message_ids": mids}],
+        "source_messages": [
+            {
+                "message_id": mids[-1],
+                "session_id": "c" * 32,
+                "role": "user",
+                "content": "甲" * 8001,
+                "event_time": None,
+                "recorded_at": "2026-01-01T00:00:00Z",
+            }
+        ],
+        "source_messages_truncated": True,
+        "degraded_reason": None,
+    }
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=raw))
+    with httpx.Client(transport=transport) as client:
+        backend = MnemoTrace(
+            Http(client, "mnemotrace", settings),
+            config.model_copy(update={"mnemotrace": settings}),
+            "owner",
+        )
+        space = PreparedSpace("d" * 32, mapping, [])
+        result = backend.retrieve(space, "问题", 1)
+        assert result.source_messages_truncated
+        assert result.source_messages[0].message_id == mids[-1]
+        raw["source_messages_truncated"] = False
+        with pytest.raises(EvaluationError, match="原文截断"):
+            backend.retrieve(space, "问题", 1)
+
+
+@pytest.mark.parametrize("invalid", ["outside_history", "outside_top_k", "duplicate"])
+def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
+    """服务响应不能带入其他历史、超出要求排名或重复的原文。"""
+    assert config.mnemotrace
+    settings = config.mnemotrace.model_copy(
+        update={"include_source_messages": True, "source_top_k": 1}
+    )
+    first, second = "a" * 32, "b" * 32
+    message = {
+        "message_id": second if invalid == "outside_top_k" else first,
+        "session_id": "c" * 32,
+        "role": "assistant",
+        "content": "合成文本",
+        "event_time": None,
+        "recorded_at": "2026-01-01T00:00:00Z",
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["source_top_k"] == 1
+        return httpx.Response(
+            200,
+            json={
+                "evidence": [
+                    {"text": "合成事实", "source_message_ids": [mid]}
+                    for mid in (first, second)
+                ],
+                "source_messages": [message] * (2 if invalid == "duplicate" else 1),
+                "source_messages_truncated": False,
+                "degraded_reason": None,
+            },
+        )
+
+    mapping = {second: ("s", "t2")}
+    if invalid != "outside_history":
+        mapping[first] = ("s", "t1")
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        backend = MnemoTrace(
+            Http(client, "mnemotrace", settings),
+            config.model_copy(update={"mnemotrace": settings}),
+            "owner",
+        )
+        with pytest.raises(EvaluationError, match="原文来源"):
+            backend.retrieve(PreparedSpace("d" * 32, mapping, []), "问题", 2)

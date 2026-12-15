@@ -15,7 +15,7 @@ import psycopg
 
 from .adapters.inference import InferenceRequestError, open_inference
 from .adapters.postgres.migrate import migration_checksums, migration_ledger_matches
-from .adapters.postgres.operations import PostgresOperations
+from .adapters.postgres.operations import PostgresOperationQueue
 from .adapters.postgres.pool import runtime_pool
 from .adapters.postgres.profile_refresh import PostgresProfileRefresh
 from .adapters.postgres.session_summary_refresh import PostgresSessionSummaryRefresh
@@ -98,7 +98,7 @@ async def _serve(
             )
 
         write_runner = OperationRunner(
-            PostgresOperations(pool), remember_for, _is_transient
+            PostgresOperationQueue(pool), remember_for, _is_transient
         )
         profile_runner = ProfileRefreshRunner(
             PostgresProfileRefresh(pool),

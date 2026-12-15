@@ -3,20 +3,24 @@
 from datetime import datetime
 from typing import Annotated, Self, TypedDict
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from ...application.recall import (
+    DEFAULT_SOURCE_TOP_K,
+    MAX_TOP_K,
     RecallDegradedReason,
     RecallEvidence,
     RecallFilters,
     RecallRelation,
     RecallResult,
+    SourceOptions,
 )
 from ...domain.enums import Role, Source
 from ...domain.fact import Fact
 from ...domain.message import Message
 from ...domain.time import optional_utc_datetime, utc_datetime
 from ...domain.values import KNOWN_LABELS, Label
+from .common import SessionKey
 
 
 def _validate_label(value: str) -> str:
@@ -95,6 +99,52 @@ def _evidence_fields(evidence: RecallEvidence) -> _EvidenceFields:
     }
 
 
+class MessageResponse(BaseModel):
+    """独立读取的一条会话原文。"""
+
+    message_id: str
+    session_id: SessionKey
+    role: Role
+    content: str
+    event_time: datetime | None
+    recorded_at: datetime
+
+    @classmethod
+    def from_message(cls, message: Message) -> Self:
+        """以 UTC 表示原文的事件和收录时间。"""
+        return cls(
+            message_id=message.id.value,
+            session_id=message.session_id.value,
+            role=message.role,
+            content=message.content,
+            event_time=optional_utc_datetime(message.event_time),
+            recorded_at=utc_datetime(message.recorded_at),
+        )
+
+
+class SourceMessageOptions(BaseModel):
+    """显式开启后返回整条原文，可能包含事实之外的内容。"""
+
+    include_source_messages: Annotated[bool, Field(strict=True)] = False
+    source_top_k: Annotated[int, Field(strict=True, ge=1, le=MAX_TOP_K)] = (
+        DEFAULT_SOURCE_TOP_K
+    )
+
+    @model_validator(mode="after")
+    def validate_source_options(self) -> Self:
+        if not self.include_source_messages and "source_top_k" in self.model_fields_set:
+            raise ValueError("指定 source_top_k 时须开启 include_source_messages")
+        return self
+
+    def to_source_options(self) -> SourceOptions | None:
+        """将接口开关和排名范围转换为应用层选项。"""
+        return (
+            SourceOptions(top_k=self.source_top_k)
+            if self.include_source_messages
+            else None
+        )
+
+
 class RecallResponse(BaseModel):
     """按相关性排序的证据及降级、重排与预算结果。"""
 
@@ -102,6 +152,8 @@ class RecallResponse(BaseModel):
     degraded_reason: RecallDegradedReason | None
     rerank_applied: bool
     truncated: bool
+    source_messages: list[MessageResponse] | None
+    source_messages_truncated: bool
 
     @classmethod
     def from_result(cls, result: RecallResult) -> Self:
@@ -113,6 +165,12 @@ class RecallResponse(BaseModel):
             degraded_reason=result.degraded_reason,
             rerank_applied=result.rerank_applied,
             truncated=result.truncated,
+            source_messages=(
+                [MessageResponse.from_message(m) for m in result.source_messages]
+                if result.source_messages is not None
+                else None
+            ),
+            source_messages_truncated=result.source_messages_truncated,
         )
 
 
@@ -135,29 +193,6 @@ class FactResponse(EvidenceResponse):
             sensitive=fact.sensitive,
             source=fact.source,
             labels=[label.value for label in fact.labels],
-        )
-
-
-class MessageResponse(BaseModel):
-    """独立读取的一条会话原文。"""
-
-    message_id: str
-    session_id: str
-    role: Role
-    content: str
-    event_time: datetime | None
-    recorded_at: datetime
-
-    @classmethod
-    def from_message(cls, message: Message) -> Self:
-        """以 UTC 表示原文的事件和收录时间。"""
-        return cls(
-            message_id=message.id.value,
-            session_id=message.session_id.value,
-            role=message.role,
-            content=message.content,
-            event_time=optional_utc_datetime(message.event_time),
-            recorded_at=utc_datetime(message.recorded_at),
         )
 
 

@@ -296,6 +296,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/spaces/{space_id}/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Graph
+         * @description 读取空间内可见的实体关系，按关系条数截断。
+         */
+        get: operations["getGraph"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/spaces/{space_id}/facts": {
         parameters: {
             query?: never;
@@ -400,7 +420,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/spaces/{space_id}/sessions/{session_id}/remember": {
+    "/v1/spaces/{space_id}/remember": {
         parameters: {
             query?: never;
             header?: never;
@@ -547,6 +567,16 @@ export interface components {
          * @description 在单一空间内召回证据并流式生成回答。
          */
         AnswerRequest: {
+            /**
+             * Include Source Messages
+             * @default false
+             */
+            include_source_messages?: boolean;
+            /**
+             * Source Top K
+             * @default 3
+             */
+            source_top_k?: number;
             /** Query */
             query: string;
             /**
@@ -575,8 +605,6 @@ export interface components {
              */
             include_sensitive?: boolean;
             filters?: components["schemas"]["RecallFilterRequest"] | null;
-            /** Max Evidence Chars */
-            max_evidence_chars?: number | null;
         };
         /**
          * ConsoleSessionResponse
@@ -605,6 +633,12 @@ export interface components {
             /** Source Message Ids */
             source_message_ids: string[];
         };
+        /**
+         * EntityKind
+         * @description 区分按名称识别的实体和空间绑定的用户。
+         * @enum {string}
+         */
+        EntityKind: "named" | "space_user";
         /**
          * EvidenceResponse
          * @description 模型可使用的事实证据，不展开原文。
@@ -695,6 +729,36 @@ export interface components {
         };
         /** @enum {string} */
         FactState: "current" | "history" | "all";
+        /** GraphEdge */
+        GraphEdge: {
+            /** Fact Id */
+            fact_id: string;
+            /** Subject Entity Id */
+            subject_entity_id: string;
+            /** Predicate */
+            predicate: string;
+            /** Object Entity Id */
+            object_entity_id: string;
+            /** Text */
+            text: string;
+            /** Valid At */
+            valid_at: string | null;
+            /** Invalid At */
+            invalid_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "current" | "history" | "future";
+        };
+        /** GraphNode */
+        GraphNode: {
+            /** Entity Id */
+            entity_id: string;
+            /** Name */
+            name: string;
+            kind: components["schemas"]["EntityKind"];
+        };
         /**
          * GraphOptions
          * @description 限制一次图召回的起点、谓词与深度。
@@ -709,6 +773,23 @@ export interface components {
              * @default 2
              */
             max_hops?: number;
+        };
+        /**
+         * GraphResponse
+         * @description 仅包含返回关系涉及的实体，所有状态按同一时刻计算。
+         */
+        GraphResponse: {
+            /** Nodes */
+            nodes: components["schemas"]["GraphNode"][];
+            /** Edges */
+            edges: components["schemas"]["GraphEdge"][];
+            /** Has More */
+            has_more: boolean;
+            /**
+             * Evaluated At
+             * Format: date-time
+             */
+            evaluated_at: string;
         };
         /**
          * MessagePage
@@ -898,6 +979,16 @@ export interface components {
          * @description 查询单一空间内的事实证据。
          */
         RecallRequest: {
+            /**
+             * Include Source Messages
+             * @default false
+             */
+            include_source_messages?: boolean;
+            /**
+             * Source Top K
+             * @default 3
+             */
+            source_top_k?: number;
             /** Query */
             query: string;
             /**
@@ -926,8 +1017,6 @@ export interface components {
              */
             include_sensitive?: boolean;
             filters?: components["schemas"]["RecallFilterRequest"] | null;
-            /** Max Evidence Chars */
-            max_evidence_chars?: number | null;
         };
         /**
          * RecallResponse
@@ -941,6 +1030,10 @@ export interface components {
             rerank_applied: boolean;
             /** Truncated */
             truncated: boolean;
+            /** Source Messages */
+            source_messages: components["schemas"]["MessageResponse"][] | null;
+            /** Source Messages Truncated */
+            source_messages_truncated: boolean;
         };
         /** @enum {string} */
         RefreshStatus: "idle" | "queued" | "running" | "succeeded" | "failed";
@@ -972,6 +1065,8 @@ export interface components {
          * @description 按会话内的发言顺序接收非空批次。
          */
         RememberRequest: {
+            /** Session Id */
+            session_id?: string | null;
             /** Messages */
             messages: components["schemas"]["RememberMessage"][];
         };
@@ -1005,6 +1100,18 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Preview */
+            preview?: string | null;
+            /**
+             * Message Count
+             * @default 0
+             */
+            message_count?: number;
+            /**
+             * Fact Count
+             * @default 0
+             */
+            fact_count?: number;
         };
         /**
          * Source
@@ -6004,6 +6111,266 @@ export interface operations {
             };
         };
     };
+    getGraph: {
+        parameters: {
+            query?: {
+                state?: components["schemas"]["FactState"];
+                include_sensitive?: boolean;
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                        errors?: {
+                            /** Location */
+                            location: string;
+                            /** Path */
+                            path: string;
+                            /** Code */
+                            code: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /**
+                         * Type
+                         * @default about:blank
+                         */
+                        type?: string;
+                        /** Title */
+                        title: string;
+                        /** Status */
+                        status: number;
+                        /** Detail */
+                        detail: string;
+                        /** Code */
+                        code: string;
+                        /** Request Id */
+                        request_id: string;
+                    };
+                };
+            };
+        };
+    };
     listFacts: {
         parameters: {
             query?: {
@@ -7563,7 +7930,6 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                session_id: string;
             };
             cookie?: never;
         };

@@ -23,6 +23,8 @@ from ..contracts import (
     Retrieval,
     Score,
 )
+from ..mnemotrace import verify_sources
+from ..reader import Reader
 from .artifacts import (
     RESULT_STAGES,
     Event,
@@ -110,6 +112,9 @@ class _BackendMetrics:
         default_factory=lambda: defaultdict(list)
     )
     context_tokens: list[int] = field(default_factory=list)
+    source_tokens: list[int] = field(default_factory=list)
+    source_messages_used: int = 0
+    sources_truncated: int = 0
     reader_models: set[str] = field(default_factory=set)
     judge_models: set[str] = field(default_factory=set)
     reader: _Usage = field(default_factory=_Usage)
@@ -119,7 +124,7 @@ class _BackendMetrics:
 def build_report(source: ReportSource) -> dict[str, object]:
     """验证冻结后的题目覆盖，并基于原始记录生成报告。"""
     manifest = source.report_manifest()
-    manifest.require_current_protocol()
+    PublicManifest.validate_protocol_version(manifest.protocol_version)
     config = manifest.config
     benchmark = config.benchmark
     definition = benchmark_definition(benchmark)
@@ -142,7 +147,7 @@ def build_report(source: ReportSource) -> dict[str, object]:
         name: _BackendMetrics(retrieval_eligible=eligible) for name in config.backends
     }
     event_failures = _summarize_events(source, questions, groups, errors)
-    _recompute_questions(source, config.benchmark, questions, groups, errors)
+    _recompute_questions(source, config, questions, groups, errors)
 
     reader_models = {
         model for group in groups.values() for model in group.reader_models
@@ -235,12 +240,20 @@ def _summarize_events(
 
 def _recompute_questions(
     source: ReportSource,
-    benchmark: Benchmark,
+    config: PublicConfig,
     questions: dict[str, Case],
     groups: dict[str, _BackendMetrics],
     errors: list[str],
 ) -> None:
+    benchmark = config.benchmark
     definition = benchmark_definition(benchmark)
+    reader = (
+        Reader.from_config(config)
+        if config.mnemotrace
+        and config.mnemotrace.include_source_messages
+        and "mnemotrace" in config.backends
+        else None
+    )
     previous: tuple[str, str] | None = None
     recorded = unexpected = 0
     for result in source.results():
@@ -260,7 +273,15 @@ def _recompute_questions(
             continue
         recorded += count
         try:
-            error = _recompute_question(benchmark, definition, case, result, group)
+            error = _recompute_question(
+                benchmark,
+                definition,
+                case,
+                result,
+                group,
+                reader if result.backend == "mnemotrace" else None,
+                config,
+            )
             if error is not None:
                 errors.append(f"{key[0]}/{key[1]} 的{error}")
         except (EvaluationError, ValidationError):
@@ -279,6 +300,8 @@ def _recompute_question(
     case: Case,
     result: QuestionResult,
     group: _BackendMetrics,
+    reader: Reader | None,
+    config: PublicConfig,
 ) -> str | None:
     retrieval_record, answer_record, score_record = (
         result.retrieve,
@@ -302,6 +325,35 @@ def _recompute_question(
     group.latency_seconds["query_to_answer"].append(
         retrieval_record.seconds + answer_record.seconds
     )
+    # 排名只使用原始候选，覆盖率另按实际装入的来源重建。
+    context_retrieval = retrieved
+    if reader is not None:
+        assert config.mnemotrace is not None
+        verify_sources(retrieved, config.mnemotrace)
+        packed = reader.pack(retrieved, full=False)
+        if (
+            packed.text != answer.context
+            or packed.ids != answer.used_source_ids
+            or packed.source_tokens != answer.source_tokens
+            or packed.truncated != answer.sources_truncated
+            or reader.token_count(packed.text) != answer.context_tokens
+            or reader.prompt(case.query, packed.text) != answer.prompt
+        ):
+            return "原文或回答上下文与冻结记录不一致"
+        context_retrieval = retrieved.model_copy(
+            update={"evidence": retrieved.evidence + packed.sources}
+        )
+    elif (
+        retrieved.source_messages
+        or retrieved.source_messages_truncated
+        or answer.used_source_ids
+        or answer.source_tokens
+        or answer.sources_truncated
+    ):
+        return "未启用原文的对照组含有补充原文"
+    group.source_tokens.append(answer.source_tokens)
+    group.source_messages_used += len(answer.used_source_ids)
+    group.sources_truncated += int(answer.sources_truncated)
     group.context_tokens.append(answer.context_tokens)
     group.reader_models.add(answer.completion.model)
 
@@ -316,7 +368,7 @@ def _recompute_question(
     group.categories[reference.category].append(score.correct)
     if definition.context_evidence is not None:
         coverage = definition.context_evidence(
-            case, retrieved, answer.context, result.backend == "full-context"
+            case, context_retrieval, answer.context, result.backend == "full-context"
         )
         if coverage is not None:
             group.context_evidence.append(coverage)
@@ -357,6 +409,12 @@ def _group_summary(
         },
         "mean_context_tokens": fmean(group.context_tokens)
         if group.context_tokens
+        else None,
+        "source_messages_used": group.source_messages_used,
+        "questions_with_sources": sum(n > 0 for n in group.source_tokens),
+        "sources_truncated_questions": group.sources_truncated,
+        "mean_source_tokens": fmean(group.source_tokens)
+        if group.source_tokens
         else None,
         "reader_usage": group.reader.summary(config.reader),
         "judge_usage": group.judge.summary(config.judge),

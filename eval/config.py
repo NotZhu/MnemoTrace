@@ -2,6 +2,7 @@
 
 import os
 import tomllib
+import warnings
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_v
 
 from .benchmarks.registry import benchmark_definition
 from .contracts import BackendName, Benchmark, Record
+from .mnemotrace_contract import MAX_TOP_K
 from .tokenizer import DEFAULT_TOKENIZER
 
 ALL_BACKENDS: tuple[BackendName, ...] = ("mnemotrace", "full-context", "bm25")
@@ -63,6 +65,30 @@ class ModelSettings(Record):
         default=None, ge=0, allow_inf_nan=False
     )
 
+    @model_validator(mode="after")
+    def validate_prices(self) -> Self:
+        """仅在两种价格齐备时估算费用。"""
+        if (self.input_usd_per_million is None) != (
+            self.output_usd_per_million is None
+        ):
+            raise ValueError(
+                "input_usd_per_million 和 output_usd_per_million 须同时填写或同时省略"
+            )
+        return self
+
+
+class ReaderSettings(ModelSettings):
+    """回答模型的上下文窗口和证据计量方式。"""
+
+    context_tokens: PositiveInt
+    tokenizer: str = Field(default=DEFAULT_TOKENIZER, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_window(self) -> Self:
+        if self.max_output_tokens >= self.context_tokens:
+            raise ValueError("回答输出上限须小于模型上下文窗口")
+        return self
+
 
 class MemorySettings(Record):
     """标识独立评测实例及其写入和嵌入模型版本。"""
@@ -70,10 +96,17 @@ class MemorySettings(Record):
     version: str = Field(min_length=1)
     write_model: str = Field(min_length=1)
     embedding_model: str = Field(min_length=1)
+    include_source_messages: bool = Field(default=False, strict=True)
+    source_top_k: int = Field(default=3, strict=True, ge=1, le=MAX_TOP_K)
+    source_max_tokens: int = Field(default=1536, strict=True, ge=1)
 
 
 class Model(Endpoint, ModelSettings):
     """包含连接配置的模型设置。"""
+
+
+class ReaderModel(Model, ReaderSettings):
+    """包含连接配置的回答模型。"""
 
 
 class Memory(Endpoint, MemorySettings):
@@ -84,14 +117,12 @@ class PublicConfig(Record):
     """记录可以随评测结果发布的运行设置。"""
 
     benchmark: Benchmark
-    reader: ModelSettings
+    reader: ReaderSettings
     judge: ModelSettings | None = None
     mnemotrace: MemorySettings | None = None
     backends: tuple[BackendName, ...] = ALL_BACKENDS
-    reader_context_tokens: PositiveInt
-    tokenizer: str = Field(default=DEFAULT_TOKENIZER, min_length=1)
     evidence_tokens: PositiveInt = 4096
-    top_k: int = Field(default=20, ge=1, le=100)
+    top_k: int = Field(default=20, ge=1, le=MAX_TOP_K)
     timeout_seconds: PositiveFloat = 90
     write_timeout_seconds: PositiveFloat = Field(default=240, allow_inf_nan=False)
     max_body_bytes: PositiveInt = 65536
@@ -111,8 +142,6 @@ class PublicConfig(Record):
             raise ValueError("该基准需要配置裁判模型")
         if "mnemotrace" in self.backends and self.mnemotrace is None:
             raise ValueError("缺少 mnemotrace 实例配置")
-        if self.reader.max_output_tokens >= self.reader_context_tokens:
-            raise ValueError("回答输出上限须小于模型上下文窗口")
         return self
 
 
@@ -120,7 +149,7 @@ class Config(PublicConfig):
     """定义一次评测的运行设置和本地连接配置。"""
 
     data_dir: Path
-    reader: Model
+    reader: ReaderModel
     judge: Model | None = None
     mnemotrace: Memory | None = None
 
@@ -129,6 +158,17 @@ def load_config(path: Path) -> Config:
     """读取 TOML 并将数据路径固定为绝对路径。"""
     with path.open("rb") as file:
         config = Config.model_validate(tomllib.load(file))
+    memory = config.mnemotrace
+    if memory and not memory.include_source_messages:
+        ignored = memory.model_fields_set & {
+            "source_top_k",
+            "source_max_tokens",
+        }
+        if ignored:
+            warnings.warn(
+                f"原文补充未开启，以下配置不会生效：{', '.join(sorted(ignored))}",
+                stacklevel=2,
+            )
     return config.model_copy(
         update={"data_dir": (path.parent / config.data_dir).resolve()}
     )

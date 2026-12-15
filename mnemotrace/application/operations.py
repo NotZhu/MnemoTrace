@@ -43,12 +43,21 @@ type OperationStatus = Literal["queued", "running", "succeeded", "failed"]
 _LOG = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class SubmitCommand:
+    """提交有序消息批次，省略会话标识时为本次写入新建会话。"""
+
+    messages: tuple[MessageInput, ...]
+    idempotency_key: str
+    session_id: SessionId | None = None
+
+
 class IdempotencyConflict(ValueError):
     """幂等键已用于同一空间的另一批写入。"""
 
 
 class ErasedWrite(LookupError):
-    """请求引用了已经擦除的写入或来源。"""
+    """请求引用了已经擦除的写入或会话。"""
 
 
 class QueueFull(RuntimeError):

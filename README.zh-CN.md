@@ -78,7 +78,7 @@ flowchart LR
 
 **写入路径。** API 保存写入任务后返回 `202`。写入进程领取任务，在空间写锁之外抽取事实并比对候选。提交前，它在锁内复核事实版本、擦除状态和会话，然后在同一事务中写入原文、事实变更和任务状态。
 
-**读取路径。** 按空间和时点构造可见候选，用倒数排名融合（RRF）合并词法、向量和可选图排序；按需重排；最后按 `top_k` 和 `max_evidence_chars` 裁剪。
+**读取路径。** 按空间和时点构造可见候选，用倒数排名融合（RRF）合并词法、向量和可选图排序；按需重排；最后按 `top_k` 限制事实条数。内置问答与 MCP 召回另受[上下文预算](docs/reference/http-api.md#召回选项)限制。
 
 核心对象：**空间**划定记忆与访问范围；**会话**组织有序消息；**事实**包含主体、谓词、对象、有效期和原文引用；**任务**是一次写入作业。
 
@@ -123,21 +123,18 @@ flowchart LR
 
 ## 调用 API
 
-下面的示例创建会话、提交一批消息并召回证据。命令需要 `curl` 和 Python 3。把占位符换成 `admin issue` 返回的 `token` 和 `default_space_id`。
+下面的示例提交一批消息并召回证据。命令需要 `curl` 和 Python 3。把占位符换成 `admin issue` 返回的 `token` 和 `default_space_id`。
 
 ```bash
 BASE_URL=http://127.0.0.1:8000
 API_KEY='<token>'
 SPACE_ID='<space_id>'
 
-SESSION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions" \
-  -H "Authorization: Bearer $API_KEY" \
-  | python3 -c 'import json, sys; print(json.load(sys.stdin)["session_id"])')
-
-OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSION_ID/remember" \
+WRITE_KEY=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/remember" \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
-  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4().hex)')" \
+  -H "Idempotency-Key: $WRITE_KEY" \
   -d '{"messages":[{"role":"user","content":"从 2026 年 10 月 1 日起，我工作日坐地铁上班。"}]}' \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["operation_id"])')
 
@@ -145,10 +142,10 @@ OPERATION_ID=$(curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSIO
 curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"query":"我工作日怎么上班？","top_k":3,"max_evidence_chars":600}'
+  -d '{"query":"我工作日怎么上班？","top_k":3}'
 ```
 
-`remember` 返回 `202 Accepted` 和 `operation_id`。轮询 `GET /v1/spaces/{space_id}/operations/{operation_id}`，直到 `status` 为 `succeeded`，再调用 `recall`。一次成功的召回响应节选如下：
+`remember` 返回 `202 Accepted`、`operation_id` 和 `session_id`。省略 `session_id` 时自动创建会话，指定时首次创建、后续追加。HTTP 和 MCP 在同一空间共用幂等键，重试时保持原键和原请求不变。轮询 `GET /v1/spaces/{space_id}/operations/{operation_id}`，直到 `status` 为 `succeeded`，再调用 `recall`。一次成功的召回响应节选如下：
 
 ```json
 {

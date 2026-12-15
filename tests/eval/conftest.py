@@ -6,7 +6,7 @@ import pytest
 
 from eval import mnemotrace, tokenizer
 from eval.benchmarks.data import Dataset, Release
-from eval.config import Config, Memory, Model
+from eval.config import Config, Memory, Model, ReaderModel
 from eval.contracts import Case, Query, Reference, Session, Turn
 from tests.eval.support import EVENT_TIME
 
@@ -50,9 +50,11 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
     return Config(
         benchmark="longmemeval-s",
         data_dir=tmp_path,
-        reader_context_tokens=2000,
-        reader=Model(
-            base_url="http://127.0.0.1:8001/v1", model="reader", max_output_tokens=5
+        reader=ReaderModel(
+            context_tokens=2000,
+            base_url="http://127.0.0.1:8001/v1",
+            model="reader",
+            max_output_tokens=5,
         ),
         judge=Model(
             base_url="http://127.0.0.1:8002/v1", model="judge", max_output_tokens=5

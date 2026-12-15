@@ -5,10 +5,11 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ...application.operations import Operation, OperationStatus
+from ...application.operations import Operation, OperationStatus, SubmitCommand
 from ...application.remember import MessageInput, RememberStage
 from ...domain.enums import Role
-from .common import RFC3339, NonblankText, PageQuery, ResourceId
+from ...domain.ids import SessionId
+from .common import RFC3339, NonblankText, PageQuery, SessionKey
 
 
 class RememberMessage(BaseModel):
@@ -37,7 +38,15 @@ class RememberRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    session_id: SessionKey | None = None
     messages: Annotated[list[RememberMessage], Field(min_length=1, max_length=64)]
+
+    def to_command(self, key: str) -> SubmitCommand:
+        return SubmitCommand(
+            tuple(message.to_input() for message in self.messages),
+            key,
+            SessionId(self.session_id) if self.session_id is not None else None,
+        )
 
 
 class OperationError(BaseModel):
@@ -51,7 +60,7 @@ class OperationSummary(BaseModel):
     """写入进度与失败诊断。"""
 
     operation_id: str
-    session_id: str
+    session_id: SessionKey
     status: OperationStatus
     attempts: Annotated[int, Field(ge=0)]
     created_at: datetime
@@ -100,7 +109,7 @@ class OperationListQuery(PageQuery):
     """查询同一空间内指定状态或会话的任务。"""
 
     status: OperationStatus | None = None
-    session_id: ResourceId | None = None
+    session_id: SessionKey | None = None
 
 
 class OperationPage(BaseModel):

@@ -99,7 +99,7 @@ test('空间统计读取当前空间，拒绝缺字段或不能准确显示的�
 test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求不附带额外正文', async () => {
   const s = setupApi()
   const opId = 'b'.repeat(32)
-  const sessId = 'c'.repeat(32)
+  const sessId = 'chat-Test_1'
   const factId = 'd'.repeat(32)
   const iso = '2026-12-05T08:00:00Z'
 
@@ -211,12 +211,12 @@ function setupPage(pageName) {
     format: 'cjs',
     write: false,
     jsx: 'automatic',
-    external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/*', '../hooks/queries', '../store/auth', '../lib/api', '../lib/clipboard'],
+    external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/*', '../hooks/queries', '../store/auth', '../store/preferences', '../lib/api', '../lib/clipboard'],
   }).outputFiles[0].text
 
   const spaceId = 'a'.repeat(32)
   const opId = 'b'.repeat(32)
-  const sessId = 'c'.repeat(32)
+  const sessId = 'chat-Test_1'
   const iso = '2026-12-05T08:00:00Z'
   const operation = {
     operation_id: opId,
@@ -336,6 +336,15 @@ function setupPage(pageName) {
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null })
       if (name === '../hooks/queries') return queries
       if (name === '../store/auth') return { useAuth: (selector) => selector({ spaceId: selectedSpace, selectSpace: (next) => { selectedSpace = next } }) }
+      if (name === '../store/preferences') {
+        const defaults = {
+          ask: { topK: 10, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false },
+        }
+        return {
+          DEFAULT_SPACE_PREFERENCES: defaults,
+          useSpacePreference: (page, field) => react.useState(defaults[page][field]),
+        }
+      }
       if (name === '../lib/api') return { newMessageId: () => `idem-${++idCounter}` }
       if (name === '../lib/clipboard') return { copyText: async () => {} }
       if (name === '../components/Toast') return { toast: { success: (m) => toasts.push(m), error: (m) => toasts.push(m) } }
@@ -401,7 +410,7 @@ test('写入任务页面校验会话筛选格式，并展示失败任务的诊�
   const s = setupPage('Operations')
   assert(s.textOf(s.render()).includes('阶段：事实抽取'))
   const input = () => s.find((n) => n.type === 'input')
-  input().props.onChange({ target: { value: 'invalid-session' } })
+  input().props.onChange({ target: { value: 'invalid/session' } })
   assert.equal(input().props['aria-invalid'], true)
   assert.equal(s.listQueries.at(-1).session_id, undefined)
 

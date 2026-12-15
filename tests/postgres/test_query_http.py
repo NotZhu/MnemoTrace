@@ -6,11 +6,12 @@ import pytest
 from psycopg.errors import ForeignKeyViolation
 
 from mnemotrace.adapters.postgres import PostgresStorage
-from mnemotrace.adapters.postgres.operations import PostgresOperations
+from mnemotrace.adapters.postgres.operations import PostgresOperationQueue
 from mnemotrace.application.operations import ClaimedOperation
 from mnemotrace.application.remember import RememberResult
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import SessionId
+from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.ports.storage import CutoffTrigger, FactChange
 from mnemotrace.server.v1.audit_schemas import FactChangeResponse
 
@@ -19,6 +20,79 @@ from .sample import fact, message, resource_id, run, space
 from .test_operations import _scope
 
 pytestmark = pytest.mark.postgres
+
+
+def test_space_graph(database: PgDatabase) -> None:
+    """仅在可见关系截断后组装节点，按两端和谓词搜索。"""
+
+    async def exercise() -> None:
+        async with _scope(database, configured=False) as scope:
+            path = scope.path + "/graph"
+            assert (await scope.status(path)).json()["nodes"] == []
+            assert (
+                await scope.client.get(path, headers=scope.foreign_headers)
+            ).status_code == 404
+            storage = PostgresStorage(scope.connections, owner_id=scope.owner)
+            async with storage.session(scope.space_id, write=True) as writer:
+                user = await writer.upsert_entity(Entity(scope.space_id, "北京"))
+                tea = await writer.upsert_entity(Entity(scope.space_id, "Tea%_"))
+                hidden = await writer.upsert_entity(Entity(scope.space_id, "隐藏"))
+                current = replace(fact(user, "a" * 32), object=EntityRef(tea.id))
+                old = replace(
+                    current,
+                    id=fact(user, "b" * 32).id,
+                    predicate=Predicate("收藏"),
+                    invalid_at=10.0,
+                    expired_at=10.0,
+                )
+                future = replace(
+                    current,
+                    id=fact(user, "c" * 32).id,
+                    valid_at=4102444800.0,
+                    object=EntityRef(hidden.id),
+                )
+                private = replace(
+                    current,
+                    id=fact(user, "d" * 32).id,
+                    sensitive=True,
+                    object=EntityRef(hidden.id),
+                )
+                await writer.save_facts(
+                    (current, old, future, private, fact(user, "e" * 32)),
+                    changed_at=10.0,
+                )
+            for term in ("北京", " tea%_ ", "喜欢", "%_"):
+                result = await scope.client.get(
+                    path, headers=scope.headers, params={"q": term}
+                )
+                assert result.status_code == 200, result.text
+                graph = result.json()
+                assert [n["name"] for n in graph["nodes"]] == ["北京", "Tea%_"]
+                assert [e["fact_id"] for e in graph["edges"]] == [current.id.value]
+            assert (await scope.status(path + "?q=Tea_")).json()["edges"] == []
+            page = (await scope.status(path + "?state=all&limit=1")).json()
+            assert page["has_more"] and len(page["nodes"]) == 2
+            assert page["edges"][0]["status"] == "future"
+            all_rows = (await scope.status(path + "?state=all")).json()
+            assert len(all_rows["nodes"]) == 3 and not all_rows["has_more"]
+            assert [e["status"] for e in all_rows["edges"]] == [
+                "future",
+                "history",
+                "current",
+            ]
+            assert (
+                len((await scope.status(path + "?state=history")).json()["edges"]) == 1
+            )
+            assert (
+                len(
+                    (await scope.status(path + "?include_sensitive=true")).json()[
+                        "edges"
+                    ]
+                )
+                == 2
+            )
+
+    run(exercise())
 
 
 def test_operations_page_is_bound_to_space_and_filters(database: PgDatabase) -> None:
@@ -140,7 +214,7 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
                 "next_cursor": None,
             }
 
-            queue = PostgresOperations(scope.connections)
+            queue = PostgresOperationQueue(scope.connections)
             job = await queue.claim()
             assert (
                 isinstance(job, ClaimedOperation)
@@ -364,7 +438,7 @@ def test_publish_requires_matching_audit_rows_and_operation_space(
             session = await scope.new_session()
             accepted = await scope.submit(session, "audit", "合成消息")
             audit_path = accepted.headers["Location"] + "/fact-changes"
-            queue = PostgresOperations(scope.connections)
+            queue = PostgresOperationQueue(scope.connections)
             job = await queue.claim()
             assert isinstance(job, ClaimedOperation)
             storage = PostgresStorage(scope.connections, owner_id=scope.owner)

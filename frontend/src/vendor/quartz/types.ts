@@ -7,13 +7,14 @@ export interface QuartzGraphSettings {
   centerForce: number
   linkDistance: number
   linkForce: number
+  showArrows: boolean
   showRelations: boolean
   opacityScale: number
 }
 
 export const DEFAULT_QUARTZ_SETTINGS: QuartzGraphSettings = {
   nodeScale: 1.4, lineWidth: 0.8, repelForce: 1, centerForce: 0.2,
-  linkDistance: 110, linkForce: 0.6, showRelations: false, opacityScale: 3,
+  linkDistance: 110, linkForce: 0.6, showArrows: true, showRelations: false, opacityScale: 3,
 }
 
 export interface QuartzGraphView {
@@ -38,6 +39,7 @@ export interface QuartzGraphController {
   resize(width: number, height: number): void
   zoomBy(factor: number): void
   panBy(x: number, y: number): void
+  centerOn(id: string): void
   fit(): void
   reset(): void
   destroy(): void

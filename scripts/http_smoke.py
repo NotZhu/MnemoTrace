@@ -73,11 +73,8 @@ def _find_space(client: httpx.Client, name: str) -> str | None:
 def _write(
     client: httpx.Client, space: str, key: str, role: str, text: str, timeout: int
 ) -> tuple[str, str]:
-    session = _location(
-        _request(client, "POST", f"{space}/sessions", 201), f"{space}/sessions/"
-    )
     payload = {"messages": [{"role": role, "content": text}]}
-    path = f"{session}/remember"
+    path = f"{space}/remember"
     accepted = _request(client, "POST", path, 202, body=payload, key=key)
     operation = _location(accepted, f"{space}/operations/")
     replay = _request(client, "POST", path, 202, body=payload, key=key)

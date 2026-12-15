@@ -5,18 +5,17 @@ from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
 from time import monotonic
-from typing import cast
 
 import psycopg
 from fastapi import Request
 from psycopg_pool import PoolTimeout, TooManyRequests
 from starlette.responses import Response
 
-from ...adapters.postgres.operations import PostgresOperations
 from ...adapters.postgres.storage import PostgresStorage
 from ...domain.ids import SpaceId
 from ...ports.storage import MaintenanceStorage, SpaceUnavailable
 from ..auth import connection_pool
+from ..dependencies import OperationAccess, operation_access
 from .settings import McpSettings, is_loopback
 
 RESOURCE_ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -32,7 +31,7 @@ class AuthorizedMcpRequest:
     owner_id: str
     space_id: SpaceId
     storage: MaintenanceStorage
-    operations: PostgresOperations
+    operations: OperationAccess
     tools: frozenset[str]
     instructions: str | None
 
@@ -119,7 +118,7 @@ class McpAccess:
             owner_id,
             space_id,
             storage,
-            cast(PostgresOperations, request.app.state.operations),
+            await operation_access(request),
             allowed,
             space.mcp_instructions,
         )

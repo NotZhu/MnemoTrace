@@ -28,7 +28,7 @@ GRANT SELECT, INSERT ON mnemotrace.space_purge_keys
     TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON mnemotrace.remember_operations
     TO :"runtime_role";
-GRANT SELECT, INSERT ON mnemotrace.mcp_sources, mnemotrace.mcp_remember_receipts
+GRANT SELECT, INSERT ON mnemotrace.erased_sessions, mnemotrace.remember_receipts
     TO :"runtime_role";
 GRANT SELECT, INSERT, DELETE ON
     mnemotrace.messages, mnemotrace.fact_provenance,

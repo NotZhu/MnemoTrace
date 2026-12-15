@@ -21,11 +21,19 @@ from psycopg_pool import AsyncConnectionPool
 from mnemotrace import worker
 from mnemotrace.adapters.inference import InferenceClients, InferenceRequestError
 from mnemotrace.adapters.postgres.identity import issue_key
-from mnemotrace.adapters.postgres.operations import PostgresOperations
+from mnemotrace.adapters.postgres.operations import (
+    PostgresOperationQueue,
+    PostgresOperations,
+    SubmissionSettings,
+)
 from mnemotrace.adapters.postgres.storage import PostgresStorage
 from mnemotrace.adapters.runtime import SystemClock, UuidGenerator
 from mnemotrace.application import remember as remember_app
-from mnemotrace.application.operations import ClaimedOperation, OperationRunner
+from mnemotrace.application.operations import (
+    ClaimedOperation,
+    OperationRunner,
+    SubmitCommand,
+)
 from mnemotrace.application.profile_refresh import ProfileRefreshRunner
 from mnemotrace.application.remember import MessageInput, Remember, RememberResult
 from mnemotrace.application.task_policy import MAX_ATTEMPTS, ClaimOutcome
@@ -103,9 +111,12 @@ class _Scope:
 
     async def submit(self, session: str, key: str, text: str) -> Response:
         return await self.client.post(
-            session + "/remember",
+            self.path + "/remember",
             headers={**self.headers, "Idempotency-Key": key},
-            json={"messages": [{"role": "user", "content": text}]},
+            json={
+                "session_id": session.rsplit("/", 1)[-1],
+                "messages": [{"role": "user", "content": text}],
+            },
         )
 
     async def status(self, path: str) -> Response:
@@ -113,7 +124,7 @@ class _Scope:
 
     def runner(self, model: LLM, *, timezone: tzinfo = UTC) -> OperationRunner:
         return OperationRunner(
-            PostgresOperations(self.connections),
+            PostgresOperationQueue(self.connections),
             lambda job: Remember(
                 space_id=job.space_id,
                 storage=PostgresStorage(self.connections, owner_id=job.owner_id),
@@ -202,7 +213,9 @@ def test_http_rejects_unrepresentable_event_time_before_enqueue(
                 },
             ]
             rejected = await scope.client.post(
-                session + "/remember", headers=headers, json={"messages": messages}
+                scope.path + "/remember",
+                headers=headers,
+                json={"session_id": session.rsplit("/", 1)[-1], "messages": messages},
             )
             assert rejected.status_code == 422, rejected.text
             assert rejected.json()["code"] == "invalid_request"
@@ -219,7 +232,9 @@ def test_http_rejects_unrepresentable_event_time_before_enqueue(
 
             messages[1]["event_time"] = "2026-11-27T12:00:00Z"
             accepted = await scope.client.post(
-                session + "/remember", headers=headers, json={"messages": messages}
+                scope.path + "/remember",
+                headers=headers,
+                json={"session_id": session.rsplit("/", 1)[-1], "messages": messages},
             )
             assert accepted.status_code == 202, accepted.text
 
@@ -238,32 +253,38 @@ def test_timezone_validation_preserves_admitted_replays(
             event_time = "9999-12-31T23:30:00Z"
             text = "切换时区前受理的消息"
             key = "admitted-before-switch"
-            existing = await PostgresOperations(scope.connections).submit(
+            existing = await PostgresOperations(
+                scope.connections, SubmissionSettings(UTC, 10, True)
+            ).submit(
                 owner_id=scope.owner,
                 space_id=scope.space_id,
-                session_id=SessionId(session.rsplit("/", 1)[-1]),
-                key=key,
-                messages=(
-                    MessageInput(
-                        "user", text, datetime.fromisoformat(event_time).timestamp()
+                command=SubmitCommand(
+                    session_id=SessionId(session.rsplit("/", 1)[-1]),
+                    idempotency_key=key,
+                    messages=(
+                        MessageInput(
+                            "user", text, datetime.fromisoformat(event_time).timestamp()
+                        ),
                     ),
                 ),
-                extraction_timezone=UTC,
-                queue_limit=10,
-                configured=True,
             )
             headers = {**scope.headers, "Idempotency-Key": key}
             message = {"role": "user", "content": text, "event_time": event_time}
             replay = await scope.client.post(
-                session + "/remember", headers=headers, json={"messages": [message]}
+                scope.path + "/remember",
+                headers=headers,
+                json={"session_id": session.rsplit("/", 1)[-1], "messages": [message]},
             )
             assert replay.status_code == 202, replay.text
             assert replay.json()["operation_id"] == existing.operation_id
 
             conflict = await scope.client.post(
-                session + "/remember",
+                scope.path + "/remember",
                 headers=headers,
-                json={"messages": [{**message, "content": "不同的消息"}]},
+                json={
+                    "session_id": session.rsplit("/", 1)[-1],
+                    "messages": [{**message, "content": "不同的消息"}],
+                },
             )
             assert conflict.status_code == 409, conflict.text
             assert conflict.json()["code"] == "idempotency_conflict"
@@ -425,16 +446,17 @@ def test_http_write_worker_uses_extraction_timezone(
         async with _scope(database, extraction_timezone=zone) as scope:
             session = await scope.new_session()
             admitted = await scope.client.post(
-                session + "/remember",
+                scope.path + "/remember",
                 headers={**scope.headers, "Idempotency-Key": "today"},
                 json={
+                    "session_id": session.rsplit("/", 1)[-1],
                     "messages": [
                         {
                             "role": "user",
                             "content": f"今天起，{_FACT}",
                             "event_time": "2026-11-22T00:30:00+08:00",
                         }
-                    ]
+                    ],
                 },
             )
             assert admitted.status_code == 202
@@ -470,17 +492,21 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
         async with _scope(database, configured=False) as scope:
             session = await scope.new_session()
             missing = await scope.client.post(
-                session + "/remember",
+                scope.path + "/remember",
                 headers=scope.headers,
-                json={"messages": [{"role": "user", "content": "合成消息"}]},
+                json={
+                    "session_id": session.rsplit("/", 1)[-1],
+                    "messages": [{"role": "user", "content": "合成消息"}],
+                },
             )
             assert missing.status_code == 422
             assert missing.json()["errors"][0]["location"] == "header"
             invalid = await scope.client.post(
-                session + "/remember",
+                scope.path + "/remember",
                 headers={**scope.headers, "Idempotency-Key": "key"},
                 json={
-                    "messages": [{"role": "system", "content": " ", "event_time": 7}]
+                    "session_id": session.rsplit("/", 1)[-1],
+                    "messages": [{"role": "system", "content": " ", "event_time": 7}],
                 },
             )
             assert invalid.status_code == 422
@@ -494,16 +520,17 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                 "9999-12-31T23:59:59.999999Z",
             ):
                 invalid_time = await scope.client.post(
-                    session + "/remember",
+                    scope.path + "/remember",
                     headers={**scope.headers, "Idempotency-Key": "key"},
                     json={
+                        "session_id": session.rsplit("/", 1)[-1],
                         "messages": [
                             {
                                 "role": "user",
                                 "content": "合成消息",
                                 "event_time": event_time,
                             }
-                        ]
+                        ],
                     },
                 )
                 assert invalid_time.status_code == 422
@@ -511,14 +538,17 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                     invalid_time.json()["errors"][0]["path"] == "/messages/0/event_time"
                 )
             invalid_unicode = await scope.client.post(
-                session + "/remember",
+                scope.path + "/remember",
                 headers={
                     **scope.headers,
                     "Idempotency-Key": "key",
                     "Content-Type": "application/json",
                 },
                 content=json.dumps(
-                    {"messages": [{"role": "user", "content": chr(0xD800)}]}
+                    {
+                        "session_id": session.rsplit("/", 1)[-1],
+                        "messages": [{"role": "user", "content": chr(0xD800)}],
+                    }
                 ).encode("ascii"),
             )
             assert invalid_unicode.status_code == 422
@@ -533,8 +563,8 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                 f"{scope.path}/sessions/{uuid4().hex}", "key", "合成消息"
             )
             assert (wrong.status_code, wrong.json()["code"]) == (
-                404,
-                "session_not_found",
+                503,
+                "write_models_unavailable",
             )
             unavailable = await scope.submit(session, "key", "合成消息")
             assert (unavailable.status_code, unavailable.json()["code"]) == (
@@ -545,7 +575,7 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                 await scope.status(f"{scope.path}/operations/{uuid4().hex}")
             ).status_code == 404
             assert (
-                await PostgresOperations(scope.connections).claim()
+                await PostgresOperationQueue(scope.connections).claim()
                 is ClaimOutcome.EMPTY
             )
 
@@ -706,9 +736,12 @@ def test_incomplete_llm_config_keeps_recall_and_existing_operations_available(
                 assert recall.json()["evidence"][0]["text"] == _FACT
                 for key, code in (("accepted", 202), ("new", 503)):
                     response = await client.post(
-                        session + "/remember",
+                        scope.path + "/remember",
                         headers={**scope.headers, "Idempotency-Key": key},
-                        json={"messages": [{"role": "user", "content": _FACT}]},
+                        json={
+                            "session_id": session.rsplit("/", 1)[-1],
+                            "messages": [{"role": "user", "content": _FACT}],
+                        },
                     )
                     assert response.status_code == code
                     if key == "accepted":
@@ -869,7 +902,7 @@ def test_expired_lease_cannot_mark_failure_or_discard_messages(
             session = await scope.new_session()
             submitted = await scope.submit(session, "first", _FACT)
             path = submitted.headers["Location"]
-            queue = PostgresOperations(scope.connections)
+            queue = PostgresOperationQueue(scope.connections)
             job = await queue.claim()
             assert (
                 isinstance(job, ClaimedOperation)
@@ -1011,7 +1044,7 @@ def test_expired_lease_rolls_back_then_recovers_and_has_a_crash_budget(
 
             crashed = await scope.submit(session, "crash", "反复崩溃")
             tail = await scope.submit(session, "tail", "后批")
-            queue = PostgresOperations(scope.connections)
+            queue = PostgresOperationQueue(scope.connections)
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 job = await queue.claim()
                 assert (
@@ -1042,7 +1075,7 @@ def test_lost_commit_acknowledgements_reconcile_by_key_and_operation_status(
 ) -> None:
     """接收与发布确认丢失时，同一任务和原文均只持久化一次。"""
     original_exit = AsyncTransaction.__aexit__
-    complete = PostgresOperations.complete
+    complete = PostgresOperationQueue.complete
     lose_ack = False
     roll_back = False
     publish_fault_injected = False
@@ -1066,7 +1099,7 @@ def test_lost_commit_acknowledgements_reconcile_by_key_and_operation_status(
         return result
 
     async def mark_publish(
-        queue: PostgresOperations,
+        queue: PostgresOperationQueue,
         job: ClaimedOperation,
         writer: SpaceSession,
         result: RememberResult,
@@ -1093,7 +1126,7 @@ def test_lost_commit_acknowledgements_reconcile_by_key_and_operation_status(
                 accepted = await scope.submit(session, "stable", _FACT)
                 assert accepted.status_code == 202
                 audit_path = accepted.headers["Location"] + "/fact-changes"
-                changes.setattr(PostgresOperations, "complete", mark_publish)
+                changes.setattr(PostgresOperationQueue, "complete", mark_publish)
                 runner = scope.runner(_Model())
                 assert await runner.run_once()
                 if not publish_committed:
@@ -1174,9 +1207,15 @@ def test_erasing_inference_in_progress_removes_the_pending_payload(
                 )
             else:
                 assert facts.json()["items"] == []
-            assert (await scope.submit(session, "key", _FACT)).status_code == 404
+            replay = await scope.submit(session, "key", _FACT)
+            assert replay.status_code == (404 if target == "space" else 409)
+            if target != "space":
+                assert replay.json()["code"] == "write_erased"
+                assert (await scope.submit(session, "new-key", _FACT)).json()[
+                    "code"
+                ] == "write_erased"
             assert (
-                await PostgresOperations(scope.connections).claim()
+                await PostgresOperationQueue(scope.connections).claim()
                 is ClaimOutcome.EMPTY
             )
 
@@ -1320,7 +1359,7 @@ def test_terminal_error_identifies_stage_and_publishes_nothing(
         code = "extraction_input_too_large"
     elif stage == "publish":
         monkeypatch.setattr(
-            PostgresOperations,
+            PostgresOperationQueue,
             function,
             AsyncMock(side_effect=RuntimeError("合成发布故障")),
         )
@@ -1357,5 +1396,48 @@ def test_terminal_error_identifies_stage_and_publishes_nothing(
                     (result["operation_id"],),
                 )
                 assert await cursor.fetchone() == (None,)
+
+    run(exercise())
+
+
+def test_optional_session_id_and_erased_empty_session(database: PgDatabase) -> None:
+    """空会话、自动创建、原请求重放和业务标识共用同一写入入口。"""
+
+    async def exercise() -> None:
+        async with _scope(database) as scope:
+
+            async def submit(key: str, **fields: object) -> Response:
+                return await scope.client.post(
+                    scope.path + "/remember",
+                    headers={**scope.headers, "Idempotency-Key": key},
+                    json={"messages": [{"role": "user", "content": _FACT}], **fields},
+                )
+
+            for invalid in ("", "a/b", " a", "空", "a" * 129, 12, True):
+                assert (await submit("invalid", session_id=invalid)).status_code == 422
+            assert (await submit("invalid", source_id="legacy")).status_code == 422
+            a, b = await asyncio.gather(submit("auto"), submit("auto"))
+            assert a.status_code == b.status_code == 202
+            assert a.json() == b.json()
+            sid = a.json()["session_id"]
+            assert len(sid) == 32
+            assert (await submit("auto", session_id=sid)).status_code == 409
+            assert (await submit("other", session_id=None)).json()["session_id"] != sid
+            custom = "Chat_" + "a" * 123
+            first = await submit("first", session_id=custom)
+            assert first.json()["session_id"] == custom
+            assert (
+                await scope.status(scope.path + "/sessions/" + custom)
+            ).status_code == 200
+            assert (
+                await scope.status(scope.path + "/sessions/" + custom.lower())
+            ).status_code == 404
+            empty = await scope.new_session()
+            assert (
+                await scope.client.delete(empty, headers=scope.headers)
+            ).status_code == 204
+            assert (await scope.submit(empty, "empty", _FACT)).json()[
+                "code"
+            ] == "write_erased"
 
     run(exercise())

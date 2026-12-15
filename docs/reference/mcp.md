@@ -61,16 +61,16 @@ Claude Code MCP JSON 配置：
 
 | 工具                               | 行为                                                                                                                                                                                            |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `remember`                         | 持久接收 `messages` 和 `idempotency_key`，返回任务 ID。可选 `source_id` 在同一空间内标识会话，复用时追加。省略时每次逻辑写入创建一个会话。                                                      |
+| `remember`                         | 持久接收 `messages` 和 `idempotency_key`，返回任务 ID 和会话 ID。可选 `session_id` 在同一空间内标识会话，复用时追加。省略时每次逻辑写入创建一个会话。                                                      |
 | `get_operation`、`list_operations` | 读取或分页查找写入任务。可按状态和会话筛选任务列表。                                                                                                                                            |
-| `recall`                           | 召回事实证据，支持通过 `as_of` 指定时点。默认返回事实证据、有效期和来源消息 ID。设 `include_source_messages=true` 附带原文，`max_source_chars` 限制原文字符数。原文中可能包含该事实以外的内容。 |
+| `recall`                           | 召回事实证据，支持通过 `as_of` 指定时点。默认返回事实证据、有效期和来源消息 ID。设 `include_source_messages=true` 附带整条原文，只有开启后才能指定 `source_top_k`。正文预算遵循[召回选项](http-api.md#召回选项)。默认原文为 `null`。过滤敏感事实后，原文仍可能包含其他敏感内容。 |
 | `get_fact`                         | 传入 `fact_id` 查证一条可见事实，返回详情、有效期和来源消息 ID。                                                                                                                                |
-| `list_sessions`、`get_session`     | 分页查找会话和查证。会话详情可用 `include_messages=true` 分页读取原文。                                                                                                                         |
+| `list_sessions`、`get_session`     | 分页查找会话和查证。会话详情开启 `include_messages=true` 后才可指定 `limit`（1–20，默认 10）和非空 `cursor`。关闭时可省略游标或传 `null`。                                                                                                                         |
 | `delete_fact`、`erase_session`     | 删除一条事实或擦除一个会话。擦除会话同时处理关联的原文、任务及失去全部来源的事实。见[数据生命周期](../guides/data-lifecycle.md)。                                                               |
 
-同一次写入超时或断线时，重发原消息、原 `source_id` 和原 `idempotency_key`。已经拿到任务 ID 后查询该任务，`succeeded` 表示数据库已提交。
+[会话和幂等规则](http-api.md#提交写入)与 HTTP 一致，同一空间可跨入口重试。首次省略 ID 时重试也要省略。同一次写入超时或断线时，重发原消息、原 `session_id` 和原 `idempotency_key`。已经拿到任务 ID 后查询该任务，`succeeded` 表示数据库已提交。
 
-会话擦除或空间清空后，用原幂等键重放已擦除的写入会返回 `write_erased`。如果用新幂等键写入已擦除的 `source_id`，服务也会拒绝写入。队列已满或写入模型未配置时，服务可能先返回 `remember_queue_full` 或 `write_models_unavailable`。标识摘要的保留期限见 [MCP 写入重放记录](../guides/data-lifecycle.md#mcp-写入重放记录)。
+会话擦除或空间清空后，用原幂等键重放已擦除的写入会返回 `write_erased`。如果用新幂等键写入已擦除的 `session_id`，服务也会拒绝写入。队列已满或写入模型未配置时，服务可能先返回 `remember_queue_full` 或 `write_models_unavailable`。标识摘要的保留期限见 [写入重放记录](../guides/data-lifecycle.md#写入重放记录)。
 
 擦除工具带破坏性注解，其调用日志记录账号、空间、有效目标 ID、请求 ID 和操作结果。常规工具调用日志记录空间、请求 ID、结果和延迟。部署方可全局禁用擦除，也可限制到指定空间。每个 API 进程的 MCP 请求共享限流，超限返回 `429` 和 `Retry-After`。
 

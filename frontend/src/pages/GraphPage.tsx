@@ -1,171 +1,503 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ChevronDown, Search, Share2, SlidersHorizontal, X } from 'lucide-react'
 
-
-import { useEffect, useRef, useState } from 'react'
-import { MousePointer2, Search, Share2, X } from 'lucide-react'
-
-import { Card, EmptyState, ErrorState, PageHeader, Spinner } from '../components/ui'
+import { EmptyState, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { ForceGraph } from '../components/ForceGraph'
+import type { ForceGraphActions } from '../components/ForceGraph'
 import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
-import { useSpacePreference } from '../store/preferences'
+import { usePreferences, useSpacePreference } from '../store/preferences'
 import { copy as t } from '../lib/copy'
 import { visibleGraph } from '../lib/graphVisibility'
+import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { GraphData } from '../types'
 
 const emptyGraph: GraphData = { nodes: [], edges: [] }
 
+/** 按指定节点提取一跳局部子图，保留双向关联边及相邻实体。 */
+function localSubgraph(data: GraphData, centerId: string): GraphData {
+  const neighborIds = new Set<string>([centerId])
+  const edges = data.edges.filter((edge) => {
+    if (edge.source === centerId || edge.target === centerId) {
+      neighborIds.add(edge.source)
+      neighborIds.add(edge.target)
+      return true
+    }
+    return false
+  })
+  const nodes = data.nodes.filter((node) => neighborIds.has(node.id))
+  return { ...data, nodes, edges }
+}
+
 export default function GraphPage() {
   const [q, setQ] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
+  const actionsRef = useRef<ForceGraphActions | null>(null)
   const [composing, setComposing] = useState(false)
   const searchQuery = useDebouncedSearch(q, composing, 500)
   const [liveOnly, setLiveOnly] = useSpacePreference('graph', 'liveOnly')
   const [hideSensitive, setHideSensitive] = useSpacePreference('graph', 'hideSensitive')
+  const settings = usePreferences((state) => state.graph)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const { data, isLoading, isFetching, isPlaceholderData, isError, error, refetch } = useGraph({
-    q: searchQuery,
-    live_only: liveOnly,
+  const [localMode, setLocalMode] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [openGroups, setOpenGroups] = useState({ filters: false, display: false, forces: false })
+  const settingsId = useId()
+
+  const { data: result, isLoading, isFetching, isPlaceholderData, isError, error, refetch } = useGraph({
+    q: searchQuery.trim(),
+    state: liveOnly ? 'current' : 'all',
     include_sensitive: !hideSensitive,
     limit: 120,
   }, { keepPreviousData: true })
 
+  const searching = q.trim() !== searchQuery.trim()
+  const data = searching ? undefined : result
+  const names = new Map(data?.nodes.map((node) => [node.id, node.name]))
   const visibleData = data ? visibleGraph(data, liveOnly) : undefined
-  const hasGraph = (visibleData?.nodes.length ?? 0) > 0
-  const pending = isLoading || isFetching || isPlaceholderData
+  const selected = visibleData?.nodes.find((n) => n.id === selectedId) ?? null
+  const activeLocal = localMode && Boolean(selected)
+
+  const displayData = useMemo(() => {
+    if (!data) return emptyGraph
+    return activeLocal && selected ? localSubgraph(data, selected.id) : data
+  }, [data, activeLocal, selected])
+
+  const displayVisible = useMemo(
+    () => (data ? visibleGraph(displayData, liveOnly) : undefined),
+    [data, displayData, liveOnly],
+  )
+  const hasGraph = (displayVisible?.nodes.length ?? 0) > 0
+  const pending = searching || isLoading || isFetching || isPlaceholderData
   const settled = data && !pending && !isError
   const filteredEmpty = Boolean(searchQuery.trim() || hideSensitive || liveOnly)
-  const selected = visibleData?.nodes.find((n) => n.id === selectedId) ?? null
   const related = selected
     ? (visibleData?.edges ?? []).filter((e) => e.source === selected.id || e.target === selected.id)
     : []
+
   useEffect(() => {
     if (!data || isError || !selectedId || selected) return
     // 截断旧图的局部空结果不能证明所选实体在新查询中不存在。
-    if (settled || (isPlaceholderData && liveOnly && data.has_more === false)) setSelectedId(null)
+    if (settled || (isPlaceholderData && liveOnly && data.has_more === false)) {
+      setSelectedId(null)
+      setLocalMode(false)
+    }
   }, [data, selectedId, selected, isError, settled, isPlaceholderData, liveOnly])
+
+  function changeSetting<K extends keyof QuartzGraphSettings>(key: K, value: QuartzGraphSettings[K]) {
+    usePreferences.getState().setGraph({ [key]: value })
+  }
+
+  function resetGraph() {
+    usePreferences.getState().resetGraph()
+    actionsRef.current?.reset()
+    setSelectedId(null)
+    setLocalMode(false)
+  }
+
+  function handleSelect(id: string | null) {
+    setSelectedId(id)
+    if (!id) setLocalMode(false)
+  }
+
+  function jumpToEntity(id: string) {
+    setSelectedId(id)
+    actionsRef.current?.centerOn(id)
+  }
+
+  function toggleGroup(group: 'filters' | 'display' | 'forces') {
+    setOpenGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+  }
 
   return (
     <div className="graph-page">
       <PageHeader title={t.graph.title} />
 
-      <Card className="shrink-0 !p-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-xl border border-line bg-ink-700 px-3">
-            <Search className="h-4 w-4 shrink-0 text-ghost" />
-            <input
-              ref={searchInput}
-              aria-label={t.graph.searchPlaceholder}
-              className="min-w-0 w-full bg-transparent py-2 text-sm outline-none placeholder:text-ghost/70"
-              placeholder={t.graph.searchPlaceholder}
-              value={q}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              onChange={(e) => {
-                setQ(e.target.value)
-                setSelectedId(null)
-              }}
-            />
-            {q.length > 0 && (
-              <button
-                type="button"
-                aria-label={t.graph.clearSearch}
-                onClick={() => {
-                  setQ('')
-                  setComposing(false)
-                  setSelectedId(null)
-                  searchInput.current?.focus()
-                }}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-          <button type="button" role="switch" aria-checked={liveOnly} aria-label={t.graph.currentOnly} onClick={() => setLiveOnly((value) => !value)} className="inline-flex min-h-[38px] select-none items-center gap-2.5 rounded-full px-1 text-sm text-ghost">
-            <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
-            {t.graph.currentOnly}
-          </button>
-          <button type="button" role="switch" aria-checked={hideSensitive} aria-label={t.graph.hideSensitive} onClick={() => setHideSensitive((value) => !value)} className="inline-flex min-h-[38px] select-none items-center gap-2.5 rounded-full px-1 text-sm text-ghost">
-            <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
-            {t.graph.hideSensitive}
-          </button>
+      <section className="graph-workspace" aria-busy={Boolean(pending)}>
+        {/* 左上角极简状态与实线/虚线图例 */}
+        <div className="graph-status">
+          <h3 className={isError && !pending ? 'text-sm' : undefined}>
+            {pending
+              ? t.graph.updating
+              : isError
+                ? t.graph.renderError
+                : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
+          </h3>
+          {settled && data.has_more && !activeLocal && (
+            <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayVisible?.edges.length ?? 0)}</p>
+          )}
+          {hasGraph && (
+            <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld} / {t.graph.legendFuture}
+              </span>
+            </span>
+          )}
         </div>
-      </Card>
 
-      <div className="graph-layout">
-        <div className="h-full min-h-0 min-w-0">
-          <section className="graph-workspace" aria-busy={Boolean(pending)}>
-            <div className="graph-status">
-              <h3 className={isError && !pending ? 'text-sm' : undefined}>{pending ? t.graph.updating : isError ? t.graph.renderError : t.graph.stats(visibleData?.nodes.length ?? 0, visibleData?.edges.length ?? 0)}</h3>
-              {settled && data.has_more && <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(visibleData?.edges.length ?? 0)}</p>}
-              {hasGraph && <span className="mt-1.5 flex items-center gap-3 text-[10px] text-ghost">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld}
-                    </span>
-                  </span>}
+        {/* 右上角 Obsidian 风格悬浮设置按钮与手风琴面板（默认收起，三组默认折叠关闭） */}
+        <div className="graph-hud-tr">
+          <button
+            type="button"
+            className="graph-settings-btn graph-glass"
+            aria-label={t.graph.displaySettings}
+            title={t.graph.displaySettings}
+            aria-expanded={settingsOpen}
+            aria-controls={settingsId}
+            onClick={() => setSettingsOpen((value) => !value)}
+          >
+            <SlidersHorizontal size={16} />
+          </button>
+
+          <section
+            id={settingsId}
+            className="graph-settings-panel graph-glass"
+            data-open={settingsOpen}
+            aria-label={t.graph.displaySettings}
+            aria-hidden={!settingsOpen}
+          >
+            {/* 筛选 */}
+            <div className="graph-acc-group" data-open={openGroups.filters}>
+              <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('filters')}>
+                <span>{t.graph.filters}</span>
+                <ChevronDown size={13} className="graph-acc-chev" />
+              </button>
+              <div className="graph-acc-body">
+                <div className="graph-search-box">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-ghost" />
+                  <input
+                    ref={searchInput}
+                    aria-label={t.graph.searchPlaceholder}
+                    className="min-w-0 w-full bg-transparent text-xs text-foreground outline-none placeholder:text-ghost/65"
+                    placeholder={t.graph.searchPlaceholder}
+                    value={q}
+                    onCompositionStart={() => setComposing(true)}
+                    onCompositionEnd={() => setComposing(false)}
+                    onChange={(e) => {
+                      setQ(e.target.value)
+                      setSelectedId(null)
+                      setLocalMode(false)
+                    }}
+                  />
+                  {q.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label={t.graph.clearSearch}
+                      onClick={() => {
+                        setQ('')
+                        setComposing(false)
+                        setSelectedId(null)
+                        setLocalMode(false)
+                        searchInput.current?.focus()
+                      }}
+                      className="grid h-4 w-4 shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground"
+                    >
+                      <X aria-hidden="true" className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="graph-ctrl-row">
+                  <span>{t.graph.currentOnly}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={liveOnly}
+                    aria-label={t.graph.currentOnly}
+                    onClick={() => setLiveOnly((value) => !value)}
+                    className="graph-setting-switch"
+                  >
+                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
+                  </button>
+                </div>
+
+                <div className="graph-ctrl-row">
+                  <span>{t.graph.hideSensitive}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={hideSensitive}
+                    aria-label={t.graph.hideSensitive}
+                    onClick={() => {
+                      setSelectedId(null)
+                      setLocalMode(false)
+                      setHideSensitive((value) => !value)
+                    }}
+                    className="graph-setting-switch"
+                  >
+                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
+                  </button>
+                </div>
+              </div>
             </div>
 
-            <ForceGraph data={data ?? emptyGraph} dataScope={JSON.stringify([searchQuery, hideSensitive])}
-              liveOnly={liveOnly} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
-            {pending && !hasGraph && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner /></div>}
-            {isError && <div className="absolute inset-x-4 top-16 z-20"><ErrorState message={(error as Error).message} onRetry={() => void refetch()} /></div>}
-            {settled && !hasGraph && !data.has_more && <div className="graph-empty-state" role="status">
-              <EmptyState title={filteredEmpty ? t.graph.noResultsTitle : t.graph.emptyTitle}
-                hint={filteredEmpty ? t.graph.noResultsHint : t.graph.emptyHint} icon={<Share2 className="h-6 w-6" />} />
-            </div>}
+            {/* 显示 */}
+            <div className="graph-acc-group" data-open={openGroups.display}>
+              <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('display')}>
+                <span>{t.graph.display}</span>
+                <ChevronDown size={13} className="graph-acc-chev" />
+              </button>
+              <div className="graph-acc-body">
+                <div className="graph-ctrl-row">
+                  <span>{t.graph.showArrows}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.showArrows}
+                    aria-label={t.graph.showArrows}
+                    onClick={() => changeSetting('showArrows', !settings.showArrows)}
+                    className="graph-setting-switch"
+                  >
+                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
+                  </button>
+                </div>
+
+                <div className="graph-ctrl-row">
+                  <span>{t.graph.showRelations}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.showRelations}
+                    aria-label={t.graph.showRelations}
+                    onClick={() => changeSetting('showRelations', !settings.showRelations)}
+                    className="graph-setting-switch"
+                  >
+                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
+                  </button>
+                </div>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.labelVisibility}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="1"
+                    max="6"
+                    step="0.25"
+                    value={settings.opacityScale}
+                    onChange={(event) => changeSetting('opacityScale', Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.nodeSize}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="0.6"
+                    max="1.8"
+                    step="0.1"
+                    value={settings.nodeScale}
+                    onChange={(event) => changeSetting('nodeScale', Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.lineThickness}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="0.4"
+                    max="1.6"
+                    step="0.1"
+                    value={settings.lineWidth}
+                    onChange={(event) => changeSetting('lineWidth', Number(event.target.value))}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* 力导向 */}
+            <div className="graph-acc-group" data-open={openGroups.forces}>
+              <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('forces')}>
+                <span>{t.graph.forces}</span>
+                <ChevronDown size={13} className="graph-acc-chev" />
+              </button>
+              <div className="graph-acc-body">
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.centerForce}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={settings.centerForce}
+                    onChange={(event) => changeSetting('centerForce', Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.repulsion}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="0.1"
+                    max="2.5"
+                    step="0.1"
+                    value={settings.repelForce}
+                    onChange={(event) => changeSetting('repelForce', Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.linkForce}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="0.1"
+                    max="1"
+                    step="0.05"
+                    value={settings.linkForce}
+                    onChange={(event) => changeSetting('linkForce', Number(event.target.value))}
+                  />
+                </label>
+
+                <label className="graph-ctrl-row">
+                  <span>{t.graph.linkDistance}</span>
+                  <input
+                    className="graph-slider"
+                    type="range"
+                    min="10"
+                    max="160"
+                    step="5"
+                    value={settings.linkDistance}
+                    onChange={(event) => changeSetting('linkDistance', Number(event.target.value))}
+                  />
+                </label>
+
+                <button type="button" className="graph-reset-link" onClick={resetGraph}>
+                  {t.graph.resetView}
+                </button>
+              </div>
+            </div>
           </section>
         </div>
-        <aside className="graph-inspector" aria-label={t.graph.entityInfo}>
-          <div className="mb-4 flex min-h-8 shrink-0 items-center justify-between gap-2">
-            <h3 className="text-sm font-medium text-foreground">{t.graph.entityInfo}</h3>
-            {selected && <button type="button" aria-label={t.graph.closeDetails} title={t.graph.closeDetails}
-              className="graph-tool shrink-0" onClick={() => setSelectedId(null)}><X size={15} /></button>}
+
+        {/* WebGL 力导向画布 */}
+        <ForceGraph
+          data={displayData}
+          dataScope={JSON.stringify([searchQuery, hideSensitive, activeLocal ? selected?.id : 'global'])}
+          liveOnly={liveOnly}
+          selectedId={selected?.id ?? null}
+          onSelect={handleSelect}
+          actionsRef={actionsRef}
+        />
+
+        {pending && !hasGraph && (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner /></div>
+        )}
+        {isError && (
+          <div className="absolute inset-x-4 top-16 z-20 mx-auto max-w-md">
+            <ErrorState message={(error as Error).message} onRetry={() => void refetch()} />
           </div>
-          {selected ? (
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
-              <div>
-                <div className="text-xs uppercase tracking-wide text-ghost">{selected.type}</div>
-                <div className="mt-1 break-words text-sm font-semibold text-slate-100">{selected.name}</div>
+        )}
+        {settled && !hasGraph && !data.has_more && (
+          <div className="graph-empty-state" role="status">
+            <EmptyState
+              title={filteredEmpty ? t.graph.noResultsTitle : t.graph.emptyTitle}
+              hint={filteredEmpty ? t.graph.noResultsHint : t.graph.emptyHint}
+              icon={<Share2 className="h-6 w-6" />}
+            />
+          </div>
+        )}
+
+        {/* 按需滑出的 Apple 极简毛玻璃实体详情浮层 */}
+        <aside
+          className="graph-inspector graph-glass"
+          data-open={Boolean(selected)}
+          aria-label={t.graph.entityInfo}
+          aria-hidden={!selected}
+        >
+          {selected && (
+            <>
+              <div className="graph-insp-head">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium uppercase tracking-[0.04em] text-ghost">
+                    {selected.type} · {t.graph.edgeCount(related.length)}
+                  </div>
+                  <div className="mt-1 break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
+                    {selected.name}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t.graph.closeDetails}
+                  title={t.graph.closeDetails}
+                  className="graph-tool shrink-0"
+                  onClick={() => handleSelect(null)}
+                >
+                  <X size={15} />
+                </button>
               </div>
-              <div className="text-xs text-ghost">{t.graph.edgeCount(related.length)}</div>
-              <ul className="space-y-2">
-                {related.slice(0, 12).map((e, i) => {
-                  const sourceName = data?.nodes.find((n) => n.id === e.source)?.name ?? e.source
-                  const targetName = data?.nodes.find((n) => n.id === e.target)?.name ?? e.target
+
+              <div className="graph-insp-toolbar">
+                <button
+                  type="button"
+                  className="graph-seg-btn"
+                  data-active={activeLocal}
+                  onClick={() => setLocalMode((value) => !value)}
+                >
+                  {activeLocal ? t.graph.exitLocalGraph : t.graph.localGraph}
+                </button>
+                <button
+                  type="button"
+                  className="graph-seg-btn"
+                  onClick={() => actionsRef.current?.centerOn(selected.id)}
+                >
+                  {t.graph.centerNode}
+                </button>
+              </div>
+
+              <ul className="graph-insp-body">
+                {related.slice(0, 24).map((e, i) => {
+                  const sourceName = names.get(e.source) ?? e.source
+                  const targetName = names.get(e.target) ?? e.target
                   const factText = e.fact_text?.trim()
                   const repeatsRelation = factText?.replace(/\s+/g, ' ') === `${sourceName} ${e.predicate} ${targetName}`
+                  const isHistory = e.status === 'history'
                   return (
-                    <li key={`${e.fact_id ?? i}`} className="rounded-lg bg-ink-700/70 p-2 text-xs leading-relaxed">
-                      <div className={`break-words text-slate-200${e.live ? '' : ' line-through'}`}>
-                        {e.source === selected.id ? <strong className="font-semibold text-foreground">{sourceName}</strong> : <span>{sourceName}</span>}
-                        {' '}<span className="text-brand-cyan">{e.predicate}</span>{' '}
-                        {e.target === selected.id ? <strong className="font-semibold text-foreground">{targetName}</strong> : <span>{targetName}</span>}
+                    <li key={`${e.fact_id ?? i}`} className="graph-rel-item">
+                      <div className={`break-words text-xs leading-relaxed text-foreground${isHistory ? ' line-through opacity-60' : ''}`}>
+                        {e.source === selected.id ? (
+                          <strong className="font-semibold text-foreground">{sourceName}</strong>
+                        ) : (
+                          <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.source)}>
+                            {sourceName}
+                          </button>
+                        )}
+                        {' '}
+                        <span className="graph-rel-pred">{e.predicate}</span>
+                        {' '}
+                        {e.target === selected.id ? (
+                          <strong className="font-semibold text-foreground">{targetName}</strong>
+                        ) : (
+                          <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.target)}>
+                            {targetName}
+                          </button>
+                        )}
                       </div>
-                      {factText && !repeatsRelation && <div className={`mt-1 break-words text-ghost${e.live ? '' : ' line-through'}`}>{factText}</div>}
-                      <div className="mt-1 text-[11px] text-ghost">
+                      {factText && !repeatsRelation && (
+                        <div className={`mt-1.5 break-words text-xs leading-relaxed text-ghost${isHistory ? ' line-through opacity-60' : ''}`}>
+                          {factText}
+                        </div>
+                      )}
+                      <div className="mt-1.5 text-[11px] tabular-nums text-ghost/75">
                         {e.valid_at_h}
-                        {!e.live && e.invalid_at_h ? ` · ${t.graph.legendOld} ${e.invalid_at_h}` : ''}
+                        {e.status === 'future' && ` · ${t.graph.legendFuture}`}
+                        {e.status === 'history' && ` · ${t.graph.legendOld} ${e.invalid_at_h ?? ''}`}
                       </div>
                     </li>
                   )
                 })}
               </ul>
-            </div>
-          ) : (
-            <div className="graph-inspector-empty flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-4 text-center">
-              <div className="my-auto flex shrink-0 flex-col items-center gap-3">
-                <div className="grid h-14 w-14 place-items-center rounded-2xl border border-field-line bg-icon-surface text-brand-cyan">
-                  <MousePointer2 aria-hidden="true" className="h-6 w-6" strokeWidth={1.5} />
-                </div>
-                <p className="max-w-52 text-xs leading-relaxed text-ghost">{t.graph.nodeHint}</p>
-              </div>
-            </div>
+            </>
           )}
         </aside>
-      </div>
+      </section>
     </div>
   )
 }

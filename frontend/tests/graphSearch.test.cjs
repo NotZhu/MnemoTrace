@@ -26,6 +26,8 @@ function setup() {
   let result = {data: {nodes: [], edges: []}, isLoading: false, isError: false}
   const hookReact = {
     ...React,
+    useId() {return 'graph-settings-test'},
+    useMemo(factory) {return factory()},
     useRef(initial) {return hookReact.useState({current: initial})[0]},
     useState(initial) {
       const index = stateIndex++
@@ -43,6 +45,15 @@ function setup() {
       }
     },
   }
+  let graphSettings = {
+    nodeScale: 1.4, lineWidth: 0.8, repelForce: 1, centerForce: 0.2,
+    linkDistance: 110, linkForce: 0.6, showArrows: true, showRelations: false, opacityScale: 3,
+  }
+  const usePreferences = selector => selector({graph: graphSettings})
+  usePreferences.getState = () => ({
+    setGraph(patch) {graphSettings = {...graphSettings, ...patch}},
+    resetGraph() {graphSettings = {...graphSettings}},
+  })
   const moduleData = {exports: {}}
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports,
@@ -52,9 +63,12 @@ function setup() {
     },
     require(name) {
       if (name === 'react') return hookReact
-      if (name === '../store/preferences') return {useSpacePreference(_page,field) {
-        return hookReact.useState(field === 'liveOnly')
-      }}
+      if (name === '../store/preferences') return {
+        usePreferences,
+        useSpacePreference(_page,field) {
+          return hookReact.useState(field === 'liveOnly')
+        },
+      }
       if (name === '../hooks/queries') return {useGraph(params) {queries.push(params); return typeof result === 'function' ? result(params) : result}}
       if (name === '../components/ui') return Object.fromEntries(
         ['Card', 'CardTitle', 'EmptyState', 'ErrorState', 'PageHeader', 'Spinner'].map(key => [key, () => null]),
@@ -72,7 +86,7 @@ function setup() {
   }
   function findInput(node) {
     if (!node || typeof node !== 'object') return undefined
-    if (node.type === 'input') return node
+    if (node.type === 'input' && node.props?.type !== 'range') return node
     for (const child of [].concat(node.props?.children ?? [])) {
       const input = findInput(child)
       if (input) return input
@@ -174,18 +188,32 @@ test('选中关系任一端都保持原始方向和英文关系词，仅加粗�
   assert.equal(JSON.stringify(data), original)
 })
 
-test('实体卡片始终保留，选择才显示详情，清除选择后恢复空内容', () => {
+test('设置面板及三组手风琴默认折叠，详情浮层仅在选择节点后展开并支持局部图谱', () => {
   const s = setup()
   s.setResult({data: syntheticGraph, isLoading: false, isError: false})
-  assert.ok(s.inspector())
+  const initialTree = s.render()
+  const settingsPanel = findNode(initialTree, node => node.props?.className?.includes('graph-settings-panel'))
+  assert.equal(settingsPanel.props['data-open'], false, '设置面板默认收起')
+  const groups = []
+  ;(function walk(node) {
+    if (!node || typeof node !== 'object') return
+    if (node.props?.className === 'graph-acc-group') groups.push(node)
+    for (const child of [].concat(node.props?.children ?? [])) walk(child)
+  })(settingsPanel)
+  assert.equal(groups.length, 3)
+  assert.ok(groups.every(group => group.props['data-open'] === false), '筛选、显示、力导向默认全部折叠关闭')
+  assert.equal(s.inspector().props['data-open'], false)
   assert.equal(findNode(s.inspector(), node => node.props?.children === '演示项目'), undefined)
   s.graph().props.onSelect('synthetic-project')
+  assert.equal(s.inspector().props['data-open'], true)
   assert.ok(findNode(s.inspector(), node => node.props?.children === '演示项目'))
   assert.ok(findNode(s.inspector(), node => node.props?.children === '演示项目使用演示工具。'))
-  const canvas = findNode(s.render(), node => node.type === 'section' && node.props.className === 'graph-workspace')
-  assert.equal(findNode(canvas, node => node.type === 'aside'), undefined, 'details must not overlay the canvas')
+  const localBtn = findNode(s.inspector(), node => node.type === 'button' && node.props?.children === '局部图谱')
+  assert.ok(localBtn)
+  localBtn.props.onClick()
+  assert.ok(findNode(s.inspector(), node => node.type === 'button' && node.props?.children === '返回全局'))
   s.closeDetails().props.onClick()
-  assert.ok(s.inspector())
+  assert.equal(s.inspector().props['data-open'], false)
   assert.equal(findNode(s.inspector(), node => node.props?.children === '演示项目'), undefined)
   assert.equal(s.graph().props.selectedId, null)
   assert.equal(s.graph().props.data, syntheticGraph)
@@ -214,7 +242,7 @@ test('仅当前同步查询条件、可见统计与详情，过滤后不恢复�
     edges:[...syntheticGraph.edges,{source:'synthetic-project',target:'old',predicate:'used_to',live:false}]}
   s.setResult({data,isLoading:false,isError:false})
   assert.equal(s.graph().props.data,data,'布局始终接收完整关系')
-  assert.equal(s.queries.at(-1).live_only,true,'服务端在限量前筛选当前关系')
+  assert.equal(s.queries.at(-1).state,'current','服务端在限量前筛选当前关系')
   assert.equal(s.graph().props.liveOnly,true)
   assert.ok(findNode(s.render(),n=>n.type==='h3' && n.props.children==='2 个实体 · 1 条关系'))
   s.graph().props.onSelect('synthetic-project')
@@ -229,7 +257,7 @@ test('仅当前同步查询条件、可见统计与详情，过滤后不恢复�
   assert.equal(s.graph().props.selectedId,null)
   s.toggleCurrent()
   assert.equal(s.graph().props.selectedId,null,'已隐藏的选择不应再次出现')
-  assert.equal(s.queries.at(-1).live_only,false)
+  assert.equal(s.queries.at(-1).state,'all')
   function countRows(tree) {const list=findNode(tree,n=>n.type==='ul');return [].concat(list?.props.children??[]).length}
 })
 
@@ -237,7 +265,7 @@ test('120 条历史不能让命名空间中的当前关系显示为空', () => {
   const s = setup()
   const history = Array.from({length:121}, (_,i) => ({source:'old-source',target:'old-target',predicate:`old ${i}`,live:false}))
   s.setResult(params => {
-    const edges = [...history, ...syntheticGraph.edges].filter(edge => !params.live_only || edge.live)
+    const edges = [...history, ...syntheticGraph.edges].filter(edge => params.state !== 'current' || edge.live)
     return {data:{nodes:[...syntheticGraph.nodes,{id:'old-source'},{id:'old-target'}],edges:edges.slice(0,params.limit),has_more:edges.length>params.limit},isLoading:false,isError:false}
   })
   const tree = s.render()

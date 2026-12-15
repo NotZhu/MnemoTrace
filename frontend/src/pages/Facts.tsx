@@ -17,7 +17,7 @@ import type { FactItem, FactState } from '../lib/api'
 import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
 import { factTimestamp, factValidity } from '../lib/factValidity'
-import { formatDateTime } from '../lib/format'
+import { formatDateTime, splitStamp } from '../lib/format'
 import { useSpacePreference } from '../store/preferences'
 
 export default function Facts() {
@@ -50,7 +50,6 @@ export default function Facts() {
   const failedSources = sourceQuery.data?.failedMessageIds.length ?? 0
   const sourceError = sourceQuery.error ? `来源读取失败：${sourceQuery.error.message}`
     : failedSources ? t.facts.sourceLoadFailed(failedSources) : null
-  const sourcePredicate = sourceOf?.relation?.predicate
   const hasMore = Boolean(list.hasNextPage && !list.isFetchNextPageError)
 
   return (
@@ -64,15 +63,15 @@ export default function Facts() {
         />
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div aria-busy={list.isFetching} className="flex h-14 min-w-0 items-center gap-2.5 rounded-[22px] border border-line bg-ink-700 pl-4 pr-3 shadow-card transition-[border-color,box-shadow] focus-within:border-control-line">
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div aria-busy={list.isFetching} className="flex h-11 min-w-0 shrink-0 items-center gap-2 rounded-[18px] border border-line bg-ink-700 pl-3.5 pr-2.5 shadow-card transition-[border-color,box-shadow] focus-within:border-control-line">
             {list.isFetching
               ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ghost motion-reduce:animate-none" />
               : <Search className="h-4 w-4 shrink-0 text-ghost" />}
             <input
               ref={searchInput}
               aria-label={t.facts.searchPlaceholder}
-              className="h-full min-w-0 w-full bg-transparent py-3 text-base outline-none placeholder:text-ghost/70"
+              className="h-full min-w-0 w-full bg-transparent py-2 text-sm outline-none placeholder:text-ghost/70"
               placeholder={t.facts.searchPlaceholder}
               value={q}
               onCompositionStart={() => setComposing(true)}
@@ -95,7 +94,7 @@ export default function Facts() {
               </button>
             )}
         </div>
-        <div className="relative flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pt-1">
+        <div className="relative flex shrink-0 flex-wrap items-center justify-end gap-x-1 gap-y-1">
           <CategoryFilter value={categories} onChange={setCategories} />
           <FilterSelect label={t.facts.statusFilter} value={state} onChange={(value) => setState(value as FactState)}
             options={[
@@ -109,7 +108,7 @@ export default function Facts() {
             aria-checked={hideSensitive}
             aria-label={t.facts.hideSensitive}
             onClick={() => setHideSensitive((value) => !value)}
-            className="inline-flex h-9 shrink-0 select-none items-center gap-2 rounded-full px-2 text-sm font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+            className="inline-flex h-8 shrink-0 select-none items-center gap-2 rounded-full px-2 text-[13px] font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
           >
             <span>{t.facts.hideSensitive}</span>
             <span aria-hidden="true" className="switch-track">
@@ -117,64 +116,78 @@ export default function Facts() {
             </span>
           </button>
         </div>
-        <div className="flex flex-1 flex-col" aria-busy={list.isFetching}>
+        <div className="mt-1.5 flex min-h-0 flex-1 flex-col" aria-busy={list.isFetching}>
           {!list.data ? (listError ? null : <Spinner fullArea />) : facts.length ? (
-            <>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px] border border-line/60 bg-ink-800/85 shadow-card">
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
               {list.isPlaceholderData && <p role="status" className="px-4 py-2 text-xs text-ghost">{t.facts.updating}</p>}
-              <ul className="divide-y divide-line">
+              <ul className="divide-y divide-line/40">
                 {facts.map(({ fact, validity }) => {
-                  const timestamp = formatDateTime(fact.valid_at ?? fact.recorded_at)
-                  const invalidAt = formatDateTime(fact.invalid_at)
+                  const recordedFull = formatDateTime(fact.recorded_at)
+                  const recordedDate = splitStamp(recordedFull).date
+                  const validDate = fact.valid_at ? splitStamp(formatDateTime(fact.valid_at)).date : ''
+                  const showOccurred = Boolean(validDate && validDate !== recordedDate)
+                  const invalidFull = formatDateTime(fact.invalid_at)
+                  const invalidDate = splitStamp(invalidFull).date
                   const labels = savedCategories(fact.labels)
                   return (
-                    <li key={fact.fact_id} className="group flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:gap-5 sm:px-5">
-                      <div className="min-w-0 flex-1 break-words">
-                        <div className={validity === 'expired' ? 'text-sm leading-relaxed text-ghost line-through' : 'text-sm leading-relaxed text-slate-100'}>
-                          {fact.text}
+                    <li key={fact.fact_id} className="fact-list-item">
+                      <div className="group my-0.5 flex flex-col gap-1.5 rounded-[14px] px-3 py-2 transition-colors hover:bg-selected/40 sm:flex-row sm:items-center sm:gap-4">
+                        <div className="min-w-0 flex-1 break-words">
+                          <div className={validity === 'expired' ? 'text-[13.5px] leading-[1.55] text-ghost/70 line-through' : 'text-[13.5px] leading-[1.55] text-foreground'}>
+                            {fact.text}
+                          </div>
+                          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ghost/80">
+                            {validity !== 'current' && (
+                              <span className="inline-flex items-center gap-1.5 text-ghost/70">
+                                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
+                                {t.facts.validity[validity]}
+                              </span>
+                            )}
+                            {recordedDate && <time dateTime={fact.recorded_at} className="tabular-nums">{t.facts.recordedAt(recordedDate)}</time>}
+                            {showOccurred && (
+                              <time dateTime={fact.valid_at ?? undefined} className="tabular-nums text-ghost/70">
+                                {t.facts.occurredAt(validDate)}
+                              </time>
+                            )}
+                            {fact.sensitive && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
+                                <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
+                              </span>
+                            )}
+                            <CategoryBadges categories={labels} />
+                            {invalidDate && <span className="tabular-nums">{t.facts.invalidAt(invalidDate)}</span>}
+                          </div>
                         </div>
-                        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ghost">
-                          <span className={`inline-flex items-center gap-1.5 ${validity === 'current' ? 'font-medium text-brand-mint' : 'text-ghost'}`}>
-                            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-                            {t.facts.validity[validity]}
-                          </span>
-                          {timestamp && <time className="tabular-nums">{timestamp}</time>}
-                          {fact.sensitive && (
-                            <span className="inline-flex items-center gap-1 rounded bg-brand-rose/15 px-1.5 py-px text-brand-rose">
-                              <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
-                            </span>
+                        <div className="flex shrink-0 items-center justify-end gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
+                          {fact.source_message_ids.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSourceOf(fact)}
+                              className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                              aria-label={t.facts.viewSource}
+                              title={t.facts.viewSource}
+                            >
+                              <FileSearch className="h-3.5 w-3.5" />
+                            </button>
                           )}
-                          <CategoryBadges categories={labels} />
-                          {invalidAt && <span>{t.facts.invalidAt(invalidAt)}</span>}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center justify-end gap-1">
-                        {fact.source_message_ids.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => setSourceOf(fact)}
-                            className="grid h-8 w-8 place-items-center rounded-lg text-ghost transition hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
-                            aria-label={t.facts.viewSource}
-                            title={t.facts.viewSource}
+                            onClick={() => setConfirmFact(fact)}
+                            className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                            aria-label={t.common.delete}
+                            title={t.common.delete}
                           >
-                            <FileSearch className="h-4 w-4" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setConfirmFact(fact)}
-                          className="grid h-8 w-8 place-items-center rounded-lg text-ghost transition hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
-                          aria-label={t.common.delete}
-                          title={t.common.delete}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        </div>
                       </div>
                     </li>
                   )
                 })}
               </ul>
               {hasMore && (
-                <div className="flex justify-center border-t border-line py-3">
+                <div className="flex justify-center border-t border-line/40 py-3">
                   <Button
                     variant="ghost"
                     loading={list.isFetchingNextPage}
@@ -185,7 +198,8 @@ export default function Facts() {
                   </Button>
                 </div>
               )}
-            </>
+              </div>
+            </div>
           ) : listError ? null : list.isPlaceholderData || !list.isSuccess ? <Spinner fullArea /> : (
             <PageEmptyState title={t.facts.emptyTitle} />
           )}
@@ -193,7 +207,20 @@ export default function Facts() {
       </div>
 
       {/* 溯源（source_message_ids）：按消息标识独立读取原文 */}
-      <Modal open={!!sourceOf} title={t.facts.sourceTitle} onClose={() => setSourceOf(null)}>
+      <Modal
+        open={!!sourceOf}
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <span>{t.facts.sourceTitle}</span>
+            {sourceMessages.length > 0 && (
+              <span className="rounded-full bg-ink-700 px-2.5 py-0.5 text-xs font-normal tabular-nums text-ghost">
+                {sourceMessages.length} 段对话
+              </span>
+            )}
+          </span>
+        }
+        onClose={() => setSourceOf(null)}
+      >
         {sourceOf && (
           <div className="space-y-4">
             {sourceError && (
@@ -207,30 +234,45 @@ export default function Facts() {
             {sourceQuery.isLoading ? (
               <Spinner />
             ) : sourceMessages.length ? (
-              <div className="space-y-3">
-                <p className="text-sm text-ghost">{t.facts.sourceFrom(sourceMessages.length)}</p>
-                {sourceMessages.map((message) => (
-                  <div key={message.message_id} className="rounded-[20px] border border-line bg-ink-900/50 p-4">
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ghost">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>{t.conversations.roles[message.role]}</span>
-                        <time className="shrink-0 tabular-nums text-brand-cyan">
-                          {formatDateTime(message.event_time ?? message.recorded_at)}
-                        </time>
+              <ol className="flex flex-col gap-3.5 pt-1">
+                {sourceMessages.map((message) => {
+                  const isUser = message.role === 'user'
+                  const stamp = formatDateTime(message.event_time ?? message.recorded_at)
+                  const shortStamp = stamp.length >= 16 ? stamp.slice(0, 16) : stamp
+                  return (
+                    <li
+                      key={message.message_id}
+                      className={`flex max-w-[86%] flex-col ${isUser ? 'self-end items-end' : 'self-start items-start'}`}
+                    >
+                      <div
+                        className={`rounded-[18px] px-4 py-2.5 text-sm leading-[1.65] ${
+                          isUser
+                            ? 'rounded-br-[5px] border border-control-line/35 bg-selected'
+                            : 'rounded-bl-[5px] border border-line/50 bg-ink-700/70'
+                        }`}
+                      >
+                        <p className="whitespace-pre-wrap break-words text-foreground">
+                          {message.content}
+                        </p>
                       </div>
-                      <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2">
-                        <span aria-label={`${t.facts.sessionLabel}：${message.session_id}`} className="rounded-md bg-ink-700/60 px-2 py-0.5 font-mono text-xs">{message.session_id}</span>
-                        {sourcePredicate && (
-                          <span title={`${t.facts.relationLabel}：${sourcePredicate}`} aria-label={`${t.facts.relationLabel}：${sourcePredicate}`} className="rounded-md bg-ink-700/60 px-2 py-0.5 font-mono text-xs">{sourcePredicate}</span>
+                      <div className="mt-1.5 flex items-center gap-1.5 px-1.5 text-[11px] text-ghost/75">
+                        <span aria-label={`${t.facts.sessionLabel}：${message.session_id}`}>{message.session_id}</span>
+                        {shortStamp && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <time
+                              dateTime={message.event_time ?? message.recorded_at}
+                              className="tabular-nums"
+                            >
+                              {shortStamp}
+                            </time>
+                          </>
                         )}
                       </div>
-                    </div>
-                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-100">
-                      {message.content}
-                    </p>
-                  </div>
-                ))}
-              </div>
+                    </li>
+                  )
+                })}
+              </ol>
             ) : !sourceError && <p className="text-sm text-ghost">{t.facts.sourceMissing}</p>}
           </div>
         )}
@@ -241,17 +283,15 @@ export default function Facts() {
         open={!!confirmFact}
         title={t.facts.deleteTitle}
         danger
-        confirmLabel={t.common.delete}
+        minimal
+        confirmLabel="永久删除"
         loading={deleteFact.isPending}
         body={
-          <div className="space-y-3">
-            <p>{t.facts.deleteBody}</p>
-            {confirmFact && (
-              <p className="rounded-lg border border-brand-rose/25 bg-brand-rose/10 px-3 py-2 text-brand-rose">
-                {t.facts.deleteTarget(confirmFact.text)}
-              </p>
-            )}
-          </div>
+          confirmFact && (
+            <p className="rounded-[14px] bg-ink-700/75 px-4 py-3 text-[13.5px] leading-[1.6] text-foreground">
+              {confirmFact.text}
+            </p>
+          )
         }
         onClose={() => setConfirmFact(null)}
         onConfirm={() => {
