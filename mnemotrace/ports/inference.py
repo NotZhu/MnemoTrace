@@ -18,11 +18,17 @@ class Completion(NamedTuple):
     finish_reason: str | None = None
 
 
-class CompletionTruncated(RuntimeError):
+class CompletionOutputError(RuntimeError):
+    """补全输出失败，记录本次补全已请求的纠错轮数，不含传输重试。"""
+
+    correction_rounds: int = 0
+
+
+class CompletionTruncated(CompletionOutputError):
     """模型输出在完成之前被截断。"""
 
 
-class CompletionRefused(RuntimeError):
+class CompletionRefused(CompletionOutputError):
     """模型拒绝执行本次请求。"""
 
 
@@ -37,7 +43,7 @@ class ValidationIssue(NamedTuple):
         return f"Field path {self.path}: {self.rule}" if self.path else self.rule
 
 
-class InvalidStructuredOutput(RuntimeError):
+class InvalidStructuredOutput(CompletionOutputError):
     """模型输出违反 JSON、schema 或应用契约。
 
     Args:

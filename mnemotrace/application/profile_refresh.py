@@ -5,12 +5,19 @@ from asyncio import timeout
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Literal, Protocol
 
 from ..domain.enums import ProfileGroup
 from ..domain.ids import SpaceId
 from ..domain.profile import ProfileEntry
-from ..ports.inference import LLM
+from ..ports.inference import (
+    LLM,
+    CompletionOutputError,
+    CompletionRefused,
+    CompletionTruncated,
+    InvalidStructuredOutput,
+)
 from ..ports.runtime import Clock
 from ..ports.storage import (
     CommitOutcomeUnknown,
@@ -19,7 +26,14 @@ from ..ports.storage import (
     SpaceUnavailable,
     Storage,
 )
-from .profile import ProfileEvidence, ProfileInputTooLarge, generate_profile
+from .profile import (
+    MAX_PROFILE_EVIDENCE_PER_GROUP,
+    ProfileEvidence,
+    ProfileEvidenceLimitExceeded,
+    ProfileInputTooLarge,
+    ProfileOutputError,
+    generate_profile,
+)
 from .task_policy import (
     ATTEMPT_TIMEOUT_SECONDS,
     ClaimOutcome,
@@ -67,6 +81,11 @@ class ProfileSnapshot:
     transitions: Mapping[ProfileGroup, float | None]
     evidence_limit_exceeded_for: ProfileGroup | None = None
 
+    @property
+    def evidence_count(self) -> int:
+        """与模型输入一致，同一事实在不同组只计一次。"""
+        return len({fact.id for facts in self.evidence.values() for fact in facts})
+
 
 class ProfileRefreshQueue(Protocol):
     """画像刷新执行端使用的持久队列。"""
@@ -109,6 +128,77 @@ class SnapshotChanged(RuntimeError):
     """本次刷新所需的分组或证据已变化。"""
 
 
+def _log_published(
+    job: ClaimedProfileRefresh,
+    snapshot: ProfileSnapshot,
+    data: Mapping[ProfileGroup, tuple[ProfileEntry, ...]],
+    elapsed_ms: float,
+) -> None:
+    """仅在事务提交后记录本次重算分组的数量和长度。"""
+    if not _LOG.isEnabledFor(logging.INFO):
+        return
+    total_entries = total_chars = 0
+    for group, entries in data.items():
+        chars = sum(len(entry.text) for entry in entries)
+        total_entries += len(entries)
+        total_chars += chars
+        _LOG.info(
+            "画像分组统计 space_id=%s version=%d group=%s evidence_count=%d entry_count=%d total_chars=%d",
+            job.space_id.value,
+            job.version,
+            group.value,
+            len(snapshot.evidence[group]),
+            len(entries),
+            chars,
+        )
+    _LOG.info(
+        "画像刷新成功 space_id=%s version=%d attempt=%d evidence_count=%d entry_count=%d total_chars=%d elapsed_ms=%.0f",
+        job.space_id.value,
+        job.version,
+        job.attempt,
+        snapshot.evidence_count,
+        total_entries,
+        total_chars,
+        elapsed_ms,
+    )
+
+
+def _output_diagnostics(error: Exception, snapshot: ProfileSnapshot | None) -> str:
+    """只记录受控分类和计数，不拼接异常正文、模型输出或证据内容。"""
+    if isinstance(error, ProfileEvidenceLimitExceeded):
+        return (
+            f" reason=evidence_count_limit group={error.group.value}"
+            f" observed_count={error.observed_count} limit={MAX_PROFILE_EVIDENCE_PER_GROUP}"
+        )
+    if isinstance(error, ProfileInputTooLarge):
+        return f" reason=context_budget_exceeded evidence_count={snapshot.evidence_count if snapshot else 0}"
+    if not isinstance(error, CompletionOutputError):
+        return ""
+    group = "-"
+    if isinstance(error, ProfileOutputError):
+        phase, reason = "domain", error.rule.name.lower()
+        if error.group is not None:
+            group = error.group.value
+    elif isinstance(error, InvalidStructuredOutput):
+        phase = error.phase
+        reason = {
+            "json": "invalid_json",
+            "schema": "schema_mismatch",
+            "domain": "domain_mismatch",
+        }[phase]
+    elif isinstance(error, CompletionTruncated):
+        phase, reason = "completion", "output_truncated"
+    elif isinstance(error, CompletionRefused):
+        phase, reason = "completion", "model_refused"
+    else:
+        return ""
+    count = snapshot.evidence_count if snapshot else 0
+    return (
+        f" phase={phase} reason={reason} group={group}"
+        f" correction_rounds={error.correction_rounds} evidence_count={count}"
+    )
+
+
 class ProfileRefreshRunner:
     """在空间写锁外生成画像，在锁内复核并提交结果。"""
 
@@ -136,6 +226,7 @@ class ProfileRefreshRunner:
         if isinstance(job, ClaimOutcome):
             return job is ClaimOutcome.SETTLED
         snapshot = None
+        started = monotonic()
         try:
             async with timeout(ATTEMPT_TIMEOUT_SECONDS):
                 storage = self._storage_for(job.owner_id)
@@ -144,7 +235,10 @@ class ProfileRefreshRunner:
                         raise LeaseLost
                     snapshot = await self._queue.snapshot(reader, self._clock.now())
                 if snapshot.evidence_limit_exceeded_for is not None:
-                    raise ProfileInputTooLarge("画像分组证据超过条数上限")
+                    raise ProfileEvidenceLimitExceeded(
+                        snapshot.evidence_limit_exceeded_for,
+                        MAX_PROFILE_EVIDENCE_PER_GROUP + 1,
+                    )
                 data = await generate_profile(self._llm, snapshot.evidence)
                 async with storage.session(job.space_id, write=True) as writer:
                     await self._queue.complete(
@@ -171,7 +265,16 @@ class ProfileRefreshRunner:
             )
         except Exception as error:  # noqa: BLE001
             code, retry = self._classify_failure(error)
-            await self._fail(job, code, retry=retry, snapshot=snapshot)
+            await self._fail(
+                job,
+                code,
+                retry=retry,
+                snapshot=snapshot,
+                diagnostics=_output_diagnostics(error, snapshot)
+                + f" elapsed_ms={(monotonic() - started) * 1000:.0f}",
+            )
+        else:
+            _log_published(job, snapshot, data, (monotonic() - started) * 1000)
         return True
 
     def _classify_failure(self, error: Exception) -> tuple[str, bool]:
@@ -187,13 +290,15 @@ class ProfileRefreshRunner:
         retry: bool,
         snapshot_changed: bool = False,
         snapshot: ProfileSnapshot | None = None,
+        diagnostics: str = "",
     ) -> None:
         _LOG.warning(
-            "画像刷新失败 space_id=%s version=%d attempt=%d code=%s",
+            "画像刷新失败 space_id=%s version=%d attempt=%d code=%s%s",
             job.space_id.value,
             job.version,
             job.attempt,
             code,
+            diagnostics,
         )
         try:
             await self._queue.record_attempt_failure(

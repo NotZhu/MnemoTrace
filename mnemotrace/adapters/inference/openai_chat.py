@@ -291,19 +291,25 @@ class OpenAIChatLLM:
                     else:
                         outcome = "ok"
                         return result
+        except InvalidStructuredOutput as exc:
+            exc.correction_rounds = correction_round
+            raise
         except InferenceRequestError as exc:
             outcome = exc.kind
             if exc.kind == "input_limit":
                 if previous_error is not None:
                     outcome = "correction_input_limit"
+                    previous_error.correction_rounds = correction_round
                     raise previous_error from None
                 if enforce_context_budget:
                     raise InferenceInputTooLarge("上游拒绝超出输入预算的请求") from exc
             raise
-        except CompletionRefused:
+        except CompletionRefused as exc:
+            exc.correction_rounds = correction_round
             outcome = "refused"
             raise
-        except CompletionTruncated:
+        except CompletionTruncated as exc:
+            exc.correction_rounds = correction_round
             outcome = "truncated"
             raise
         except TimeoutError:

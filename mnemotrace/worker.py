@@ -195,6 +195,7 @@ def main() -> int:
     )
     logging.basicConfig(level=logging.WARNING)
     _LOG.setLevel(logging.INFO)
+    logging.getLogger(ProfileRefreshRunner.__module__).setLevel(logging.INFO)
     try:
         settings = RuntimeSettings.from_env(os.environ)
         loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None

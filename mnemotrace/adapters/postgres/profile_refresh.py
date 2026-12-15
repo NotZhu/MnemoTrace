@@ -14,7 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from ...application.operations import WriteModelsUnavailable
 from ...application.profile import (
-    MAX_PROFILE_FACTS,
+    MAX_PROFILE_EVIDENCE_PER_GROUP,
     ProfileEvidence,
     read_visible_profile,
 )
@@ -238,7 +238,7 @@ class PostgresProfileRefresh:
                 group_evidence = await _read_group_evidence(
                     conn, reader.space_id, group, reference_time
                 )
-                if len(group_evidence) > MAX_PROFILE_FACTS:
+                if len(group_evidence) > MAX_PROFILE_EVIDENCE_PER_GROUP:
                     evidence_limit_exceeded_for = group
                 else:
                     evidence[group] = group_evidence
@@ -486,7 +486,7 @@ async def _read_group_evidence(
             "space": space.value,
             "subject": Entity.space_user(space).id.value,
             "at": at,
-            "limit": MAX_PROFILE_FACTS + 1,
+            "limit": MAX_PROFILE_EVIDENCE_PER_GROUP + 1,
         },
     )
     return tuple(

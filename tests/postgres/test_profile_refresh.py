@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -35,7 +36,10 @@ from mnemotrace.adapters.postgres.session import PostgresSession
 from mnemotrace.adapters.runtime import SystemClock, UuidGenerator
 from mnemotrace.application import profile_refresh
 from mnemotrace.application.operations import OperationRunner
-from mnemotrace.application.profile import MAX_PROFILE_FACTS, read_visible_profile
+from mnemotrace.application.profile import (
+    MAX_PROFILE_EVIDENCE_PER_GROUP,
+    read_visible_profile,
+)
 from mnemotrace.application.profile_evidence import is_profile_evidence
 from mnemotrace.application.profile_refresh import (
     ClaimedProfileRefresh,
@@ -1637,13 +1641,17 @@ def test_profile_retries_then_starts_a_new_version_after_failure(
 
 @pytest.mark.parametrize("commit_succeeded", [True, False])
 def test_profile_recovers_an_uncertain_commit_without_partial_publication(
-    database: PgDatabase, monkeypatch: pytest.MonkeyPatch, commit_succeeded: bool
+    database: PgDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    commit_succeeded: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     real_transaction = pg_storage._session_transaction
     injected = False
 
     @asynccontextmanager
     async def transaction(
+    caplog.set_level(logging.INFO, logger=profile_refresh.__name__)
         conn: AsyncConnection[TupleRow], *, write: bool
     ) -> AsyncIterator[None]:
         nonlocal injected
@@ -1680,6 +1688,8 @@ def test_profile_recovers_an_uncertain_commit_without_partial_publication(
                 assert view["refresh_status"] == "succeeded"
                 assert view["next_retry_at"] is None
             else:
+            assert "画像刷新成功" not in caplog.text
+            assert "画像分组统计" not in caplog.text
                 assert view["refresh_status"] == "queued"
                 assert view["profile"] is None
                 assert isinstance(view["next_retry_at"], str)
@@ -1818,6 +1828,7 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
         def structured_prompt_fits(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
         ) -> bool:
+    caplog: pytest.LogCaptureFixture,
             # 各组单独都能放入预算，合并后需要减少一条证据。
             return len(json.loads(prompt)["facts"]) <= 3
 
@@ -1841,7 +1852,9 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
             before_revisions = _group_revisions(database, scope.id)
             extra = tuple(
                 replace(old, id=FactId(f"extra-{index:03}"), text=f"extra-{index:03}")
-                for index in range(MAX_PROFILE_FACTS if failure == "row_limit" else 1)
+                for index in range(
+                    MAX_PROFILE_EVIDENCE_PER_GROUP if failure == "row_limit" else 1
+                )
             )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts(extra, changed_at=21.0)
@@ -1895,6 +1908,15 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
             assert failed == {
                 **before,
                 "refresh_status": "failed",
+                if failure == "row_limit":
+                    assert (
+                        "reason=evidence_count_limit group=communication_preferences observed_count=513 limit=512"
+                        in caplog.text
+                    )
+                else:
+                    assert (
+                        "reason=context_budget_exceeded evidence_count=4" in caplog.text
+                    )
                 "refresh_error": {"code": expected_error},
             }
             assert _group_revisions(database, scope.id) == pending
@@ -1909,13 +1931,13 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
             recovered_model = (
                 ContextLimitedModel("新画像")
                 if failure == "context_limit"
-                else _Model("新画像")
+                else _Model("合成偏好" * 100)
             )
             assert await scope.runner(connections, recovered_model).run_once()
             [prompt] = recovered_model.prompts
             assert "new-preference" in prompt
             if failure == "row_limit":
-                assert len(prompt) == MAX_PROFILE_FACTS + 2
+                assert len(prompt) == MAX_PROFILE_EVIDENCE_PER_GROUP + 2
             recovered = await scope.view()
             assert recovered["refresh_status"] == "succeeded"
             assert recovered["refresh_error"] is None
@@ -2404,7 +2426,7 @@ def test_group_query_buffers_stay_bounded_as_facts_grow(
                             "space": scope.id.value,
                             "subject": basic.subject.entity_id.value,
                             "at": 100.0,
-                            "limit": MAX_PROFILE_FACTS + 1,
+                            "limit": MAX_PROFILE_EVIDENCE_PER_GROUP + 1,
                         },
                     ).fetchone()
                     assert row is not None

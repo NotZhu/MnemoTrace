@@ -2,14 +2,16 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from mnemotrace.application.profile import (
-    MAX_PROFILE_FACTS,
+    MAX_PROFILE_EVIDENCE_PER_GROUP,
     ProfileEvidence,
     ProfileInputTooLarge,
     generate_profile,
@@ -19,12 +21,19 @@ from mnemotrace.application.profile_evidence import (
     changed_profile_evidence,
     profile_evidence_impact,
 )
+from mnemotrace.application.profile_refresh import (
+    ClaimedProfileRefresh,
+    ProfileRefreshQueue,
+    ProfileRefreshRunner,
+    ProfileSnapshot,
+)
 from mnemotrace.domain.enums import ProfileGroup, Source
-from mnemotrace.domain.ids import EntityId, FactId
+from mnemotrace.domain.ids import EntityId, FactId, SpaceId
 from mnemotrace.domain.profile import ProfileEntry
+from mnemotrace.domain.space import Space
 from mnemotrace.ports.inference import InvalidStructuredOutput
 from tests.inference.sample import CHAT_ENV, chat_response, configured_chat
-from tests.ports.fakes import FakeLLM
+from tests.ports.fakes import FakeClock, FakeLLM, FakeStorage
 
 _BASIC = ProfileGroup.BASIC
 _COMMUNICATION = ProfileGroup.COMMUNICATION_PREFERENCES
@@ -118,6 +127,85 @@ def test_profile_rejects_references_from_another_group() -> None:
         _generate(model, {_BASIC: (_fact("basic"),), _CONSTRAINT: (_fact("rule"),)})
 
 
+@pytest.mark.parametrize(
+    ("reason", "phase", "rounds"),
+    [
+        ("invalid_json", "json", 0),
+        ("schema_mismatch", "schema", 0),
+        ("model_refused", "completion", 0),
+        ("output_truncated", "completion", 0),
+        ("missing_evidence", "domain", 1),
+        ("invalid_evidence_number", "domain", 1),
+        ("cross_group_evidence", "domain", 1),
+    ],
+)
+@pytest.mark.anyio
+async def test_profile_failure_diagnostics(
+    reason: str, phase: str, rounds: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """以真实解析和纠错路径验证失败日志，不暴露正文或改变任务结算。"""
+    secret = "synthetic-private"
+    space = Space(SpaceId("a" * 32), "owner", "测试", 1.0)
+    storage = FakeStorage()
+    await storage.create_space(space)
+    shared = _fact("first", secret)
+    job = ClaimedProfileRefresh(space.id, space.owner_id, 1, 1, secret)
+    queue = AsyncMock(spec=ProfileRefreshQueue)
+    queue.claim.return_value = job
+    queue.has_active_lease.return_value = True
+    queue.snapshot.return_value = ProfileSnapshot(
+        {},
+        {_BASIC: (shared,), _CONSTRAINT: (shared, _fact("second"))},
+        secret,
+        100.0,
+        {},
+    )
+    calls = 0
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if reason == "invalid_json":
+            return chat_response(secret)
+        if reason == "schema_mismatch":
+            return chat_response(json.dumps({secret: []}))
+        if reason == "model_refused":
+            return chat_response(None, refusal=secret)
+        if reason == "output_truncated":
+            return chat_response(secret, finish_reason="length")
+        numbers = {
+            "missing_evidence": [],
+            "invalid_evidence_number": [3],
+            "cross_group_evidence": [2],
+        }.get(reason, [1])
+        return chat_response(
+            json.dumps(
+                {
+                    "basic": [{"text": secret, "evidence_numbers": numbers}],
+                    "constraints": [],
+                }
+            )
+        )
+
+    async with configured_chat(respond) as llm:
+        runner = ProfileRefreshRunner(
+            queue, lambda _: storage, llm, FakeClock(), lambda _: False
+        )
+        assert await runner.run_once()
+    queue.record_attempt_failure.assert_awaited_once()
+    assert queue.record_attempt_failure.await_args.args == (
+        job,
+        "invalid_model_output",
+        None,
+    )
+    assert calls == rounds + 1
+    group = "basic" if phase == "domain" else "-"
+    assert f"phase={phase} reason={reason} group={group}" in caplog.text
+    assert f"correction_rounds={rounds} evidence_count=2 elapsed_ms=" in caplog.text
+    assert secret not in caplog.text
+    assert CHAT_ENV["MNEMOTRACE_LLM_API_KEY"] not in caplog.text
+
+
 def test_profile_skips_generation_for_a_group_without_evidence() -> None:
     llm = _ProfileLLM({_BASIC: []})
     assert _generate(llm, {_BASIC: (_fact("new"),), _CONSTRAINT: ()}) == {
@@ -131,11 +219,16 @@ def test_profile_skips_generation_for_a_group_without_evidence() -> None:
 
 def test_profile_checks_group_row_limit_before_inference() -> None:
     llm = _ProfileLLM({_BASIC: []})
-    facts = tuple(_fact(str(index)) for index in range(MAX_PROFILE_FACTS + 1))
-    assert _generate(llm, {_BASIC: facts[:-1]}) == {_BASIC: ()}
+    facts = tuple(
+        _fact(str(index)) for index in range(MAX_PROFILE_EVIDENCE_PER_GROUP + 1)
+    )
+    assert MAX_PROFILE_EVIDENCE_PER_GROUP == 512
+    for size in (128, 129, 512):
+        assert _generate(llm, {_BASIC: facts[:size]}) == {_BASIC: ()}
+        assert len(json.loads(llm.calls[-1][1])["facts"]) == size
     with pytest.raises(ProfileInputTooLarge, match="条数"):
         _generate(llm, {_BASIC: facts})
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -161,16 +254,96 @@ def test_profile_rejects_malformed_response(response: Mapping[str, object]) -> N
         _generate(_ProfileLLM(response), {_BASIC: (_fact("new"),)})
 
 
-def test_profile_counts_trimmed_unicode_text_in_each_group() -> None:
-    fact = _fact("new")
-    text = "甲" * 300
-    llm = _ProfileLLM({_BASIC: [{"text": f" {text} ", "evidence_numbers": [1, 1.0]}]})
-    assert _generate(llm, {_BASIC: (fact,)}) == {
-        _BASIC: (ProfileEntry(text, (fact.id,)),)
+@pytest.mark.anyio
+async def test_long_profile_preserves_text_and_logs_published_groups(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """五条证据生成千字符画像，不因长度触发纠错；共享证据只计一次。"""
+    space = Space(SpaceId("b" * 32), "owner", "测试", 1.0)
+    storage = FakeStorage()
+    await storage.create_space(space)
+    facts = tuple(_fact(str(i), "synthetic-private-fact") for i in range(5))
+    group = ProfileGroup.PREFERENCES
+    queue = AsyncMock(spec=ProfileRefreshQueue)
+    queue.claim.return_value = ClaimedProfileRefresh(
+        space.id, space.owner_id, 2, 1, "lease"
+    )
+    queue.has_active_lease.return_value = True
+    queue.snapshot.return_value = ProfileSnapshot(
+        {}, {group: facts, _CONSTRAINT: facts[:1]}, "token", 100.0, {}
+    )
+    first = "茶A🍵" * 100 + "。"
+    second = "合成B" * 233
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        system = json.loads(request.content)["messages"][0]["content"]
+        assert "300 characters" not in system
+        assert "Merge redundant or overlapping statements" in system
+        return chat_response(
+            json.dumps(
+                {
+                    "preferences": [
+                        {"text": f" {first} ", "evidence_numbers": [1, 1.0]},
+                        {"text": second, "evidence_numbers": [2, 3, 4, 5]},
+                    ],
+                    "constraints": [],
+                }
+            )
+        )
+
+    caplog.set_level(logging.INFO, logger=ProfileRefreshRunner.__module__)
+    async with configured_chat(respond) as llm:
+        runner = ProfileRefreshRunner(
+            queue, lambda _: storage, llm, FakeClock(), lambda _: False
+        )
+        assert await runner.run_once()
+    assert calls == 1
+    queue.complete.assert_awaited_once()
+    assert queue.complete.await_args.args[3] == {
+        group: (
+            ProfileEntry(first, (facts[0].id,)),
+            ProfileEntry(second, tuple(f.id for f in facts[1:])),
+        ),
+        _CONSTRAINT: (),
     }
-    llm.response = {_BASIC: [{"text": text + "甲", "evidence_numbers": [1]}]}
-    with pytest.raises(InvalidStructuredOutput, match="300"):
-        _generate(llm, {_BASIC: (fact,)})
+    assert caplog.text.count("画像分组统计") == 2
+    assert (
+        "group=preferences evidence_count=5 entry_count=2 total_chars=1000"
+        in caplog.text
+    )
+    assert (
+        "group=constraints evidence_count=1 entry_count=0 total_chars=0" in caplog.text
+    )
+    assert (
+        "attempt=1 evidence_count=5 entry_count=2 total_chars=1000 elapsed_ms="
+        in caplog.text
+    )
+    for private in (
+        "synthetic-private-fact",
+        "茶A",
+        "合成B",
+        CHAT_ENV["MNEMOTRACE_LLM_API_KEY"],
+    ):
+        assert private not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_combined_evidence_checked_before_inference() -> None:
+    """四组各自合法，但完整请求超出预算时不调用模型。"""
+    facts = {
+        group: tuple(_fact(f"{group}-{i}", "合成事实" * 12) for i in range(512))
+        for group in ProfileGroup
+    }
+
+    def unexpected(_: httpx.Request) -> httpx.Response:
+        pytest.fail("超出请求预算时不应发起模型请求")
+
+    async with configured_chat(unexpected) as llm:
+        with pytest.raises(ProfileInputTooLarge, match="上下文"):
+            await generate_profile(llm, facts)
 
 
 @pytest.mark.parametrize("oversized", [False, True])
