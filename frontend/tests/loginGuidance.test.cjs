@@ -21,7 +21,7 @@ const source = esbuild.buildSync({
   loader: { '.css': 'empty' },
   external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react', '@tanstack/react-query',
     '../components/ui', '../components/ThemeToggle', '../store/auth', '../hooks/queries',
-    './LoginMemoryGraph', './LoginParticles', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', './ui'],
+    './LoginMemoryGraph', './LoginParticles', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', './Modal', './ui'],
 }).outputFiles[0].text
 
 function nodes(tree) {
@@ -96,7 +96,7 @@ function setup(state = 'ready') {
           const index = cursor++
           const slots = states
           if (!(index in slots)) slots[index] = initial
-          return [slots[index], value => { slots[index] = value }]
+          return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
         },
       }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
@@ -119,6 +119,7 @@ function setup(state = 'ready') {
           },
         }),
       }
+      if (name === './Modal') return { Modal: ({ open, children }) => (open ? children : null) }
       if (name === './ui' || name === '../components/ui') return controls
       if (['../components/ThemeToggle', './LoginMemoryGraph', './LoginParticles',
         './GlobalErrorBanner', './Sidebar', './Topbar', './Toast'].includes(name)) {
@@ -162,7 +163,7 @@ function setup(state = 'ready') {
       spaces = { data }
     },
     setSpaces(result) { spaces = result },
-    picker: () => nodes(render('SpacePicker')).find(node => node.type === 'select'),
+    picker: () => nodes(render('SpacePicker')).find(node => node.type === 'button' && node.props['aria-haspopup'] === 'listbox'),
   }
 }
 
@@ -281,9 +282,9 @@ test('密钥格式错误时在本地提示，卸载后迟到的验证结果不�
 test('空间选择器区分正在加载、空列表和读取失败', () => {
   const s = setup()
   assert(text(s.picker()).includes('读取空间中'))
+  assert.equal(s.picker().props.disabled, true)
   s.setSpaces({ data: [] })
   assert(text(s.picker()).includes('暂无记忆空间'))
-  assert.equal(s.picker().props.disabled, true)
   s.setSpaces({ isError: true })
   assert(text(s.picker()).includes('读取空间失败'))
   assert(text(s.render('SpacePicker')).includes('重试读取空间'))
@@ -306,23 +307,25 @@ test('空间下拉框从接口分页读取，按名称和创建时间展示并�
     ['/v1/spaces', account.console_session_id],
     ['/v1/spaces?cursor=page_2', account.console_session_id],
   ])
-  const picker = s.picker()
-  const options = nodes(picker).filter(node => node.type === 'option' && node.props.value)
-  assert.deepEqual(options.map(node => node.props.value), [other.space_id, existing.space_id, last.space_id])
-  assert.equal(picker.props.value, DEFAULT_SPACE_ID)
-  picker.props.onChange({ target: { value: '' } })
+  s.picker().props.onClick()
+  const options = nodes(s.render('SpacePicker')).filter(node => node.type === 'button' && node.props.role === 'option')
+  assert.deepEqual(options.map(node => node.key), [other.space_id, existing.space_id, last.space_id])
+  assert.equal(options[1].props['aria-selected'], true)
+  options[1].props.onClick()
   assert.deepEqual(s.selected, [])
-  picker.props.onChange({ target: { value: other.space_id } })
+  s.picker().props.onClick()
+  const nextOptions = nodes(s.render('SpacePicker')).filter(node => node.type === 'button' && node.props.role === 'option')
+  nextOptions[0].props.onClick()
   assert.deepEqual(s.selected, [other.space_id])
   assert.equal(s.currentSession().spaceId, other.space_id)
 })
 
-test('空间新建表单在页面内展开，失败保留名称，成功后进入新空间', async () => {
+test('空间新建表单在菜单点击新建后打开，失败保留名称，成功后进入新空间', async () => {
   const s = setup()
   s.fillKey('synthetic-key')
   await s.submit()
   s.setSpaces({ data: [{ space_id: DEFAULT_SPACE_ID, name: 'default' }] })
-  assert.equal(s.creationForm(), null)
+  s.picker().props.onClick()
   action(s.render('SpacePicker'), '新建空间').props.onClick()
   assert.equal(nodes(s.render('SpacePicker')).some(node => node.type === 'dialog'), false)
   assert.equal(s.creationForm().type, 'form')
@@ -346,7 +349,10 @@ test('空间新建表单在页面内展开，失败保留名称，成功后进�
   assert.equal(request.method, 'POST')
   assert.deepEqual(JSON.parse(request.body), { name: '另一个空间' })
 
-  action(s.creationForm(), '取消创建').props.onClick()
+  assert.equal(s.creationForm(), null)
+  s.picker().props.onClick()
+  action(s.render('SpacePicker'), '新建空间').props.onClick()
+  action(s.creationForm(), '取消').props.onClick()
   assert.equal(s.creationForm(), null)
 })
 
@@ -382,16 +388,18 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react',
       './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui'],
   }).outputFiles[0].text
-  const Routes = () => null, Route = () => null, Navigate = () => null, NavLink = () => null, Dashboard = () => null
+  const Routes = () => null, Route = () => null, Navigate = () => null, Dashboard = () => null
+  const useLocation = () => ({ pathname: '/dashboard' }), useNavigate = () => () => {}
   const BrainCircuit = () => null
   let epoch = 1
+  let consoleSessionId = 's1'
   const mod = { exports: {} }
   vm.runInNewContext(routeBundle, {
     module: mod, exports: mod.exports, document: { documentElement: {} },
     require(name) {
       if (name === 'react') return { ...React, useEffect() {}, useLayoutEffect() {}, useRef: current => ({ current }) }
-      if (name === 'react-router-dom') return { Routes, Route, Navigate, NavLink }
-      if (name === './store/auth') return { useAuth: selector => selector({ status: 'authenticated', epoch }) }
+      if (name === 'react-router-dom') return { Routes, Route, Navigate, useLocation, useNavigate }
+      if (name === './store/auth') return { useAuth: selector => selector({ status: 'authenticated', epoch, consoleSessionId }) }
       if (name === './lib/api') return { restoreConsoleSession() {} }
       if (name === './components/ui') return { Button() {} }
       if (name === './pages/Dashboard') return Dashboard
@@ -408,13 +416,16 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
   const firstTree = mod.exports.App()
   const oldLayoutKey = firstTree.props.children[0].props.element.key
   epoch = 2
+  const sameSessionTree = mod.exports.App()
+  assert.equal(sameSessionTree.props.children[0].props.element.key, oldLayoutKey)
+  consoleSessionId = 's2'
   const secondTree = mod.exports.App()
   assert.notEqual(secondTree.props.children[0].props.element.key, oldLayoutKey)
 
   const appRoutes = nodes(secondTree).filter(node => node.type === Route)
   const childPaths = appRoutes.filter(route => route.props.path && !['/login', '*'].includes(route.props.path)).map(route => route.props.path)
   assert.deepEqual(childPaths, [
-    'dashboard', 'conversations', 'facts', 'timeline', 'ask', 'operations', 'profile', 'graph', 'settings',
+    'dashboard', 'conversations', 'facts', 'timeline', 'ask', 'profile', 'graph', 'settings',
   ])
   assert(appRoutes.some(route => route.props.path === 'dashboard' && route.props.element.type === Dashboard))
   assert.equal(appRoutes.some(route => route.props.index), false)
@@ -429,8 +440,8 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     open: false, onClose() {}, collapsed, onToggleCollapse() {},
   }))
   const expanded = renderSidebar(false)
-  const navLinks = expanded.filter(node => node.type === NavLink)
-  assert.deepEqual(navLinks.map(link => [link.props.to, text(link)]), [
+  const navButtons = expanded.filter(node => node.type === 'button' && node.props?.['data-nav-to'])
+  assert.deepEqual(navButtons.map(btn => [btn.props['data-nav-to'], text(btn)]), [
     ['/dashboard', '总览'],
     ['/conversations', '会话记录'],
     ['/facts', '事实管理'],
@@ -438,7 +449,6 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     ['/ask', '记忆问答'],
     ['/profile', '用户画像'],
     ['/graph', '关系图谱'],
-    ['/operations', '写入任务'],
     ['/settings', '空间设置'],
   ])
   const logoStyle = tree => {

@@ -1,11 +1,10 @@
 import { useLayoutEffect, useRef, type MouseEvent } from 'react'
-import { NavLink } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   BrainCircuit,
   Clock,
   Database,
   LayoutDashboard,
-  ListTodo,
   MessagesSquare,
   Search,
   Share2,
@@ -25,7 +24,6 @@ const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashbo
   { to: '/ask', key: 'ask', icon: Search },
   { to: '/profile', key: 'profile', icon: UserRound },
   { to: '/graph', key: 'graph', icon: Share2 },
-  { to: '/operations', key: 'operations', icon: ListTodo },
   { to: '/settings', key: 'spaceSettings', icon: SlidersHorizontal },
 ]
 
@@ -44,6 +42,8 @@ export function Sidebar({
   const closeButton = useRef<HTMLButtonElement>(null)
   const desktopToggle = useRef<HTMLButtonElement>(null)
   const restoreToggleFocus = useRef(false)
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
   const showExpandToggle = collapsed && onToggleCollapse !== undefined
 
   const toggleCollapse = (event: MouseEvent<HTMLButtonElement>) => {
@@ -84,11 +84,11 @@ export function Sidebar({
         }}
         className={cx(
           'fixed inset-y-0 left-0 z-40 flex w-72 flex-col overflow-hidden border-r border-line bg-ink-800 transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,width] lg:translate-x-0',
-          collapsed && 'lg:w-[72px]',
+          collapsed && 'lg:w-[72px] lg:overflow-visible',
           open ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="relative flex h-[88px] shrink-0 items-center justify-between px-4">
+        <div className="relative flex h-[72px] shrink-0 items-center justify-between px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan">
               {showExpandToggle && (
@@ -99,7 +99,9 @@ export function Sidebar({
                   aria-label={t.nav.expandSidebar}
                   aria-expanded={false}
                   aria-controls="console-sidebar"
-                  className="peer absolute -inset-px z-10 hidden rounded-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:block"
+                  data-tooltip={t.nav.expandSidebar}
+                  data-tooltip-side="right"
+                  className="sidebar-nav-tip peer absolute -inset-px z-10 hidden rounded-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:block"
                 />
               )}
               <span aria-hidden="true" className="pointer-events-none peer-hover:invisible peer-focus-visible:invisible">
@@ -111,14 +113,15 @@ export function Sidebar({
                 </span>
               )}
             </div>
-            <span
+            <div
               className={cx(
-                'whitespace-nowrap text-base font-medium leading-none text-brand-cyan transition-opacity duration-200',
-                collapsed ? 'lg:pointer-events-none lg:opacity-0' : 'opacity-100',
+                'flex flex-col gap-1 whitespace-nowrap transition-opacity duration-200',
+                collapsed ? 'lg:pointer-events-none lg:w-0 lg:overflow-hidden lg:opacity-0' : 'opacity-100',
               )}
             >
-              {t.meta.brand}
-            </span>
+              <span className="brand-wordmark-en">{t.meta.brand}</span>
+              <span className="brand-wordmark-zh">{t.meta.brandZh}</span>
+            </div>
           </div>
 
           <button
@@ -146,33 +149,42 @@ export function Sidebar({
           )}
         </div>
 
-        <nav className="mt-2 flex-1 space-y-1 overflow-y-auto overflow-x-hidden px-4 pb-4">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              onClick={onClose}
-              aria-label={t.nav[item.key]}
-              className={({ isActive }) =>
-                cx(
-                  'flex h-10 items-center gap-3 overflow-hidden rounded-[13px] px-[11px] text-sm font-medium transition-colors',
+        <nav className={cx('mt-3 flex-1 space-y-1 overflow-y-auto overflow-x-hidden px-4 pb-4', collapsed && 'lg:overflow-visible')}>
+          {NAV.map((item) => {
+            const isActive = pathname === item.to || pathname.startsWith(`${item.to}/`)
+            return (
+              <button
+                key={item.to}
+                type="button"
+                data-nav-to={item.to}
+                aria-current={isActive ? 'page' : undefined}
+                aria-label={t.nav[item.key]}
+                data-tooltip={collapsed ? t.nav[item.key] : undefined}
+                data-tooltip-side={collapsed ? 'right' : undefined}
+                onClick={() => {
+                  navigate(item.to)
+                  onClose()
+                }}
+                className={cx(
+                  'sidebar-nav-tip flex h-10 w-full items-center gap-3 overflow-hidden rounded-[13px] px-[11px] text-left text-sm font-medium transition-colors',
+                  collapsed && 'lg:overflow-visible',
                   isActive
                     ? 'nav-selected'
                     : 'text-ghost hover:bg-ink-700 hover:text-foreground',
-                )
-              }
-            >
-              <item.icon className="h-[18px] w-[18px] shrink-0" />
-              <span
-                className={cx(
-                  'whitespace-nowrap transition-opacity duration-200',
-                  collapsed ? 'lg:opacity-0' : 'opacity-100',
                 )}
               >
-                {t.nav[item.key]}
-              </span>
-            </NavLink>
-          ))}
+                <item.icon className="h-[18px] w-[18px] shrink-0" />
+                <span
+                  className={cx(
+                    'whitespace-nowrap transition-opacity duration-200',
+                    collapsed ? 'lg:pointer-events-none lg:w-0 lg:overflow-hidden lg:opacity-0' : 'opacity-100',
+                  )}
+                >
+                  {t.nav[item.key]}
+                </span>
+              </button>
+            )
+          })}
         </nav>
       </aside>
     </>

@@ -14,7 +14,7 @@ export interface QuartzGraphSettings {
 
 export const DEFAULT_QUARTZ_SETTINGS: QuartzGraphSettings = {
   nodeScale: 1.4, lineWidth: 0.8, repelForce: 1, centerForce: 0.2,
-  linkDistance: 110, linkForce: 0.6, showArrows: true, showRelations: false, opacityScale: 3,
+  linkDistance: 110, linkForce: 0.6, showArrows: false, showRelations: false, opacityScale: 3,
 }
 
 export interface QuartzGraphView {
@@ -37,8 +37,8 @@ export interface QuartzGraphController {
   setFocus(id: string | null): void
   configure(settings: QuartzGraphSettings): void
   resize(width: number, height: number): void
-  zoomBy(factor: number): void
-  panBy(x: number, y: number): void
+  zoomBy(factor: number, options?: { smooth?: boolean }): void
+  panBy(x: number, y: number, options?: { smooth?: boolean }): void
   centerOn(id: string): void
   fit(): void
   reset(): void

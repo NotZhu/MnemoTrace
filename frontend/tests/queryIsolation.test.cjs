@@ -16,7 +16,7 @@ const source = esbuild.buildSync({
       export { useQueryErrors } from './store/queryErrors'
       export { api } from './lib/api'
       export { StaleSessionError } from './lib/api'
-      export { useFacts, useFactSources } from './hooks/queries'
+      export { useFacts, useFactSources, useDeleteFact } from './hooks/queries'
       export { GlobalErrorBanner } from './components/GlobalErrorBanner'
     `,
     resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx',
@@ -40,7 +40,7 @@ const sourceMessage = messageId => response({
   event_time: null, recorded_at: '2026-12-05T08:00:00Z',
 })
 
-function setup(savedErrors = null) {
+function setup(savedErrors = null, hooks = {}, browser = {}) {
   const storage = () => {
     const data = new Map()
     return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key), values: () => [...data.values()] }
@@ -53,7 +53,7 @@ function setup(savedErrors = null) {
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports, Headers, URLSearchParams, AbortController, AbortSignal,
     setTimeout, clearTimeout, console, localStorage,
-    window: { localStorage, sessionStorage }, document: { getElementById: () => ({}) },
+    window: { localStorage, sessionStorage, ...browser }, document: { getElementById: () => ({}) },
     require(name) {
       if (name === 'react') return {
         ...React,
@@ -61,10 +61,12 @@ function setup(savedErrors = null) {
         useCallback: callback => callback,
         useRef: current => ({ current }),
         useDebugValue() {},
+        ...hooks,
       }
       if (name === '@tanstack/react-query') return {
         ...reactQuery,
         useQueryClient: () => runtime.queryClient,
+        useMutation: options => options,
         useQuery: options => {
           if (!observedQuery) return options
           observedQuery.setOptions(options)
@@ -97,6 +99,75 @@ function setup(savedErrors = null) {
     cleanup: () => runtime.queryClient.clear(),
   }
 }
+
+function deletion(t, reducedMotion = false) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const refs = []
+  let index, callback, callbackDeps, cleanup, effectDeps
+  const changed = (prev, next) => !prev || next.some((value, i) => value !== prev[i])
+  const s = setup(null, {
+    useRef(current) { return refs[index++] ??= { current } },
+    useCallback(fn, deps) {
+      if (changed(callbackDeps, deps)) callback = fn
+      callbackDeps = deps
+      return callback
+    },
+    useEffect(effect, deps) {
+      if (changed(effectDeps, deps)) {
+        cleanup?.()
+        cleanup = effect()
+        effectDeps = deps
+      }
+    },
+  }, { setTimeout, clearTimeout, matchMedia: () => ({ matches: reducedMotion }) })
+  t.after(s.cleanup)
+  s.login(spaceA)
+  const key = ['facts', spaceA]
+  s.queryClient.setQueryData(key, [])
+  const render = () => {
+    index = 0
+    return s.useDeleteFact({ invalidateDelayMs: 240 })
+  }
+  render().onSuccess()
+  return {
+    ...s, render, unmount: () => cleanup(),
+    stale: (space = spaceA) => s.queryClient.getQueryState(['facts', space]).isInvalidated,
+  }
+}
+
+test('删除后重新渲染仍等到折叠动画结束才刷新', async t => {
+  const s = deletion(t)
+  s.render()
+  t.mock.timers.tick(239)
+  await turn()
+  assert.equal(s.stale(), false)
+  t.mock.timers.tick(1)
+  await turn()
+  assert.equal(s.stale(), true)
+})
+
+test('删除后离开页面立即刷新当前空间', async t => {
+  const s = deletion(t)
+  s.unmount()
+  await turn()
+  assert.equal(s.stale(), true)
+})
+
+test('删除后切换空间不刷新新空间', async t => {
+  const s = deletion(t)
+  s.useAuth.getState().selectSpace(spaceB)
+  s.queryClient.setQueryData(['facts', spaceB], [])
+  s.unmount()
+  t.mock.timers.tick(240)
+  await turn()
+  assert.equal(s.stale(spaceB), false)
+})
+
+test('减少动态效果时删除后立即刷新', async t => {
+  const s = deletion(t, true)
+  await turn()
+  assert.equal(s.stale(), true)
+})
 
 test('失败查询包含凭证的标识仅留在内存，不写入 localStorage 或 sessionStorage', async () => {
   const s = setup()

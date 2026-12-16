@@ -23,13 +23,9 @@ type SpacePage = components['schemas']['SpacePage']
 type SessionPage = components['schemas']['SessionPage']
 type MessagePage = components['schemas']['MessagePage']
 type Readiness = operations['ready_readyz_get']['responses'][200]['content']['application/json']
-export type OperationStatus = components['schemas']['OperationStatus']
-export type RememberStage = components['schemas']['RememberStage']
-export type OperationSummary = components['schemas']['OperationSummary']
+type OperationStatus = components['schemas']['OperationStatus']
+type OperationSummary = components['schemas']['OperationSummary']
 export type OperationDetail = components['schemas']['OperationResponse']
-export type OperationPage = components['schemas']['OperationPage']
-export type FactChange = components['schemas']['FactChangeResponse']
-export type OperationFactChangePage = components['schemas']['OperationFactChangePage']
 export type FactState = components['schemas']['FactState']
 export type FactItem = components['schemas']['FactResponse']
 export type FactPage = components['schemas']['FactPage']
@@ -306,19 +302,6 @@ function requireSelectedSpaceId(): string {
   return spaceId
 }
 
-export interface OperationsQuery {
-  status?: OperationStatus
-  session_id?: string
-  cursor?: string | null
-  limit?: number
-}
-
-export interface OperationFactChangesQuery {
-  cursor?: string | null
-  limit?: number
-  include_sensitive?: boolean
-}
-
 export interface FactsQuery {
   state?: FactState
   include_sensitive?: boolean
@@ -524,42 +507,6 @@ export const api = {
     const spaceId = requireSelectedSpaceId()
     await request<void>(`/v1/spaces/${spaceId}`, { method: 'DELETE' })
   },
-  async operations(params: OperationsQuery = {}, signal?: AbortSignal): Promise<OperationPage> {
-    const spaceId = requireSelectedSpaceId()
-    if (params.session_id !== undefined && !isSessionId(params.session_id)) {
-      throw new ApiError(422, t.operations.invalidSessionFilter)
-    }
-    const page = await request<OperationPage>(`/v1/spaces/${spaceId}/operations${qs(params)}`, { signal })
-    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor) || page.items.some(item => !isOperationItem(item))) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
-    return page
-  },
-  async operation(operationId: string, signal?: AbortSignal): Promise<OperationDetail> {
-    const spaceId = requireSelectedSpaceId()
-    if (!isValidResourceId(operationId)) throw new ApiError(422, t.errors.invalidResponse)
-    const detail = await request<OperationDetail>(`/v1/spaces/${spaceId}/operations/${operationId}`, { signal })
-    if (!isOperationItem(detail) || detail.operation_id !== operationId) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
-    return detail
-  },
-  async operationFactChanges(
-    operationId: string,
-    params: OperationFactChangesQuery = {},
-    signal?: AbortSignal,
-  ): Promise<OperationFactChangePage> {
-    const spaceId = requireSelectedSpaceId()
-    if (!isValidResourceId(operationId)) throw new ApiError(422, t.errors.invalidResponse)
-    const page = await request<OperationFactChangePage>(
-      `/v1/spaces/${spaceId}/operations/${operationId}/fact-changes${qs(params)}`,
-      { signal },
-    )
-    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor) || !OPERATION_STATUSES.has(page.status)) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
-    return page
-  },
   async sessions(params: SessionPageQuery = {}, signal?: AbortSignal): Promise<SessionPage> {
     const spaceId = requireSelectedSpaceId()
     const page = await request<SessionPage>(`/v1/spaces/${spaceId}/sessions${qs(params)}`, { signal })
@@ -648,7 +595,7 @@ export const api = {
 
   async remember({ body, idempotencyKey, signal }: RememberOptions): Promise<OperationDetail> {
     const spaceId = requireSelectedSpaceId()
-    if (body.session_id != null && !isSessionId(body.session_id)) throw new ApiError(422, t.operations.invalidSessionFilter)
+    if (body.session_id != null && !isSessionId(body.session_id)) throw new ApiError(422, t.errors.invalidSessionId)
     const result = await request<OperationDetail>(`/v1/spaces/${spaceId}/remember`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },

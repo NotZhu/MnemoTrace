@@ -70,11 +70,11 @@ export function Modal({
           className={
             isDrawer
               ? 'relative z-10 flex h-full w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-line/70 bg-ink-800/95 p-5 shadow-card backdrop-blur-md animate-fade-up sm:p-6'
-              : `card relative z-10 flex max-h-[85dvh] w-full ${size === 'sm' ? 'max-w-[390px]' : 'max-w-lg'} flex-col overflow-hidden animate-fade-up ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`
+              : `card relative z-10 flex max-h-[85dvh] w-full ${size === 'sm' ? 'max-w-[360px] rounded-[18px] p-5' : `max-w-lg ${compact ? 'p-5 pb-4 sm:p-6 sm:pb-4' : 'p-5 sm:p-6'}`} flex-col overflow-hidden animate-fade-up`
           }
         >
-          <div className={`mb-4 flex shrink-0 items-center gap-3 ${centeredTitle ? 'justify-center' : 'justify-between'}`}>
-            <h3 id={titleId} className={isDrawer ? 'text-[15px] font-semibold tracking-tight' : 'text-base font-semibold'}>{title}</h3>
+          <div className={`${size === 'sm' ? 'mb-3.5' : 'mb-4'} flex shrink-0 items-center gap-3 ${centeredTitle ? 'justify-center' : 'justify-between'}`}>
+            <h3 id={titleId} className={isDrawer || size === 'sm' ? 'text-[15px] font-semibold tracking-tight' : 'text-base font-semibold'}>{title}</h3>
             {!hideClose && (
               <button
                 type="button"
@@ -83,10 +83,10 @@ export function Modal({
                 className={
                   isDrawer
                     ? 'grid h-7 w-7 place-items-center rounded-full bg-ink-700/80 text-ghost transition hover:bg-selected hover:text-foreground'
-                    : 'rounded-lg p-1.5 text-ghost transition hover:text-slate-100'
+                    : 'rounded-lg p-1 text-ghost transition hover:bg-selected/60 hover:text-foreground'
                 }
               >
-                <X className={isDrawer ? 'h-3.5 w-3.5' : 'h-5 w-5'} />
+                <X className={isDrawer ? 'h-3.5 w-3.5' : size === 'sm' ? 'h-4 w-4' : 'h-5 w-5'} />
               </button>
             )}
           </div>

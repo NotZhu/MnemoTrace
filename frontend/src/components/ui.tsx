@@ -150,7 +150,10 @@ export function StatCard({
           </div>
           {clampedProgress !== null && (
             <div className="h-[3px] w-full overflow-hidden rounded-full bg-ink-700">
-              <div className="stat-flip-bar h-full rounded-full" style={{ width: `${clampedProgress}%` }} />
+              <div
+                className="stat-flip-bar stat-flip-progress h-full rounded-full"
+                style={{ width: `${clampedProgress}%` }}
+              />
             </div>
           )}
           {description && (

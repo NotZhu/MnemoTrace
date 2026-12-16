@@ -1,5 +1,6 @@
 import { LogOut } from 'lucide-react'
 import { useRef, useState, type MouseEventHandler } from 'react'
+import { useLocation } from 'react-router-dom'
 
 import { copy as t } from '../lib/copy'
 import { api } from '../lib/api'
@@ -7,7 +8,20 @@ import { api } from '../lib/api'
 import { SidebarToggleIcon } from './Sidebar'
 import { ThemeToggle } from './ThemeToggle'
 
+const ROUTE_TITLES: Record<string, string> = {
+  '/dashboard': t.nav.dashboard,
+  '/conversations': t.nav.conversations,
+  '/facts': t.nav.facts,
+  '/timeline': t.nav.timeline,
+  '/ask': t.nav.ask,
+  '/profile': t.nav.profile,
+  '/graph': t.nav.graph,
+  '/settings': t.nav.spaceSettings,
+}
+
 export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEventHandler<HTMLButtonElement> }) {
+  const { pathname } = useLocation()
+  const pageTitle = ROUTE_TITLES[pathname] ?? ''
   const logoutPending = useRef(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutFailed, setLogoutFailed] = useState(false)
@@ -28,7 +42,7 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
 
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-ink">
-      <div className="mx-auto flex h-[88px] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[72px] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={onMenu}
@@ -39,6 +53,12 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
         >
           <SidebarToggleIcon collapsed />
         </button>
+
+        {pageTitle && (
+          <span className="truncate text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+            {pageTitle}
+          </span>
+        )}
 
         <div className="flex-1" />
 

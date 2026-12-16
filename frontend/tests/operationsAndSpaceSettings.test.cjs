@@ -27,7 +27,7 @@ function setupApi() {
     module: mod,
     exports: mod.exports,
     require(name) {
-      if (name === '@tanstack/react-query') return { useMutation: options => options }
+      if (name === '@tanstack/react-query') return { useMutation: options => options, useQueryClient: () => ({ invalidateQueries() {} }) }
       return require(name)
     },
     Headers,
@@ -131,44 +131,6 @@ test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求
     if (method === 'DELETE' && url === `/v1/spaces/${s.spaceId}`) {
       return new Response(null, { status: 204 })
     }
-    if (url.startsWith(`/v1/spaces/${s.spaceId}/operations/${opId}/fact-changes`)) {
-      return Response.json({
-        status: 'succeeded',
-        next_cursor: null,
-        items: [{
-          fact_id: factId,
-          changed_at: iso,
-          before: null,
-          after: { valid_at: iso, invalid_at: null },
-          cutoff_triggers: [],
-        }],
-      })
-    }
-    if (url === `/v1/spaces/${s.spaceId}/operations/${opId}`) {
-      return Response.json({
-        operation_id: opId,
-        session_id: sessId,
-        status: 'succeeded',
-        attempts: 1,
-        created_at: iso,
-        updated_at: iso,
-        message_ids: ['e'.repeat(32)],
-        fact_change_count: 1,
-      })
-    }
-    if (url.startsWith(`/v1/spaces/${s.spaceId}/operations`)) {
-      return Response.json({
-        next_cursor: null,
-        items: [{
-          operation_id: opId,
-          session_id: sessId,
-          status: 'succeeded',
-          attempts: 1,
-          created_at: iso,
-          updated_at: iso,
-        }],
-      })
-    }
     throw new Error(`unexpected ${method} ${url}`)
   })
 
@@ -189,18 +151,6 @@ test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求
   await s.api.deleteSpace()
   assert.equal(s.requests.at(-1).body, undefined)
   assert.equal(s.requests.at(-1).headers.get('Content-Type'), null)
-
-  const list = await s.api.operations({ status: 'succeeded', session_id: sessId })
-  assert.equal(list.items.length, 1)
-  assert.ok(s.requests.at(-1).url.includes(`status=succeeded`))
-  assert.ok(!s.requests.at(-1).url.includes('space_id='))
-
-  const detail = await s.api.operation(opId)
-  assert.equal(detail.fact_change_count, 1)
-
-  const changes = await s.api.operationFactChanges(opId, { include_sensitive: true })
-  assert.equal(changes.items[0].fact_id, factId)
-  assert.ok(s.requests.at(-1).url.includes('include_sensitive=true'))
 })
 
 function setupPage(pageName) {
@@ -406,79 +356,34 @@ function setupPage(pageName) {
   }
 }
 
-test('写入任务页面校验会话筛选格式，并展示失败任务的诊断', () => {
-  const s = setupPage('Operations')
-  assert(s.textOf(s.render()).includes('阶段：事实抽取'))
-  const input = () => s.find((n) => n.type === 'input')
-  input().props.onChange({ target: { value: 'invalid/session' } })
-  assert.equal(input().props['aria-invalid'], true)
-  assert.equal(s.listQueries.at(-1).session_id, undefined)
-
-  input().props.onChange({ target: { value: s.sessId } })
-  assert.equal(input().props['aria-invalid'], false)
-  assert.equal(s.listQueries.at(-1).session_id, s.sessId)
-
-  const inspectBtn = s.find((n) => n.type === 'Button' && s.textOf(n).includes('查看详情'))
-  inspectBtn.props.onClick()
-  const modal = () => s.find((n) => n.type === 'Modal')
-  assert.ok(modal())
-  assert(s.textOf(modal()).includes('阶段：事实抽取'))
-  assert(!s.textOf(modal()).includes('本次发布的事实变更'))
-})
-
-test('详情保持打开时，等待任务成功后读取并展示事实变更', () => {
-  const s = setupPage('Operations')
-  const requestedIds = new Set()
-  const useFactChanges = s.results.useOperationFactChanges
-  let changesLoading = true
-  s.results.useOperationFactChanges = (id, includeSensitive) => {
-    if (id) requestedIds.add(id)
-    if (id && changesLoading) return { isLoading: true }
-    return useFactChanges(id, includeSensitive)
-  }
-
-  s.operation.status = 'queued'
-  s.find((n) => n.type === 'Button' && s.textOf(n).includes('查看详情')).props.onClick()
-  const modal = () => s.find((n) => n.type === 'Modal')
-  for (const status of ['queued', 'running']) {
-    s.operation.status = status
-    assert(s.textOf(modal()).includes('任务成功后可查看事实变更。'))
-    assert(!s.textOf(modal()).includes('该任务没有产生可见的事实变更。'))
-  }
-  assert.equal(requestedIds.size, 0)
-
-  s.operation.status = 'succeeded'
-  assert(s.find((n) => n.type === 'Spinner'))
-  assert(!s.textOf(modal()).includes('该任务没有产生可见的事实变更。'))
-  assert.deepEqual([...requestedIds], [s.opId])
-
-  changesLoading = false
-  assert(s.textOf(modal()).includes('关联原文 1 条'))
-  assert(s.textOf(modal()).includes('新增事实'))
-  const sensitiveSwitch = s.find((n) => n.props?.role === 'switch')
-  sensitiveSwitch.props.onClick()
-  assert(s.textOf(modal()).includes('截止依据 1 条'))
-})
-
-test('空间设置页面只提交变更字段，清空重试复用同一幂等键，且支持切换与删除空间', () => {
+test('空间设置页面支持行内重命名、策略即时保存、清空重试复用幂等键及删除空间', () => {
   const s = setupPage('SpaceSettings')
+  // 点击铅笔进入行内重命名
+  const renameBtn = s.find((n) => n.type === 'button' && n.props['aria-label'] === '重命名空间')
+  assert.ok(renameBtn)
+  renameBtn.props.onClick()
+
   const nameInput = () => s.find((n) => n.type === 'input' && n.props.maxLength === 128)
   assert.equal(nameInput().props.value, '测试空间')
-
   nameInput().props.onChange({ target: { value: '  新空间名称  ' } })
-  const decaySwitch = s.find((n) => n.props?.role === 'switch' && n.props['aria-label'] === '记忆衰减')
-  decaySwitch.props.onClick()
 
-  // 后台刷新失败不覆盖未保存草稿
+  // 后台刷新失败不覆盖行内编辑中的草稿
   s.results.useCurrentSpace = { ...s.results.useCurrentSpace, isError: true, error: new Error('后台读取失败') }
   assert.equal(nameInput().props.value, '  新空间名称  ')
 
   s.find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.equal(s.mutations[0].name, 'useUpdateSpace')
-  assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[0].payload)), { name: '新空间名称', memory_decay: true })
+  assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[0].payload)), { name: '新空间名称' })
+  s.mutations[0].callbacks.onSuccess({ ...s.results.useCurrentSpace.data, name: '新空间名称' })
+
+  // 记忆策略开关即时提交单字段变更
+  const decaySwitch = s.find((n) => n.props?.role === 'switch' && n.props['aria-label'] === '记忆衰减')
+  decaySwitch.props.onClick()
+  assert.equal(s.mutations[1].name, 'useUpdateSpace')
+  assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[1].payload)), { memory_decay: true })
 
   // 清空空间确认与重试复用同一幂等键
-  s.find((n) => n.type === 'Button' && s.textOf(n).includes('清空空间数据')).props.onClick()
+  s.find((n) => n.type === 'button' && n.props?.className === 'settings-danger-pill' && s.textOf(n) === '清空').props.onClick()
   const confirmDialog = () => s.find((n) => n.type === 'ConfirmDialog')
   assert.equal(confirmDialog().props.confirmDisabled, true)
   const confirmInput = () => s.nodes(confirmDialog()).find((n) => n.type === 'input')
@@ -499,4 +404,11 @@ test('空间设置页面只提交变更字段，清空重试复用同一幂等�
 
   assert(s.find((n) => n.type === 'SpacePicker'))
   assert.equal(s.find((n) => n.type === 'Button' && s.textOf(n).includes('设为默认空间')), undefined)
+
+  // 切换空间进入 loading 再恢复数据时，Hook 顺序稳定不抛错
+  const savedSpace = s.results.useCurrentSpace
+  s.results.useCurrentSpace = { data: undefined, isLoading: true, isFetching: true, isError: false }
+  assert.ok(s.find((n) => n.type === 'Spinner'))
+  s.results.useCurrentSpace = { ...savedSpace, data: { ...savedSpace.data, space_id: 'f'.repeat(32), name: '默认空间' } }
+  assert.ok(s.find((n) => n.type === 'SpacePicker'))
 })

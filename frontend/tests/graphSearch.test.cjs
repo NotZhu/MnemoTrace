@@ -64,6 +64,7 @@ function setup() {
     require(name) {
       if (name === 'react') return hookReact
       if (name === '../store/preferences') return {
+        DEFAULT_SPACE_PREFERENCES: { graph: { liveOnly: true, hideSensitive: true } },
         usePreferences,
         useSpacePreference(_page,field) {
           return hookReact.useState(field === 'liveOnly')
@@ -261,9 +262,9 @@ test('仅当前同步查询条件、可见统计与详情，过滤后不恢复�
   function countRows(tree) {const list=findNode(tree,n=>n.type==='ul');return [].concat(list?.props.children??[]).length}
 })
 
-test('120 条历史不能让命名空间中的当前关系显示为空', () => {
+test('500 条历史不能让命名空间中的当前关系显示为空', () => {
   const s = setup()
-  const history = Array.from({length:121}, (_,i) => ({source:'old-source',target:'old-target',predicate:`old ${i}`,live:false}))
+  const history = Array.from({length:501}, (_,i) => ({source:'old-source',target:'old-target',predicate:`old ${i}`,live:false}))
   s.setResult(params => {
     const edges = [...history, ...syntheticGraph.edges].filter(edge => params.state !== 'current' || edge.live)
     return {data:{nodes:[...syntheticGraph.nodes,{id:'old-source'},{id:'old-target'}],edges:edges.slice(0,params.limit),has_more:edges.length>params.limit},isLoading:false,isError:false}
@@ -304,13 +305,19 @@ test('截断旧图的过渡空结果不清除最终当前图中仍存在的选�
   assert.equal(s.graph().props.selectedId,'synthetic-project')
 })
 
-test('仅有历史关系时显示空态但保留完整画布，开关恢复内容', () => {
-  const s=setup(),data={...syntheticGraph,edges:syntheticGraph.edges.map(e=>({...e,live:false}))}
+test('空空间或仅有历史关系时隐藏左上角 0 计数并显示空态，开关恢复内容', () => {
+  const s=setup()
+  s.setResult({data:{nodes:[],edges:[],has_more:false},isLoading:false,isError:false})
+  const emptyTree=s.render()
+  assert.equal(findNode(emptyTree,n=>n.props?.className==='graph-status'),undefined,'空空间不展示 0 个实体 · 0 条关系')
+  assert.ok(findNode(emptyTree,n=>n.props?.className==='graph-empty-state'))
+
+  const data={...syntheticGraph,edges:syntheticGraph.edges.map(e=>({...e,live:false}))}
   s.setResult({data,isLoading:false,isError:false})
   assert.ok(s.graph(),'过滤为空时仍保留画布实例')
   assert.equal(s.graph().props.data,data)
   assert.equal(s.graph().props.liveOnly,true)
-  assert.ok(findNode(s.render(),n=>n.type==='h3' && n.props.children==='0 个实体 · 0 条关系'))
+  assert.equal(findNode(s.render(),n=>n.props?.className==='graph-status'),undefined)
   s.toggleCurrent()
   assert.equal(s.graph().props.data,data)
   assert.ok(findNode(s.render(),n=>n.type==='h3' && n.props.children==='2 个实体 · 1 条关系'))

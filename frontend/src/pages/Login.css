@@ -205,6 +205,44 @@
   filter: drop-shadow(0 0 5px rgb(200 225 255 / 50%));
 }
 
+.login-page .login-graph-symphony-current {
+  stroke: #ffffff;
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  stroke-dasharray: 0.32 1;
+  opacity: 0;
+  animation: login-graph-symphony-current 540ms linear both;
+  filter: drop-shadow(0 0 8px rgb(200 225 255 / 90%));
+}
+
+.login-page .login-graph-symphony-node {
+  fill: #f4faff;
+  opacity: 0;
+  animation: login-graph-awaken 960ms ease-out both;
+  filter: drop-shadow(0 0 10px rgb(200 225 255 / 92%));
+}
+
+.login-page .login-graph-symphony[data-unlock] .login-graph-symphony-node {
+  animation-duration: 520ms;
+}
+
+@keyframes login-graph-symphony-current {
+  0% {
+    stroke-dashoffset: 0.32;
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  85% {
+    opacity: 0.85;
+  }
+  100% {
+    stroke-dashoffset: -0.68;
+    opacity: 0;
+  }
+}
+
 .login-page .login-memory-backdrop[data-paused] * {
   animation-play-state: paused;
 }
@@ -398,14 +436,41 @@
   background: var(--login-field);
   border-color: var(--login-border);
   overflow: hidden;
-  transition:
-    border-color 150ms,
-    box-shadow 150ms;
+  transition: border-color 150ms;
 }
 
 .login-page .login-key-field:focus-within {
   border-color: rgb(var(--memory-focus));
-  box-shadow: 0 0 0 3px rgb(var(--memory-accent) / 20%);
+}
+
+.login-page .login-key-field[data-invalid='true'] {
+  border-color: rgb(var(--memory-rose) / 75%);
+}
+
+.login-page .login-key-field-shake-a {
+  animation: login-field-shake-a 340ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+.login-page .login-key-field-shake-b {
+  animation: login-field-shake-b 340ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes login-field-shake-a {
+  15%, 45%, 75% {
+    transform: translateX(-5px);
+  }
+  30%, 60%, 90% {
+    transform: translateX(5px);
+  }
+}
+
+@keyframes login-field-shake-b {
+  15%, 45%, 75% {
+    transform: translateX(-5px);
+  }
+  30%, 60%, 90% {
+    transform: translateX(5px);
+  }
 }
 
 .login-page .login-key-field:focus-within > svg {
@@ -663,6 +728,7 @@
 [data-theme="light"] .login-page .login-graph-hover-edges,
 [data-theme="light"] .login-page .login-graph-current,
 [data-theme="light"] .login-page .login-graph-ambient-current,
+[data-theme="light"] .login-page .login-graph-symphony-current,
 [data-theme="light"] .login-page .login-graph-origin-ring {
   stroke: rgb(var(--memory-focus));
   filter: drop-shadow(0 0 4px rgb(var(--memory-focus) / 35%));
@@ -670,6 +736,7 @@
 
 [data-theme="light"] .login-page .login-graph-dot,
 [data-theme="light"] .login-page .login-graph-awaken,
+[data-theme="light"] .login-page .login-graph-symphony-node,
 [data-theme="light"] .login-page .login-graph-ambient-node {
   fill: rgb(var(--memory-focus));
   filter: drop-shadow(0 0 4px rgb(var(--memory-focus) / 35%));
@@ -683,8 +750,14 @@
   .login-page .login-graph-drift,
   .login-page .login-graph-dot,
   .login-page .login-graph-current,
-  .login-page .login-graph-awaken {
+  .login-page .login-graph-awaken,
+  .login-page .login-key-field-shake-a,
+  .login-page .login-key-field-shake-b {
     animation: none;
+  }
+
+  .login-page .login-graph-symphony {
+    display: none;
   }
 
   .login-page .login-graph-origin-ring {

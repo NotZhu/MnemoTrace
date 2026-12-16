@@ -20,10 +20,10 @@ import {
   type FactState,
   type GraphQuery,
   type MessageItem,
-  type OperationStatus,
   type RecallRequest,
   type RecallResponse,
   type RememberOptions,
+  type Space,
   type SpacePatch,
 } from '../lib/api'
 import type { Category } from '../types'
@@ -41,11 +41,6 @@ export const qk = {
   timelineRoot: () => ['timeline', ns()] as const,
   sessionsRoot: () => ['sessions', ns()] as const,
   sessionMessages: (sessionId: string) => ['sessions', ns(), sessionId, 'messages'] as const,
-  operationsRoot: () => ['operations', ns()] as const,
-  operations: (params: { status?: OperationStatus; session_id?: string } = {}) => ['operations', ns(), params] as const,
-  operation: (operationId: string) => ['operation', ns(), operationId] as const,
-  operationFactChanges: (operationId: string, includeSensitive = false) =>
-    ['operation-fact-changes', ns(), operationId, includeSensitive] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
@@ -193,10 +188,13 @@ export function useHealth() {
 }
 
 export function useSpaces() {
-  const epoch = useAuth(state => state.epoch)
+  const ownerId = useAuth(state => state.ownerId)
+  const consoleSessionId = useAuth(state => state.consoleSessionId)
   return useQuery({
-    queryKey: ['spaces', epoch],
+    queryKey: ['spaces', ownerId, consoleSessionId],
     queryFn: ({ signal }) => api.spaces(signal),
+    enabled: Boolean(ownerId && consoleSessionId),
+    staleTime: 30_000,
     retry: false,
   })
 }
@@ -256,9 +254,9 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
 /** 使写入可能影响的空间查询失效。 */
 function useInvalidateMemory() {
   const qc = useQueryClient()
-  return () => refreshAfterWrite(qc, [
-    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.operationsRoot(), qk.graphRoot(), qk.profile(), qk.profileFactsRoot(), qk.spaceStats(),
-  ])
+  return useCallback(() => refreshAfterWrite(qc, [
+    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.graphRoot(), qk.profile(), qk.profileFactsRoot(), qk.spaceStats(),
+  ]), [qc])
 }
 
 export interface ProfileFactsResult {
@@ -456,17 +454,55 @@ export function useAnswerStream() {
   return { phase, evidence, answer, answerStatus, error, start, stop, reset }
 }
 
-export function useDeleteFact() {
+export function useDeleteFact(options?: { invalidateDelayMs?: number }) {
   const invalidate = useInvalidateMemory()
-  return useMutation({ mutationFn: (id: string) => api.deleteFact(id), onSuccess: invalidate })
+  const pendingTimers = useRef<Set<number>>(new Set())
+  const session = useRef(currentSession()).current
+
+  useEffect(() => {
+    const timers = pendingTimers.current
+    return () => {
+      if (timers.size === 0) return
+      timers.forEach((timer) => window.clearTimeout(timer))
+      timers.clear()
+      if (isCurrentSession(session)) invalidate()
+    }
+  }, [invalidate, session])
+
+  return useMutation({
+    mutationFn: (id: string) => api.deleteFact(id),
+    onSuccess: () => {
+      if (!isCurrentSession(session)) return
+      const delayMs = options?.invalidateDelayMs ?? 0
+      const reducedMotion = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (delayMs <= 0 || reducedMotion || typeof window === 'undefined') {
+        invalidate()
+        return
+      }
+      const timer = window.setTimeout(() => {
+        pendingTimers.current.delete(timer)
+        if (isCurrentSession(session)) invalidate()
+      }, delayMs)
+      pendingTimers.current.add(timer)
+    },
+  })
 }
 
 export function useCurrentSpace() {
-  const enabled = !!useAuth((s) => s.spaceId)
-  return useQuery({
+  const qc = useQueryClient()
+  const spaceId = useAuth((s) => s.spaceId)
+  const ownerId = useAuth((s) => s.ownerId)
+  const consoleSessionId = useAuth((s) => s.consoleSessionId)
+  const cached = spaceId && ownerId && consoleSessionId
+    ? qc.getQueryData<Space[]>(['spaces', ownerId, consoleSessionId])?.find((item) => item.space_id === spaceId)
+    : undefined
+  return useQuery<Space>({
     queryKey: qk.space(),
     queryFn: ({ signal }) => api.space(signal),
-    enabled,
+    enabled: Boolean(spaceId),
+    placeholderData: cached,
     retry: false,
   })
 }
@@ -504,6 +540,7 @@ export function usePurgeSpace() {
 }
 
 export function useDeleteSpace() {
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: async () => {
       const session = currentSession()
@@ -512,6 +549,7 @@ export function useDeleteSpace() {
     },
     onSuccess: async (session) => {
       if (!isCurrentSession(session)) return
+      void qc.invalidateQueries({ queryKey: ['spaces'] })
       try {
         const account = await api.currentAccount()
         if (isCurrentSession(session)) useAuth.getState().selectSpace(account.default_space_id)
@@ -519,60 +557,6 @@ export function useDeleteSpace() {
         // 删除已经提交，重新读取会话以恢复有效的默认空间。
         if (isCurrentSession(session)) void restoreConsoleSession()
       }
-    },
-  })
-}
-
-export function useOperationList(params: { status?: OperationStatus; session_id?: string } = {}) {
-  const spaceId = useAuth((s) => s.spaceId)
-  return useInfiniteQuery({
-    queryKey: qk.operations(params),
-    enabled: !!spaceId,
-    retry: false,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api.operations({ ...params, cursor: pageParam, limit: 30 }, signal),
-    getNextPageParam: (lastPage, allPages) => {
-      const next = lastPage.next_cursor
-      if (!next) return undefined
-      if (allPages.slice(0, -1).some(page => page.next_cursor === next)) {
-        throw new ApiError(502, t.errors.invalidResponse)
-      }
-      return next
-    },
-    refetchInterval: (query) => query.state.data?.pages.some(page =>
-      page.items.some(item => item.status === 'queued' || item.status === 'running'),
-    ) ? 2_000 : false,
-  })
-}
-
-export function useOperationDetail(operationId: string | null) {
-  const spaceId = useAuth((s) => s.spaceId)
-  return useQuery({
-    queryKey: qk.operation(operationId ?? ''),
-    queryFn: ({ signal }) => api.operation(operationId!, signal),
-    enabled: !!spaceId && !!operationId,
-    retry: false,
-    refetchInterval: (query) =>
-      query.state.data && ['queued', 'running'].includes(query.state.data.status) ? 2_000 : false,
-  })
-}
-
-export function useOperationFactChanges(operationId: string | null, includeSensitive = false) {
-  const spaceId = useAuth((s) => s.spaceId)
-  return useInfiniteQuery({
-    queryKey: qk.operationFactChanges(operationId ?? '', includeSensitive),
-    enabled: !!spaceId && !!operationId,
-    retry: false,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) =>
-      api.operationFactChanges(operationId!, { cursor: pageParam, limit: 20, include_sensitive: includeSensitive }, signal),
-    getNextPageParam: (lastPage, allPages) => {
-      const next = lastPage.next_cursor
-      if (!next) return undefined
-      if (allPages.slice(0, -1).some(page => page.next_cursor === next)) {
-        throw new ApiError(502, t.errors.invalidResponse)
-      }
-      return next
     },
   })
 }

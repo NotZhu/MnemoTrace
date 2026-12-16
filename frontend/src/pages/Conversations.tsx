@@ -1,9 +1,10 @@
-import { useId, useState } from 'react'
-import { Maximize, Minimize } from 'lucide-react'
+import { useId, useRef, useState } from 'react'
+import { Maximize, Minimize, Search, X } from 'lucide-react'
 
 import { PageEmptyState } from '../components/PageEmptyState'
 import { Button, ErrorState, PageHeader, Spinner, cx } from '../components/ui'
 import { useSessionMessages, useSessions } from '../hooks/queries'
+import { useScrollFade } from '../hooks/useScrollFade'
 import { copy as t } from '../lib/copy'
 import { formatDateTime, splitStamp } from '../lib/format'
 
@@ -35,13 +36,22 @@ export default function Conversations() {
   const sessions = useSessions()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const [query, setQuery] = useState('')
+  const searchInput = useRef<HTMLInputElement>(null)
   const detailsId = useId()
   const items = sessions.data?.pages.flatMap(page => page.items) ?? []
-  const dateGroups = groupSessionsByDate(items)
+  const normalizedQuery = query.trim().toLowerCase()
+  const filteredItems = normalizedQuery
+    ? items.filter(item =>
+      (item.preview ?? '').toLowerCase().includes(normalizedQuery)
+      || item.session_id.toLowerCase().includes(normalizedQuery))
+    : items
+  const dateGroups = groupSessionsByDate(filteredItems)
+  const listScrollRef = useScrollFade<HTMLDivElement>(`${filteredItems.length}:${normalizedQuery}`)
   const activeSessionId =
-    selectedId && items.some(item => item.session_id === selectedId)
+    selectedId && filteredItems.some(item => item.session_id === selectedId)
       ? selectedId
-      : (items[0]?.session_id ?? null)
+      : (filteredItems[0]?.session_id ?? null)
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-6">
@@ -64,8 +74,34 @@ export default function Conversations() {
             aria-hidden={expanded || undefined}
             className="conversations-list-pane flex flex-col overflow-hidden rounded-[20px] border border-line/60 bg-ink-800/85 shadow-card"
           >
-            <div className="conversations-list-inner flex flex-1 flex-col gap-5 overflow-y-auto px-3 pb-5 pt-5">
-              {dateGroups.map(group => (
+            <div className="shrink-0 border-b border-line/40 p-3">
+              <div className="flex h-9 items-center gap-2 rounded-[12px] border border-line/65 bg-ink-700/75 px-3 transition-colors focus-within:border-control-line">
+                <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ghost" />
+                <input
+                  ref={searchInput}
+                  type="text"
+                  value={query}
+                  aria-label={t.conversations.searchPlaceholder}
+                  className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none"
+                  onChange={e => setQuery(e.target.value)}
+                />
+                {query.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label={t.conversations.clearSearch}
+                    onClick={() => {
+                      setQuery('')
+                      searchInput.current?.focus()
+                    }}
+                    className="grid h-5 w-5 shrink-0 place-items-center rounded-full text-ghost transition-colors hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                  >
+                    <X aria-hidden="true" className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div ref={listScrollRef} className="conversations-list-inner scroll-fade flex flex-1 flex-col gap-5 overflow-y-auto px-3 pb-5 pt-6">
+              {dateGroups.length > 0 ? dateGroups.map(group => (
                 <div key={group.date}>
                   <div className="px-3 pb-2 text-[11.5px] font-medium tabular-nums text-ghost/70">
                     {group.date}
@@ -129,12 +165,17 @@ export default function Conversations() {
                     })}
                   </ul>
                 </div>
-              ))}
+              )) : (
+                <div className="flex flex-1 items-center justify-center py-10 text-xs text-ghost/75">
+                  {t.conversations.searchEmptyTitle}
+                </div>
+              )}
               {sessions.hasNextPage && !sessions.isFetchNextPageError && (
                 <div className="flex justify-center pt-1">
                   <Button
                     type="button"
                     variant="ghost"
+                    className="h-8 rounded-[10px] px-3.5 py-0 text-xs"
                     disabled={sessions.isFetching}
                     onClick={() => { void sessions.fetchNextPage() }}
                   >
@@ -153,6 +194,7 @@ export default function Conversations() {
               type="button"
               aria-label={expanded ? t.conversations.restoreReader : t.conversations.expandReader}
               aria-pressed={expanded}
+              disabled={!activeSessionId && !expanded}
               className="absolute right-4 top-3.5 z-10 flex h-8 w-8 items-center justify-center rounded-[10px] border-0 bg-transparent text-ghost/75 transition-colors hover:bg-selected/60 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
               onClick={() => setExpanded(value => !value)}
             >
@@ -160,7 +202,13 @@ export default function Conversations() {
                 ? <Minimize className="h-4 w-4" aria-hidden="true" />
                 : <Maximize className="h-4 w-4" aria-hidden="true" />}
             </button>
-            {activeSessionId && <SessionMessages id={detailsId} sessionId={activeSessionId} />}
+            {activeSessionId ? (
+              <SessionMessages id={detailsId} sessionId={activeSessionId} />
+            ) : (
+              <div role="status" className="grid flex-1 place-items-center text-sm text-ghost">
+                {t.conversations.searchEmptyTitle}
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -174,10 +222,11 @@ export default function Conversations() {
 function SessionMessages({ id, sessionId }: { id: string; sessionId: string }) {
   const messages = useSessionMessages(sessionId)
   const items = messages.data?.pages.flatMap(page => page.items) ?? []
+  const readerScrollRef = useScrollFade<HTMLDivElement>(`${sessionId}:${items.length}`)
 
   return (
     <div id={id} className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-8 pb-9 pt-12">
+      <div ref={readerScrollRef} className="scroll-fade flex flex-1 flex-col gap-4 overflow-y-auto px-8 pb-9 pt-12">
         {messages.isPending && <Spinner />}
         {items.length > 0 && (
           <ol className="mx-auto flex w-full max-w-[920px] flex-col gap-4">
@@ -229,6 +278,7 @@ function SessionMessages({ id, sessionId }: { id: string; sessionId: string }) {
             <Button
               type="button"
               variant="ghost"
+              className="h-8 rounded-[10px] px-3.5 py-0 text-xs"
               disabled={messages.isFetching}
               onClick={() => { void messages.fetchNextPage() }}
             >

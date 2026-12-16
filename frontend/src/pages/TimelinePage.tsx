@@ -41,6 +41,7 @@ export default function TimelinePage() {
                 <div className="mt-4 flex justify-center">
                   <Button
                     variant="ghost"
+                    className="h-8 rounded-[10px] px-3.5 py-0 text-xs"
                     loading={list.isFetchingNextPage}
                     disabled={list.isFetching || Boolean(listError)}
                     onClick={() => { void list.fetchNextPage() }}

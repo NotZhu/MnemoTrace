@@ -93,7 +93,7 @@ test('加载时保留开关和筛选，旧列表及分页一起退出', () => {
   assert.equal(s.query().include_sensitive, false)
   const tree = nodes(s.render())
   assert.ok(tree.some(n => n.type?.name === 'Spinner'))
-  assert.equal(s.button('加载更多事实'), undefined)
+  assert.equal(s.button('加载更多'), undefined)
   assert.equal(tree.some(n => n.type?.name === 'PageEmptyState'), false)
 })
 
@@ -110,7 +110,7 @@ test('失败时工具栏和当前查询重试仍可用，不误报空结果', ()
 test('占位列表标明更新并禁用加载更多', () => {
   const s = setup()
   s.setResult({ isPlaceholderData: true, isFetching: true })
-  assert.equal(s.button('加载更多事实').props.disabled, true)
+  assert.equal(s.button('加载更多').props.disabled, true)
   assert.ok(nodes(s.render()).some(n => n.props?.children === '正在更新事实…'))
 })
 
@@ -136,7 +136,7 @@ test('循环游标保留已加载事实并提供重新加载入口', () => {
   const paginationError = '事实列表返回了重复游标，请重新加载。'
   s.setResult({ paginationError, hasNextPage: false })
   assert.ok(s.button('Synthetic fact'))
-  assert.equal(s.button('加载更多事实'), undefined)
+  assert.equal(s.button('加载更多'), undefined)
   nodes(s.render()).find(node => node.props?.message === paginationError).props.onRetry()
   assert.equal(s.retries(), 1)
   assert.equal(s.nextPages(), 0)
@@ -156,7 +156,7 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', '../store/queryErrors', '../store/auth'],
   }).outputFiles[0].text
-  for (const route of ['/dashboard', '/conversations', '/facts', '/timeline', '/ask', '/operations', '/profile', '/graph', '/settings']) {
+  for (const route of ['/dashboard', '/conversations', '/facts', '/timeline', '/ask', '/profile', '/graph', '/settings']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null
     vm.runInNewContext(layout, { module: moduleData, exports: moduleData.exports, require(name) {
       if (name === 'react') return { ...React, useState: () => [false, () => {}], useRef: current => ({ current }) }
@@ -174,7 +174,7 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
 
 test('分类、历史状态和搜索词共同送入服务查询，支持游标加载更多', () => {
   const s = setup()
-  s.button('加载更多事实').props.onClick()
+  s.button('加载更多').props.onClick()
   assert.equal(s.nextPages(), 1)
   s.categoryFilter().props.onChange(['professional_details', 'technology'])
   s.select('事实状态').props.onChange('history')

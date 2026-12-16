@@ -1,18 +1,24 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Search, Share2, SlidersHorizontal, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react'
 
 import { EmptyState, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { ForceGraph } from '../components/ForceGraph'
 import type { ForceGraphActions } from '../components/ForceGraph'
 import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
-import { usePreferences, useSpacePreference } from '../store/preferences'
+import { DEFAULT_SPACE_PREFERENCES, usePreferences, useSpacePreference } from '../store/preferences'
 import { copy as t } from '../lib/copy'
 import { visibleGraph } from '../lib/graphVisibility'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { GraphData } from '../types'
 
 const emptyGraph: GraphData = { nodes: [], edges: [] }
+const INSPECTOR_INITIAL_RELATIONS = 24
+
+function sliderTrackStyle(value: number, min: number, max: number): CSSProperties {
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0
+  return { '--slider-pct': `${pct.toFixed(1)}%` } as CSSProperties
+}
 
 /** 按指定节点提取一跳局部子图，保留双向关联边及相邻实体。 */
 function localSubgraph(data: GraphData, centerId: string): GraphData {
@@ -39,6 +45,7 @@ export default function GraphPage() {
   const [hideSensitive, setHideSensitive] = useSpacePreference('graph', 'hideSensitive')
   const settings = usePreferences((state) => state.graph)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [showAllRelations, setShowAllRelations] = useState(false)
   const [localMode, setLocalMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [openGroups, setOpenGroups] = useState({ filters: false, display: false, forces: false })
@@ -48,7 +55,7 @@ export default function GraphPage() {
     q: searchQuery.trim(),
     state: liveOnly ? 'current' : 'all',
     include_sensitive: !hideSensitive,
-    limit: 120,
+    limit: 500,
   }, { keepPreviousData: true })
 
   const searching = q.trim() !== searchQuery.trim()
@@ -71,6 +78,9 @@ export default function GraphPage() {
   const pending = searching || isLoading || isFetching || isPlaceholderData
   const settled = data && !pending && !isError
   const filteredEmpty = Boolean(searchQuery.trim() || hideSensitive || liveOnly)
+  const hasActiveFilters = Boolean(q.trim())
+    || liveOnly !== DEFAULT_SPACE_PREFERENCES.graph.liveOnly
+    || hideSensitive !== DEFAULT_SPACE_PREFERENCES.graph.hideSensitive
   const related = selected
     ? (visibleData?.edges ?? []).filter((e) => e.source === selected.id || e.target === selected.id)
     : []
@@ -92,16 +102,19 @@ export default function GraphPage() {
     usePreferences.getState().resetGraph()
     actionsRef.current?.reset()
     setSelectedId(null)
+    setShowAllRelations(false)
     setLocalMode(false)
   }
 
   function handleSelect(id: string | null) {
     setSelectedId(id)
+    setShowAllRelations(false)
     if (!id) setLocalMode(false)
   }
 
   function jumpToEntity(id: string) {
     setSelectedId(id)
+    setShowAllRelations(false)
     actionsRef.current?.centerOn(id)
   }
 
@@ -114,29 +127,31 @@ export default function GraphPage() {
       <PageHeader title={t.graph.title} />
 
       <section className="graph-workspace" aria-busy={Boolean(pending)}>
-        {/* 左上角极简状态与实线/虚线图例 */}
-        <div className="graph-status">
-          <h3 className={isError && !pending ? 'text-sm' : undefined}>
-            {pending
-              ? t.graph.updating
-              : isError
-                ? t.graph.renderError
-                : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
-          </h3>
-          {settled && data.has_more && !activeLocal && (
-            <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayVisible?.edges.length ?? 0)}</p>
-          )}
-          {hasGraph && (
-            <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
+        {/* 左上角极简状态与实线/虚线图例（空结果仅展示居中空态，不显示 0 计数） */}
+        {(pending || isError || hasGraph) && (
+          <div className="graph-status">
+            <h3 className={isError && !pending ? 'text-sm' : undefined}>
+              {pending
+                ? t.graph.updating
+                : isError
+                  ? t.graph.renderError
+                  : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
+            </h3>
+            {settled && data.has_more && !activeLocal && (
+              <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayVisible?.edges.length ?? 0)}</p>
+            )}
+            {hasGraph && (
+              <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld} / {t.graph.legendFuture}
+                </span>
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld} / {t.graph.legendFuture}
-              </span>
-            </span>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* 右上角 Obsidian 风格悬浮设置按钮与手风琴面板（默认收起，三组默认折叠关闭） */}
         <div className="graph-hud-tr">
@@ -144,12 +159,12 @@ export default function GraphPage() {
             type="button"
             className="graph-settings-btn graph-glass"
             aria-label={t.graph.displaySettings}
-            title={t.graph.displaySettings}
             aria-expanded={settingsOpen}
             aria-controls={settingsId}
             onClick={() => setSettingsOpen((value) => !value)}
           >
             <SlidersHorizontal size={16} />
+            {hasActiveFilters && <span aria-hidden="true" className="graph-settings-dot" />}
           </button>
 
           <section
@@ -271,41 +286,59 @@ export default function GraphPage() {
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.labelVisibility}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="1"
-                    max="6"
-                    step="0.25"
-                    value={settings.opacityScale}
-                    onChange={(event) => changeSetting('opacityScale', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="1"
+                      max="6"
+                      step="0.25"
+                      value={settings.opacityScale}
+                      style={sliderTrackStyle(settings.opacityScale, 1, 6)}
+                      onChange={(event) => changeSetting('opacityScale', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {settings.opacityScale.toFixed(2).replace(/\.?0+$/, '')}
+                    </output>
+                  </span>
                 </label>
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.nodeSize}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="0.6"
-                    max="1.8"
-                    step="0.1"
-                    value={settings.nodeScale}
-                    onChange={(event) => changeSetting('nodeScale', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="0.6"
+                      max="1.8"
+                      step="0.1"
+                      value={settings.nodeScale}
+                      style={sliderTrackStyle(settings.nodeScale, 0.6, 1.8)}
+                      onChange={(event) => changeSetting('nodeScale', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {`${settings.nodeScale.toFixed(1)}×`}
+                    </output>
+                  </span>
                 </label>
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.lineThickness}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="0.4"
-                    max="1.6"
-                    step="0.1"
-                    value={settings.lineWidth}
-                    onChange={(event) => changeSetting('lineWidth', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="0.4"
+                      max="1.6"
+                      step="0.1"
+                      value={settings.lineWidth}
+                      style={sliderTrackStyle(settings.lineWidth, 0.4, 1.6)}
+                      onChange={(event) => changeSetting('lineWidth', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {`${settings.lineWidth.toFixed(1)}×`}
+                    </output>
+                  </span>
                 </label>
               </div>
             </div>
@@ -319,54 +352,78 @@ export default function GraphPage() {
               <div className="graph-acc-body">
                 <label className="graph-ctrl-row">
                   <span>{t.graph.centerForce}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={settings.centerForce}
-                    onChange={(event) => changeSetting('centerForce', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={settings.centerForce}
+                      style={sliderTrackStyle(settings.centerForce, 0, 1)}
+                      onChange={(event) => changeSetting('centerForce', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {settings.centerForce.toFixed(2).replace(/\.?0+$/, '')}
+                    </output>
+                  </span>
                 </label>
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.repulsion}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="0.1"
-                    max="2.5"
-                    step="0.1"
-                    value={settings.repelForce}
-                    onChange={(event) => changeSetting('repelForce', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="0.1"
+                      max="2.5"
+                      step="0.1"
+                      value={settings.repelForce}
+                      style={sliderTrackStyle(settings.repelForce, 0.1, 2.5)}
+                      onChange={(event) => changeSetting('repelForce', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {settings.repelForce.toFixed(1)}
+                    </output>
+                  </span>
                 </label>
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.linkForce}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="0.1"
-                    max="1"
-                    step="0.05"
-                    value={settings.linkForce}
-                    onChange={(event) => changeSetting('linkForce', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="0.1"
+                      max="1"
+                      step="0.05"
+                      value={settings.linkForce}
+                      style={sliderTrackStyle(settings.linkForce, 0.1, 1)}
+                      onChange={(event) => changeSetting('linkForce', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {settings.linkForce.toFixed(2).replace(/\.?0+$/, '')}
+                    </output>
+                  </span>
                 </label>
 
                 <label className="graph-ctrl-row">
                   <span>{t.graph.linkDistance}</span>
-                  <input
-                    className="graph-slider"
-                    type="range"
-                    min="10"
-                    max="160"
-                    step="5"
-                    value={settings.linkDistance}
-                    onChange={(event) => changeSetting('linkDistance', Number(event.target.value))}
-                  />
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <input
+                      className="graph-slider"
+                      type="range"
+                      min="10"
+                      max="160"
+                      step="5"
+                      value={settings.linkDistance}
+                      style={sliderTrackStyle(settings.linkDistance, 10, 160)}
+                      onChange={(event) => changeSetting('linkDistance', Number(event.target.value))}
+                    />
+                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                      {settings.linkDistance}
+                    </output>
+                  </span>
                 </label>
 
                 <button type="button" className="graph-reset-link" onClick={resetGraph}>
@@ -397,11 +454,7 @@ export default function GraphPage() {
         )}
         {settled && !hasGraph && !data.has_more && (
           <div className="graph-empty-state" role="status">
-            <EmptyState
-              title={filteredEmpty ? t.graph.noResultsTitle : t.graph.emptyTitle}
-              hint={filteredEmpty ? t.graph.noResultsHint : t.graph.emptyHint}
-              icon={<Share2 className="h-6 w-6" />}
-            />
+            <EmptyState title={filteredEmpty ? t.graph.noResultsTitle : t.graph.emptyTitle} />
           </div>
         )}
 
@@ -416,17 +469,16 @@ export default function GraphPage() {
             <>
               <div className="graph-insp-head">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-medium uppercase tracking-[0.04em] text-ghost">
-                    {selected.type} · {t.graph.edgeCount(related.length)}
-                  </div>
-                  <div className="mt-1 break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
+                  <div className="break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
                     {selected.name}
+                  </div>
+                  <div className="mt-1 text-[11.5px] font-medium tabular-nums text-ghost">
+                    {t.graph.edgeCount(related.length)}
                   </div>
                 </div>
                 <button
                   type="button"
                   aria-label={t.graph.closeDetails}
-                  title={t.graph.closeDetails}
                   className="graph-tool shrink-0"
                   onClick={() => handleSelect(null)}
                 >
@@ -452,48 +504,61 @@ export default function GraphPage() {
                 </button>
               </div>
 
-              <ul className="graph-insp-body">
-                {related.slice(0, 24).map((e, i) => {
-                  const sourceName = names.get(e.source) ?? e.source
-                  const targetName = names.get(e.target) ?? e.target
-                  const factText = e.fact_text?.trim()
-                  const repeatsRelation = factText?.replace(/\s+/g, ' ') === `${sourceName} ${e.predicate} ${targetName}`
-                  const isHistory = e.status === 'history'
-                  return (
-                    <li key={`${e.fact_id ?? i}`} className="graph-rel-item">
-                      <div className={`break-words text-xs leading-relaxed text-foreground${isHistory ? ' line-through opacity-60' : ''}`}>
-                        {e.source === selected.id ? (
-                          <strong className="font-semibold text-foreground">{sourceName}</strong>
-                        ) : (
-                          <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.source)}>
-                            {sourceName}
-                          </button>
-                        )}
-                        {' '}
-                        <span className="graph-rel-pred">{e.predicate}</span>
-                        {' '}
-                        {e.target === selected.id ? (
-                          <strong className="font-semibold text-foreground">{targetName}</strong>
-                        ) : (
-                          <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.target)}>
-                            {targetName}
-                          </button>
-                        )}
-                      </div>
-                      {factText && !repeatsRelation && (
-                        <div className={`mt-1.5 break-words text-xs leading-relaxed text-ghost${isHistory ? ' line-through opacity-60' : ''}`}>
-                          {factText}
+              <div className="graph-insp-body">
+                <ul className="flex flex-col gap-2">
+                  {(showAllRelations ? related : related.slice(0, INSPECTOR_INITIAL_RELATIONS)).map((e, i) => {
+                    const sourceName = names.get(e.source) ?? e.source
+                    const targetName = names.get(e.target) ?? e.target
+                    const factText = e.fact_text?.trim()
+                    const repeatsRelation = factText?.replace(/\s+/g, ' ') === `${sourceName} ${e.predicate} ${targetName}`
+                    const isHistory = e.status === 'history'
+                    return (
+                      <li key={`${e.fact_id ?? i}`} className="graph-rel-item">
+                        <div className={`break-words text-xs leading-relaxed text-foreground${isHistory ? ' line-through opacity-60' : ''}`}>
+                          {e.source === selected.id ? (
+                            <strong className="font-semibold text-foreground">{sourceName}</strong>
+                          ) : (
+                            <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.source)}>
+                              {sourceName}
+                            </button>
+                          )}
+                          {' '}
+                          <span className="graph-rel-pred">{e.predicate}</span>
+                          {' '}
+                          {e.target === selected.id ? (
+                            <strong className="font-semibold text-foreground">{targetName}</strong>
+                          ) : (
+                            <button type="button" className="graph-rel-jump" onClick={() => jumpToEntity(e.target)}>
+                              {targetName}
+                            </button>
+                          )}
                         </div>
-                      )}
-                      <div className="mt-1.5 text-[11px] tabular-nums text-ghost/75">
-                        {e.valid_at_h}
-                        {e.status === 'future' && ` · ${t.graph.legendFuture}`}
-                        {e.status === 'history' && ` · ${t.graph.legendOld} ${e.invalid_at_h ?? ''}`}
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
+                        {factText && !repeatsRelation && (
+                          <div className={`mt-1.5 break-words text-xs leading-relaxed text-ghost${isHistory ? ' line-through opacity-60' : ''}`}>
+                            {factText}
+                          </div>
+                        )}
+                        <div className="mt-1.5 text-[11px] tabular-nums text-ghost/75">
+                          {e.valid_at_h}
+                          {e.status === 'future' && ` · ${t.graph.legendFuture}`}
+                          {e.status === 'history' && ` · ${t.graph.legendOld} ${e.invalid_at_h ?? ''}`}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+                {related.length > INSPECTOR_INITIAL_RELATIONS && (
+                  <button
+                    type="button"
+                    className="graph-seg-btn mt-1 w-full shrink-0"
+                    onClick={() => setShowAllRelations((value) => !value)}
+                  >
+                    {showAllRelations
+                      ? t.common.showLess
+                      : t.graph.showAllRelations(related.length - INSPECTOR_INITIAL_RELATIONS)}
+                  </button>
+                )}
+              </div>
             </>
           )}
         </aside>

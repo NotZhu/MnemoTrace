@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { AlertCircle, Check, RotateCw, User, X } from 'lucide-react'
+import { AlertCircle, Check, Loader2, RotateCw, User, X } from 'lucide-react'
 
 import { PageEmptyState } from '../components/PageEmptyState'
 import { ErrorBanner, ErrorState, PageHeader, Spinner } from '../components/ui'
@@ -50,7 +50,6 @@ export function ProfileTag({ entry }: { entry: ProfileEntry }) {
       {entry.fact_ids.length >= 2 && (
         <span
           className="shrink-0 rounded-full bg-ink-700/70 px-1.5 py-0.5 text-[11.5px] tabular-nums text-ghost"
-          title={`关联 ${entry.fact_ids.length} 条事实`}
           aria-label={`关联 ${entry.fact_ids.length} 条事实`}
         >
           ×{entry.fact_ids.length}
@@ -97,7 +96,6 @@ function ProfileEvidencePopover({
           type="button"
           onClick={onClose}
           aria-label="关闭事实依据"
-          title="关闭"
           className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ink-700/70 text-ghost transition hover:bg-selected hover:text-foreground"
         >
           <X aria-hidden="true" className="h-3.5 w-3.5" />
@@ -105,8 +103,8 @@ function ProfileEvidencePopover({
       </div>
 
       {loading && (
-        <div className="flex items-center gap-2 py-3 text-xs text-ghost">
-          <Spinner />
+        <div role="status" className="flex items-center gap-2 py-3 text-xs text-ghost">
+          <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-cyan motion-reduce:animate-none" />
           <span>正在读取事实依据…</span>
         </div>
       )}
@@ -281,6 +279,9 @@ export default function Profile() {
       type="button"
       data-profile-action="refresh"
       data-state={running ? 'running' : showDone ? 'done' : 'idle'}
+      aria-label={actionLabel}
+      data-tooltip={actionLabel}
+      data-tooltip-side="left"
       disabled={running || profile.isError}
       onClick={() => refresh.mutate()}
       className="profile-refresh-btn"
@@ -293,11 +294,11 @@ export default function Profile() {
           className={`h-4 w-4 shrink-0 ${running ? 'animate-spin text-brand-cyan motion-reduce:animate-none' : 'profile-refresh-icon'}`}
         />
       )}
-      <span>{actionLabel}</span>
+      <span className="sr-only">{actionLabel}</span>
     </button>
   )
 
-  // 空态与有数据态共用右上角操作位；空态主体仅展示居中图标与单行状态标题。
+  // 空态与有数据态共用右上角悬浮操作位；空态主体仅展示居中图标与单行状态标题。
   if (empty) {
     const emptyTitle = running
       ? (state === 'queued' && data.next_retry_at
@@ -312,9 +313,7 @@ export default function Profile() {
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <PageHeader title={t.profile.title} />
-        <div className="mb-4 flex flex-wrap items-center justify-end gap-3">
-          {refreshButton}
-        </div>
+        {refreshButton}
         {profile.isError && (
           <div className="mb-4">
             <ErrorState message={errorMessage(profile.error)} onRetry={() => { void profile.refetch() }} />
@@ -343,14 +342,12 @@ export default function Profile() {
   return (
     <div ref={wallRef} className="w-full space-y-8 pb-16">
       <PageHeader title={t.profile.title} />
+      {refreshButton}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
+      {(timeStatusText || retryStatusText || inlineErrorText) && (
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 pr-12">
           {timeStatusText && (
-            <span
-              title={data.updated_at ? new Date(data.updated_at).toLocaleString() : undefined}
-              className="text-[12.5px] tabular-nums text-ghost/80"
-            >
+            <span className="text-[12.5px] tabular-nums text-ghost/80">
               {timeStatusText}
             </span>
           )}
@@ -372,8 +369,7 @@ export default function Profile() {
             </span>
           )}
         </div>
-        {refreshButton}
-      </div>
+      )}
 
       {profile.isError && <ErrorState message={errorMessage(profile.error)} onRetry={() => { void profile.refetch() }} />}
 

@@ -229,3 +229,26 @@ test('数据请求和空结果复用画布，同一范围保留视图，新搜�
   h.unmount()
   assert.equal(h.calls.filter(c=>c.name==='destroy').length,1)
 })
+
+const minimapCompiled = esbuild.buildSync({
+  entryPoints: [path.resolve(__dirname, '../src/vendor/quartz/minimap.ts')],
+  bundle: true, platform: 'node', format: 'cjs', write: false,
+}).outputFiles[0].text
+const minimapMod = { exports: {} }
+vm.runInNewContext(minimapCompiled, { module: minimapMod, exports: minimapMod.exports })
+const { computeMinimapLayout, worldToMinimap, minimapToWorld } = minimapMod.exports
+
+test('小地图投影与点击反算互为逆变换，空图安全返回空布局', () => {
+  const data = { nodes: ['a', 'b', 'c'].map(node), edges: [edge('a', 'b'), edge('b', 'c')] }
+  const model = createQuartzModel(data)
+  model.nodes[0].x = -120; model.nodes[0].y = -60
+  model.nodes[1].x = 40; model.nodes[1].y = 10
+  model.nodes[2].x = 180; model.nodes[2].y = 90
+  assert.equal(computeMinimapLayout(model.nodes, new Set(), 152, 100), null)
+  const layout = computeMinimapLayout(model.nodes, new Set(['a', 'b', 'c']), 152, 100)
+  assert.ok(layout && layout.scale > 0)
+  const projected = worldToMinimap(40, 10, layout)
+  const restored = minimapToWorld(projected.x, projected.y, layout)
+  assert.ok(Math.abs(restored.x - 40) < 1e-6)
+  assert.ok(Math.abs(restored.y - 10) < 1e-6)
+})

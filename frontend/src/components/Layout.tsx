@@ -5,8 +5,10 @@ import { GlobalErrorBanner } from './GlobalErrorBanner'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
 import { Toaster } from './Toast'
+import { useAuth } from '../store/auth'
 
 export default function Layout() {
+  const epoch = useAuth((s) => s.epoch)
   const [navOpen, setNavOpen] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
   const navTrigger = useRef<HTMLButtonElement | null>(null)
@@ -42,7 +44,7 @@ export default function Layout() {
           : `mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-6 sm:px-6 sm:py-8 lg:px-8 ${isViewportLocked ? 'min-h-0' : ''}`}>
           {showGlobalError && <GlobalErrorBanner />}
           {/* 保留页面的独立错误与草稿；顶部提示不替代卡片内的失败反馈。 */}
-          <Outlet />
+          <Outlet key={epoch} />
         </main>
       </div>
       <Toaster />

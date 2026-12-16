@@ -7,6 +7,23 @@ import { useLoginMemoryGraphMotion } from './useLoginMemoryGraphMotion'
 const STEP_MS = 500
 const MAX_HOPS = 5
 const WAVE_MS = MAX_HOPS * STEP_MS + 1200
+const SYMPHONY_STEP_MS = 95
+const UNLOCK_STEP_MS = 40
+const SYMPHONY_MS = 1900
+
+/** 登录表单向大脑记忆图谱发出的瞬时反馈信号。 */
+export interface LoginGraphFeedback {
+  id: number
+  kind: 'typing' | 'symphony' | 'unlock'
+}
+
+// 选取最靠近脑图视觉中心且有连线的枢纽节点作为全脑交响起点。
+const CENTER_ORIGIN = nodes.reduce((best, node, index) => {
+  if (!node.neighbors.length) return best
+  const bestNode = nodes[best]
+  return Math.hypot(node.x - 620, node.y - 520) < Math.hypot(bestNode.x - 620, bestNode.y - 520) ? index : best
+}, ambientOrigins[0] ?? 0)
+const CONNECTED_NODES = nodes.map((node, index) => (node.neighbors.length > 0 ? index : -1)).filter(index => index >= 0)
 
 const BRAIN_CONTOUR = 'M200 267 Q221 217 277 204 Q313 157 362 164 Q388 128 428 134 Q461 101 500 107 Q539 80 573 97 Q624 74 670 105 Q737 87 778 144 Q840 129 878 181 Q950 179 981 248 Q1048 263 1063 335 Q1127 355 1124 422 Q1183 450 1176 511 Q1215 555 1198 619 Q1227 681 1184 728 Q1206 785 1138 839 Q1091 878 1040 870 Q1075 919 1021 958 Q1006 1013 932 1018 Q870 1063 807 1000 Q787 978 766 981 Q765 1063 827 1140 Q843 1164 820 1162 Q783 1162 741 1083 Q698 1000 667 984 Q602 960 613 866 Q554 919 502 893 Q451 904 430 862 Q348 873 314 830 Q279 790 305 740 Q261 742 221 716 Q173 727 137 696 Q62 688 58 582 Q23 551 45 506 Q31 462 76 421 Q63 370 130 338 Q146 289 200 267 Z'
 
@@ -56,10 +73,17 @@ function BrainSurface({ id }: { id: string }) {
   )
 }
 
-export function LoginMemoryGraph() {
+export function LoginMemoryGraph({
+  feedback = null,
+  verifying = false,
+}: {
+  feedback?: LoginGraphFeedback | null
+  verifying?: boolean
+} = {}) {
   const surfaceId = `login-brain-${useId().replace(/:/g, '')}`
   const [focusNode, setFocusNode] = useState(0)
   const [wave, setWave] = useState<{ id: number; origin: number; depths: number[] } | null>(null)
+  const [symphony, setSymphony] = useState<{ id: number; depths: number[]; stepMs: number; unlock: boolean } | null>(null)
   const [ambient, setAmbient] = useState<{ id: number; signal: AmbientSignal } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [hoverNode, setHoverNode] = useState(-1)
@@ -69,6 +93,8 @@ export function LoginMemoryGraph() {
   const [reducedMotion, setReducedMotion] = useState(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const sequence = useRef(0)
   const ambientCursor = useRef(0)
+  const typingCursor = useRef(0)
+  const lastFeedbackId = useRef(0)
   const nodeRefs = useRef<(SVGGElement | null)[]>([])
 
   useEffect(() => {
@@ -76,6 +102,12 @@ export function LoginMemoryGraph() {
     const timer = window.setTimeout(() => setWave(null), WAVE_MS)
     return () => window.clearTimeout(timer)
   }, [wave])
+
+  useEffect(() => {
+    if (!symphony) return
+    const timer = window.setTimeout(() => setSymphony(null), SYMPHONY_MS)
+    return () => window.clearTimeout(timer)
+  }, [symphony])
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -89,22 +121,58 @@ export function LoginMemoryGraph() {
   }, [])
 
   useEffect(() => {
-    if (paused || reducedMotion || wave || dragging || !ambientOrigins.length) {
+    if (paused || reducedMotion || wave || symphony || dragging || !ambientOrigins.length) {
       setAmbient(null)
       return
     }
     let nextTimer: number
     let endTimer: number
+    const intervalMs = verifying ? 560 : AMBIENT_INTERVAL_MS
     const emit = () => {
       const origin = ambientOrigins[ambientCursor.current++ % ambientOrigins.length]
       const signal = createAmbientSignal(origin)
       setAmbient({ id: ++sequence.current, signal })
       endTimer = window.setTimeout(() => setAmbient(null), signal.durationMs)
-      nextTimer = window.setTimeout(emit, AMBIENT_INTERVAL_MS)
+      nextTimer = window.setTimeout(emit, intervalMs)
     }
-    nextTimer = window.setTimeout(emit, 650)
+    nextTimer = window.setTimeout(emit, verifying ? 60 : 650)
     return () => { window.clearTimeout(nextTimer); window.clearTimeout(endTimer) }
-  }, [paused, reducedMotion, wave, dragging])
+  }, [paused, reducedMotion, wave, symphony, dragging, verifying])
+
+  // 响应登录表单的打字微脉冲、验证解锁齐亮与外部交响触发。
+  useEffect(() => {
+    if (!feedback || feedback.id === lastFeedbackId.current || paused || reducedMotion) return
+    lastFeedbackId.current = feedback.id
+    if (feedback.kind === 'typing') {
+      if (wave || symphony || dragging || !CONNECTED_NODES.length) return
+      const origin = CONNECTED_NODES[(typingCursor.current * 7 + feedback.id) % CONNECTED_NODES.length]
+      typingCursor.current += 1
+      const signal = createAmbientSignal(origin)
+      setAmbient({ id: ++sequence.current, signal })
+      const timer = window.setTimeout(() => setAmbient(null), signal.durationMs)
+      return () => window.clearTimeout(timer)
+    }
+    setAmbient(null)
+    setWave(null)
+    setSymphony({
+      id: ++sequence.current,
+      depths: distances(CENTER_ORIGIN),
+      stepMs: feedback.kind === 'unlock' ? UNLOCK_STEP_MS : SYMPHONY_STEP_MS,
+      unlock: feedback.kind === 'unlock',
+    })
+  }, [feedback, paused, reducedMotion, wave, symphony, dragging])
+
+  const triggerSymphony = () => {
+    if (paused || reducedMotion || dragging) return
+    setAmbient(null)
+    setWave(null)
+    setSymphony({
+      id: ++sequence.current,
+      depths: distances(CENTER_ORIGIN),
+      stepMs: SYMPHONY_STEP_MS,
+      unlock: false,
+    })
+  }
 
   const activate = (origin: number) => {
     setAmbient(null)
@@ -138,11 +206,18 @@ export function LoginMemoryGraph() {
   }
 
   return (
-    <div className="login-memory-backdrop" data-paused={paused || undefined} data-active={!!wave || undefined} data-dragging={dragging || undefined}>
+    <div
+      className="login-memory-backdrop"
+      data-paused={paused || undefined}
+      data-active={Boolean(wave || symphony) || undefined}
+      data-dragging={dragging || undefined}
+      data-verifying={verifying || undefined}
+    >
       <svg
         ref={motion.svgRef}
         className="login-memory-graph" viewBox="0 0 1254 1254" fill="none"
-        role="group" aria-label={'记忆图谱。拖拽节点牵动邻居，松手回稳；悬停高亮连接，点击传递电流，方向键切换节点，回车激活。'}
+        role="group" aria-label={'记忆图谱。拖拽节点牵动邻居，松手回稳；悬停高亮连接，点击传递电流，双击触发全脑共振，方向键切换节点，回车激活。'}
+        onDoubleClick={triggerSymphony}
         {...motion.handlers}
       >
         <g className="login-graph-drift" ref={motion.worldRef}>
@@ -213,6 +288,47 @@ export function LoginMemoryGraph() {
                     data-node-index={index}
                     cx={node.x} cy={node.y} r={node.radius + 3.5}
                     style={{ animationDelay: `${depth * STEP_MS}ms` }}
+                  />
+                )
+              })}
+            </g>
+          )}
+          {symphony && (
+            <g
+              key={symphony.id}
+              className="login-graph-symphony"
+              data-unlock={symphony.unlock || undefined}
+              aria-hidden="true"
+            >
+              {edges.map((edge, index) => {
+                const from = symphony.depths[edge.from], to = symphony.depths[edge.to]
+                if (from < 0 || to < 0) return null
+                const forward = from <= to
+                const depth = Math.min(from, to)
+                return (
+                  <path
+                    key={index}
+                    className="login-graph-symphony-current"
+                    data-edge-index={index}
+                    data-reverse={!forward}
+                    d={forward ? edge.path : edge.reverse}
+                    pathLength={1}
+                    style={{ animationDelay: `${depth * symphony.stepMs}ms` }}
+                  />
+                )
+              })}
+              {nodes.map((node, index) => {
+                const depth = symphony.depths[index]
+                const delay = depth >= 0 ? depth * symphony.stepMs : symphony.stepMs * 4
+                return (
+                  <circle
+                    key={index}
+                    className="login-graph-symphony-node"
+                    data-node-index={index}
+                    cx={node.x}
+                    cy={node.y}
+                    r={node.radius + 4}
+                    style={{ animationDelay: `${delay}ms` }}
                   />
                 )
               })}

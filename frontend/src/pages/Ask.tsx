@@ -293,13 +293,13 @@ export default function Ask() {
                             const rowBody = (
                               <>
                                 <div className="min-w-0 flex-1 break-words">
-                                  <p className="text-[13px] leading-[1.62] text-foreground/90">{item.text}</p>
+                                  <p className="ask-ref-text text-[13px] leading-[1.62]">{item.text}</p>
                                   {(validAt || invalidAt || item.relation?.predicate) && (
-                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ghost/75">
+                                    <div className="ask-ref-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                                       {validAt && <time className="tabular-nums">{validAt}</time>}
                                       {invalidAt && <time className="tabular-nums">· {t.ask.invalidAt(invalidAt)}</time>}
                                       {item.relation?.predicate && (
-                                        <span className="font-mono text-[11px] text-ghost/70">
+                                        <span className="font-mono text-[11px]">
                                           {item.relation.predicate}
                                         </span>
                                       )}
@@ -372,7 +372,7 @@ export default function Ask() {
                                   <span className="font-medium text-foreground">{t.conversations.roles[message.role]}</span>
                                   {stamp && <time className="tabular-nums">{stamp}</time>}
                                 </div>
-                                <p className="whitespace-pre-wrap break-words text-foreground/90">{message.content}</p>
+                                <p className="ask-ref-text whitespace-pre-wrap break-words">{message.content}</p>
                               </li>
                             )
                           })}

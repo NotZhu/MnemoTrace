@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { FileSearch, Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
+import { Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
 
 import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { PageEmptyState } from '../components/PageEmptyState'
@@ -13,6 +13,7 @@ import {
   useFacts,
 } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
+import { useScrollFade } from '../hooks/useScrollFade'
 import type { FactItem, FactState } from '../lib/api'
 import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
@@ -20,8 +21,10 @@ import { factTimestamp, factValidity } from '../lib/factValidity'
 import { formatDateTime, splitStamp } from '../lib/format'
 import { useSpacePreference } from '../store/preferences'
 
+const FACT_COLLAPSE_MS = 240
+
 export default function Facts() {
-  const deleteFact = useDeleteFact()
+  const deleteFact = useDeleteFact({ invalidateDelayMs: FACT_COLLAPSE_MS })
 
   const [q, setQ] = useState('')
   const [composing, setComposing] = useState(false)
@@ -32,6 +35,7 @@ export default function Facts() {
   const [hideSensitive, setHideSensitive] = useSpacePreference('facts', 'hideSensitive')
   const [sourceOf, setSourceOf] = useState<FactItem | null>(null)
   const [confirmFact, setConfirmFact] = useState<FactItem | null>(null)
+  const [collapsingIds, setCollapsingIds] = useState<readonly string[]>([])
 
   const trimmedQuery = searchQuery.trim()
   const list = useFacts({
@@ -51,6 +55,7 @@ export default function Facts() {
   const sourceError = sourceQuery.error ? `来源读取失败：${sourceQuery.error.message}`
     : failedSources ? t.facts.sourceLoadFailed(failedSources) : null
   const hasMore = Boolean(list.hasNextPage && !list.isFetchNextPageError)
+  const listScrollRef = useScrollFade<HTMLDivElement>(`${facts.length}:${hasMore ? 1 : 0}`)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
@@ -71,8 +76,7 @@ export default function Facts() {
             <input
               ref={searchInput}
               aria-label={t.facts.searchPlaceholder}
-              className="h-full min-w-0 w-full bg-transparent py-2 text-sm outline-none placeholder:text-ghost/70"
-              placeholder={t.facts.searchPlaceholder}
+              className="h-full min-w-0 w-full bg-transparent py-2 text-sm outline-none"
               value={q}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
@@ -82,7 +86,6 @@ export default function Facts() {
               <button
                 type="button"
                 aria-label={t.facts.clearSearch}
-                title={t.facts.clearSearch}
                 onClick={() => {
                   setQ('')
                   setComposing(false)
@@ -119,7 +122,7 @@ export default function Facts() {
         <div className="mt-1.5 flex min-h-0 flex-1 flex-col" aria-busy={list.isFetching}>
           {!list.data ? (listError ? null : <Spinner fullArea />) : facts.length ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px] border border-line/60 bg-ink-800/85 shadow-card">
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              <div ref={listScrollRef} className="scroll-fade min-h-0 flex-1 overflow-y-auto px-4 py-3">
               {list.isPlaceholderData && <p role="status" className="px-4 py-2 text-xs text-ghost">{t.facts.updating}</p>}
               <ul className="divide-y divide-line/40">
                 {facts.map(({ fact, validity }) => {
@@ -130,56 +133,71 @@ export default function Facts() {
                   const invalidFull = formatDateTime(fact.invalid_at)
                   const invalidDate = splitStamp(invalidFull).date
                   const labels = savedCategories(fact.labels)
+                  const hasSources = fact.source_message_ids.length > 0
+                  const factContent = (
+                    <>
+                      <div className={validity === 'expired' ? 'text-[13.5px] leading-[1.55] text-ghost/70 line-through' : 'text-[13.5px] leading-[1.55] text-foreground'}>
+                        {fact.text}
+                      </div>
+                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ghost/80">
+                        {validity !== 'current' && (
+                          <span className="inline-flex items-center gap-1.5 text-ghost/70">
+                            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
+                            {t.facts.validity[validity]}
+                          </span>
+                        )}
+                        {recordedDate && <time dateTime={fact.recorded_at} className="tabular-nums">{t.facts.recordedAt(recordedDate)}</time>}
+                        {showOccurred && (
+                          <time dateTime={fact.valid_at ?? undefined} className="tabular-nums text-ghost/70">
+                            {t.facts.occurredAt(validDate)}
+                          </time>
+                        )}
+                        {fact.sensitive && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
+                            <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
+                          </span>
+                        )}
+                        <CategoryBadges categories={labels} />
+                        {invalidDate && <span className="tabular-nums">{t.facts.invalidAt(invalidDate)}</span>}
+                      </div>
+                    </>
+                  )
+                  const isCollapsing = collapsingIds.includes(fact.fact_id)
                   return (
-                    <li key={fact.fact_id} className="fact-list-item">
-                      <div className="group my-0.5 flex flex-col gap-1.5 rounded-[14px] px-3 py-2 transition-colors hover:bg-selected/40 sm:flex-row sm:items-center sm:gap-4">
-                        <div className="min-w-0 flex-1 break-words">
-                          <div className={validity === 'expired' ? 'text-[13.5px] leading-[1.55] text-ghost/70 line-through' : 'text-[13.5px] leading-[1.55] text-foreground'}>
-                            {fact.text}
-                          </div>
-                          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ghost/80">
-                            {validity !== 'current' && (
-                              <span className="inline-flex items-center gap-1.5 text-ghost/70">
-                                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-                                {t.facts.validity[validity]}
-                              </span>
-                            )}
-                            {recordedDate && <time dateTime={fact.recorded_at} className="tabular-nums">{t.facts.recordedAt(recordedDate)}</time>}
-                            {showOccurred && (
-                              <time dateTime={fact.valid_at ?? undefined} className="tabular-nums text-ghost/70">
-                                {t.facts.occurredAt(validDate)}
-                              </time>
-                            )}
-                            {fact.sensitive && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
-                                <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
-                              </span>
-                            )}
-                            <CategoryBadges categories={labels} />
-                            {invalidDate && <span className="tabular-nums">{t.facts.invalidAt(invalidDate)}</span>}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center justify-end gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
-                          {fact.source_message_ids.length > 0 && (
+                    <li
+                      key={fact.fact_id}
+                      className="fact-list-item"
+                      data-collapsing={isCollapsing ? 'true' : undefined}
+                      aria-hidden={isCollapsing || undefined}
+                    >
+                      <div className="fact-collapse-inner">
+                        <div className="group my-0.5 flex flex-col gap-1.5 rounded-[14px] px-3 py-2 transition-colors hover:bg-selected/40 sm:flex-row sm:items-center sm:gap-4">
+                          {hasSources ? (
                             <button
                               type="button"
+                              disabled={isCollapsing}
                               onClick={() => setSourceOf(fact)}
-                              className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
                               aria-label={t.facts.viewSource}
-                              title={t.facts.viewSource}
+                              className="min-w-0 flex-1 cursor-pointer rounded-lg text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan"
                             >
-                              <FileSearch className="h-3.5 w-3.5" />
+                              {factContent}
                             </button>
+                          ) : (
+                            <div className="min-w-0 flex-1 break-words">
+                              {factContent}
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setConfirmFact(fact)}
-                            className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
-                            aria-label={t.common.delete}
-                            title={t.common.delete}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <div className="flex shrink-0 items-center justify-end gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
+                            <button
+                              type="button"
+                              disabled={isCollapsing}
+                              onClick={() => setConfirmFact(fact)}
+                              className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                              aria-label={t.common.delete}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </li>
@@ -190,6 +208,7 @@ export default function Facts() {
                 <div className="flex justify-center border-t border-line/40 py-3">
                   <Button
                     variant="ghost"
+                    className="h-8 rounded-[10px] px-3.5 py-0 text-xs"
                     loading={list.isFetchingNextPage}
                     disabled={list.isPlaceholderData || list.isFetching || Boolean(listError)}
                     onClick={() => { void list.fetchNextPage() }}
@@ -296,10 +315,12 @@ export default function Facts() {
         onClose={() => setConfirmFact(null)}
         onConfirm={() => {
           if (!confirmFact) return
-          deleteFact.mutate(confirmFact.fact_id, {
+          const targetId = confirmFact.fact_id
+          deleteFact.mutate(targetId, {
             onSuccess: () => {
-              toast.success(t.facts.deleted)
               setConfirmFact(null)
+              setCollapsingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]))
+              toast.success(t.facts.deleted)
             },
             onError: (e) => toast.error(String((e as Error).message)),
           })

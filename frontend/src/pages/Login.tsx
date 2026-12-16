@@ -8,7 +8,7 @@ import { currentSession, isCurrentSession, useAuth } from '../store/auth'
 import { api, ApiError } from '../lib/api'
 import { copy as t } from '../lib/copy'
 import { useHealth } from '../hooks/queries'
-import { LoginMemoryGraph } from './LoginMemoryGraph'
+import { LoginMemoryGraph, type LoginGraphFeedback } from './LoginMemoryGraph'
 import { LoginParticles } from './LoginParticles'
 import './Login.css'
 
@@ -17,11 +17,23 @@ export default function Login() {
   const health = useHealth()
   const keyInput = useRef<HTMLInputElement>(null)
   const verification = useRef<AbortController | null>(null)
+  const feedbackSeq = useRef(0)
+  const lastTypingPulseAt = useRef(0)
   const [isVerifying, setIsVerifying] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [error, setError] = useState<{ message: string; invalidKey: boolean } | null>(null)
+  const [shakeCount, setShakeCount] = useState(0)
+  const [graphFeedback, setGraphFeedback] = useState<LoginGraphFeedback | null>(null)
 
   useEffect(() => () => verification.current?.abort(), [])
+
+  const emitFeedback = (kind: LoginGraphFeedback['kind']) => {
+    setGraphFeedback({ id: ++feedbackSeq.current, kind })
+  }
+
+  const triggerShake = () => {
+    setShakeCount((count) => count + 1)
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -31,6 +43,7 @@ export default function Login() {
     const candidateKey = keyInput.current?.value.trim()
     if (!candidateKey) {
       setError({ message: t.login.keyRequired, invalidKey: true })
+      triggerShake()
       keyInput.current?.focus()
       return
     }
@@ -44,18 +57,36 @@ export default function Login() {
       const account = await api.loginConsoleSession(candidateKey, controller.signal)
       if (!controller.signal.aborted && isCurrentSession(session)) {
         if (keyInput.current) keyInput.current.value = ''
+        const canCelebrate = typeof window !== 'undefined'
+          && typeof window.matchMedia === 'function'
+          && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        if (canCelebrate) {
+          emitFeedback('unlock')
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(resolve, 280)
+            controller.signal.addEventListener('abort', () => {
+              window.clearTimeout(timer)
+              resolve()
+            }, { once: true })
+          })
+          if (controller.signal.aborted || !isCurrentSession(session)) return
+        }
         setSession(account)
       }
     } catch (failure) {
       if (controller.signal.aborted || !isCurrentSession(session)) return
       if (failure instanceof ApiError && failure.detail?.code === 'invalid_api_key_format') {
         setError({ message: failure.message, invalidKey: true })
+        triggerShake()
       } else if (failure instanceof ApiError && failure.status === 401) {
         setError({ message: t.login.invalidKey, invalidKey: true })
+        triggerShake()
       } else if (failure instanceof ApiError && failure.status === 403 && failure.detail?.code === 'invalid_console_origin') {
         setError({ message: t.login.invalidOrigin, invalidKey: false })
+        triggerShake()
       } else {
         setError({ message: t.login.verificationUnavailable, invalidKey: false })
+        triggerShake()
       }
     } finally {
       verification.current = null
@@ -74,7 +105,7 @@ export default function Login() {
 
       <div className="login-shell w-full animate-fade-up">
         <section className="login-overview">
-          <LoginMemoryGraph />
+          <LoginMemoryGraph feedback={graphFeedback} verifying={isVerifying} />
           <div className="login-brand">
             <span className="login-memory-icon" aria-hidden="true">
               <BrainCircuit />
@@ -94,7 +125,14 @@ export default function Login() {
           </p>
           <div className="login-key-label">
             <label className="sr-only" htmlFor="login-api-key">{t.login.keyLabel}</label>
-            <div className="login-key-field">
+            <div
+              className={
+                shakeCount > 0 && error
+                  ? `login-key-field ${shakeCount % 2 === 1 ? 'login-key-field-shake-a' : 'login-key-field-shake-b'}`
+                  : 'login-key-field'
+              }
+              data-invalid={error?.invalidKey ? 'true' : undefined}
+            >
               <KeyRound className="h-4 w-4 text-ghost" />
               <input
                 id="login-api-key"
@@ -111,7 +149,14 @@ export default function Login() {
                 aria-invalid={error?.invalidKey ?? false}
                 className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-ghost/70"
                 placeholder={t.login.placeholder}
-                onChange={() => setError(null)}
+                onChange={(event) => {
+                  setError(null)
+                  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+                  if (event.target.value && now - lastTypingPulseAt.current >= 140) {
+                    lastTypingPulseAt.current = now
+                    emitFeedback('typing')
+                  }
+                }}
               />
               <button
                 type="button"

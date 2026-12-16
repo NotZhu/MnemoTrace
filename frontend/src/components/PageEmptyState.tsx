@@ -18,13 +18,14 @@ export function PageEmptyState({ footer, ...props }: ComponentProps<typeof Empty
 
     const measure = () => {
       const mainStyle = getComputedStyle(main)
+      const viewportHeight = Math.floor(document.documentElement.clientHeight || window.innerHeight)
       const mainTop = main.getBoundingClientRect().top + window.scrollY
       const top = element.getBoundingClientRect().top + window.scrollY
       const bottomInset = parseFloat(mainStyle.paddingBottom) || 0
-      const center = (mainTop + window.innerHeight + (parseFloat(mainStyle.paddingTop) || 0) - bottomInset) / 2
+      const center = (mainTop + viewportHeight + (parseFloat(mainStyle.paddingTop) || 0) - bottomInset) / 2
       const next = {
-        paddingTop: Math.max(0, center - top - inner.getBoundingClientRect().height / 2),
-        minHeight: Math.max(0, window.innerHeight - bottomInset - top),
+        paddingTop: Math.max(0, Math.floor(center - top - inner.getBoundingClientRect().height / 2)),
+        minHeight: hasFooter ? Math.max(0, Math.floor(viewportHeight - bottomInset - top)) : 0,
         // 底部操作单独占位，既不改变空状态的页面中心，也不会把按钮挤出首屏。
         paddingBottom: footerRef.current ? footerRef.current.getBoundingClientRect().height + 24 : 0,
       }

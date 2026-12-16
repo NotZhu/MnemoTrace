@@ -133,7 +133,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
                 <li key={fact.fact_id} className="relative flex items-start gap-4 py-2">
                   <time
                     dateTime={fact.valid_at ?? fact.recorded_at ?? undefined}
-                    title={stamp.full || undefined}
+                    data-tooltip={stamp.full || undefined}
                     className="w-[62px] shrink-0 pt-0.5 text-right tabular-nums leading-tight"
                   >
                     {!sameDay ? (
@@ -161,7 +161,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
                     <span
                       role="img"
                       aria-label={validityLabel}
-                      title={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : validityLabel}
+                      data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : validityLabel}
                       className={cx(
                         'relative z-10 mt-[5px] h-2.5 w-2.5 shrink-0 rounded-full',
                         dotClass(validity),
@@ -175,7 +175,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
                           'break-words text-sm leading-relaxed',
                           isExpired ? 'text-ghost line-through opacity-80' : 'text-slate-100',
                         )}
-                        title={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
+                        data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                       >
                         {fact.text}
                       </span>

@@ -13,14 +13,13 @@ import Conversations from './pages/Conversations'
 import Facts from './pages/Facts'
 import TimelinePage from './pages/TimelinePage'
 import Ask from './pages/Ask'
-import Operations from './pages/Operations'
 import Profile from './pages/Profile'
 import GraphPage from './pages/GraphPage'
 import SpaceSettings from './pages/SpaceSettings'
 
 export default function App() {
   const status = useAuth((s) => s.status)
-  const epoch = useAuth((s) => s.epoch)
+  const consoleSessionId = useAuth((s) => s.consoleSessionId)
 
   // 文档语言固定为中文，旧的语言偏好不参与界面渲染。
   useEffect(() => {
@@ -75,13 +74,12 @@ export default function App() {
 
   return (
     <Routes>
-      <Route element={<Layout key={epoch} />}>
+      <Route element={<Layout key={consoleSessionId ?? 'session'} />}>
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="conversations" element={<Conversations />} />
         <Route path="facts" element={<Facts />} />
         <Route path="timeline" element={<TimelinePage />} />
         <Route path="ask" element={<Ask />} />
-        <Route path="operations" element={<Operations />} />
         <Route path="profile" element={<Profile />} />
         <Route path="graph" element={<GraphPage />} />
         <Route path="settings" element={<SpaceSettings />} />

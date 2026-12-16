@@ -24,6 +24,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
   actionsRef?: MutableRefObject<ForceGraphActions | null>
 }) {
   const host = useRef<HTMLDivElement>(null)
+  const minimapRef = useRef<HTMLCanvasElement>(null)
   const controller = useRef<QuartzGraphController | null>(null)
   const settings = usePreferences((state) => state.graph)
   const viewScope = usePreferences((state) => state.activeScope)
@@ -50,6 +51,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
       instance = await createQuartzGraph(container, initial.data, {
         settings: initial.settings, selectedId: initial.selectedId, liveOnly: initial.liveOnly, signal: abort.signal,
         viewCache: graphViewCache(viewScope),
+        minimapCanvas: minimapRef.current,
         onSelect: (id) => current.current.onSelect?.(id),
       })
       if (abort.signal.aborted) { instance.destroy(); return }
@@ -102,14 +104,14 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
     const graph = controller.current
     if (!graph) return
     const step = event.shiftKey ? 90 : 30
-    if (event.key === '+' || event.key === '=') graph.zoomBy(1.25)
-    else if (event.key === '-') graph.zoomBy(1 / 1.25)
+    if (event.key === '+' || event.key === '=') graph.zoomBy(1.25, { smooth: true })
+    else if (event.key === '-') graph.zoomBy(1 / 1.25, { smooth: true })
     else if (event.key === 'Home' || event.key === '0') graph.fit()
     else if (event.key === 'Escape') { onSelect?.(null); graph.setFocus(null) }
-    else if (event.key === 'ArrowLeft') graph.panBy(step, 0)
-    else if (event.key === 'ArrowRight') graph.panBy(-step, 0)
-    else if (event.key === 'ArrowUp') graph.panBy(0, step)
-    else if (event.key === 'ArrowDown') graph.panBy(0, -step)
+    else if (event.key === 'ArrowLeft') graph.panBy(step, 0, { smooth: true })
+    else if (event.key === 'ArrowRight') graph.panBy(-step, 0, { smooth: true })
+    else if (event.key === 'ArrowUp') graph.panBy(0, step, { smooth: true })
+    else if (event.key === 'ArrowDown') graph.panBy(0, -step, { smooth: true })
     else return
     event.preventDefault()
   }
@@ -142,14 +144,20 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
           </button>
         </div>
       )}
+      <div
+        className="graph-minimap graph-glass"
+        data-visible={ready && hasVisibleNodes && !selectedId ? 'true' : 'false'}
+        aria-hidden="true"
+      >
+        <canvas ref={minimapRef} className="graph-minimap-canvas" />
+      </div>
       <div className="graph-toolbar graph-glass" role="toolbar" aria-label={t.graph.viewControls}>
         <button
           type="button"
           className="graph-tool"
           disabled={!ready || !hasVisibleNodes}
           aria-label={t.graph.zoomOut}
-          title={t.graph.zoomOut}
-          onClick={() => controller.current?.zoomBy(1 / 1.25)}
+          onClick={() => controller.current?.zoomBy(1 / 1.25, { smooth: true })}
         >
           <Minus size={15} />
         </button>
@@ -158,8 +166,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
           className="graph-tool"
           disabled={!ready || !hasVisibleNodes}
           aria-label={t.graph.zoomIn}
-          title={t.graph.zoomIn}
-          onClick={() => controller.current?.zoomBy(1.25)}
+          onClick={() => controller.current?.zoomBy(1.25, { smooth: true })}
         >
           <Plus size={15} />
         </button>
@@ -168,7 +175,8 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
           className="graph-tool"
           disabled={!ready || !hasVisibleNodes}
           aria-label={t.graph.fitView}
-          title={t.graph.fitView}
+          data-tooltip={t.graph.fitView}
+          data-tooltip-align="right"
           onClick={() => controller.current?.fit()}
         >
           <Maximize2 size={14} />

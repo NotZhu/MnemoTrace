@@ -18,6 +18,12 @@ import { graphViewSignature } from './view'
 import { visibleGraph } from '../../lib/graphVisibility'
 import { applyEntrance, prepareEntrance } from './motion'
 import type { QuartzEntrance } from './motion'
+import {
+  computeMinimapLayout,
+  minimapToWorld,
+  worldToMinimap,
+  type MinimapLayout,
+} from './minimap'
 
 interface NodeRenderData {
   node: QuartzNode; gfx: Graphics; label: Text
@@ -33,6 +39,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   signal: AbortSignal
   liveOnly?: boolean
   viewCache?: QuartzGraphViewCache
+  minimapCanvas?: HTMLCanvasElement | null
 }): Promise<QuartzGraphController> {
   let size = { width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) }
   let settings = { ...options.settings }, currentData = data
@@ -71,6 +78,9 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   stage.sortableChildren = true
   stage.addChild(linkContainer, nodesContainer, labelsContainer)
   const nodeRenderData: NodeRenderData[] = [], linkRenderData: LinkRenderData[] = []
+  const minimapCanvas = options.minimapCanvas ?? null
+  let minimapLayout: MinimapLayout | null = null
+  let minimapDragging = false
   let model = createQuartzModel(data)
   const simulation = createQuartzSimulation(model, settings)
   const surface = select<HTMLCanvasElement, unknown>(canvas)
@@ -90,6 +100,76 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
 
   function requestRender() {
     if (!disposed && frame === null) frame = requestAnimationFrame(render)
+  }
+
+  function renderMinimap(focusNodeId: string | null) {
+    if (!minimapCanvas) return
+    const ctx = minimapCanvas.getContext('2d')
+    if (!ctx) return
+    const cssWidth = minimapCanvas.clientWidth || 152
+    const cssHeight = minimapCanvas.clientHeight || 100
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const pixelW = Math.max(1, Math.round(cssWidth * dpr))
+    const pixelH = Math.max(1, Math.round(cssHeight * dpr))
+    if (minimapCanvas.width !== pixelW || minimapCanvas.height !== pixelH) {
+      minimapCanvas.width = pixelW
+      minimapCanvas.height = pixelH
+    }
+    ctx.save()
+    ctx.scale(dpr, dpr)
+    ctx.clearRect(0, 0, cssWidth, cssHeight)
+
+    minimapLayout = computeMinimapLayout(model.nodes, visibleNodeIds, cssWidth, cssHeight, 10)
+    if (!minimapLayout) {
+      ctx.restore()
+      return
+    }
+
+    ctx.strokeStyle = palette.link
+    ctx.lineWidth = 0.8
+    ctx.globalAlpha = 0.28
+    ctx.beginPath()
+    for (const { link } of linkRenderData) {
+      if (liveOnly && !link.record.live) continue
+      if (!visibleNodeIds.has(link.source.id) || !visibleNodeIds.has(link.target.id)) continue
+      const a = worldToMinimap(link.source.x ?? 0, link.source.y ?? 0, minimapLayout)
+      const b = worldToMinimap(link.target.x ?? 0, link.target.y ?? 0, minimapLayout)
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+    }
+    ctx.stroke()
+
+    for (const { node } of nodeRenderData) {
+      if (!visibleNodeIds.has(node.id)) continue
+      const pt = worldToMinimap(node.x ?? 0, node.y ?? 0, minimapLayout)
+      const isFocused = node.id === focusNodeId || node.id === selectedId
+      ctx.globalAlpha = isFocused ? 1 : liveNodeIds.has(node.id) ? 0.85 : 0.45
+      ctx.fillStyle = isFocused ? palette.active : palette.node
+      ctx.beginPath()
+      ctx.arc(pt.x, pt.y, isFocused ? 2.8 : 1.7, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // 投影当前主视口矩形到小地图坐标系。
+    const leftLocal = -transform.x / transform.k - size.width / 2
+    const topLocal = -transform.y / transform.k - size.height / 2
+    const rightLocal = (size.width - transform.x) / transform.k - size.width / 2
+    const bottomLocal = (size.height - transform.y) / transform.k - size.height / 2
+    const tl = worldToMinimap(leftLocal, topLocal, minimapLayout)
+    const br = worldToMinimap(rightLocal, bottomLocal, minimapLayout)
+    const rx = Math.max(1, Math.min(cssWidth - 2, tl.x))
+    const ry = Math.max(1, Math.min(cssHeight - 2, tl.y))
+    const rw = Math.max(8, Math.min(cssWidth - rx - 1, br.x - rx))
+    const rh = Math.max(6, Math.min(cssHeight - ry - 1, br.y - ry))
+
+    ctx.globalAlpha = 0.14
+    ctx.fillStyle = palette.active
+    ctx.fillRect(rx, ry, rw, rh)
+    ctx.globalAlpha = 0.72
+    ctx.strokeStyle = palette.active
+    ctx.lineWidth = 1.1
+    ctx.strokeRect(rx, ry, rw, rh)
+    ctx.restore()
   }
 
   function activeInfo() {
@@ -136,7 +216,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     }
     for (const item of linkRenderData) {
       const connected = item.link.source.id === id || item.link.target.id === id
-      const alpha = !id ? 0.45 : connected ? 0.92 : 0.08
+      const alpha = !id ? 0.28 : connected ? 0.88 : 0.07
       if (preference.matches) item.alpha = alpha
       else new Tween(item, tweens).to({ alpha }, 180).start()
     }
@@ -191,13 +271,10 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       const drawRadius = node.id === id ? radius * 1.12 : radius
       const nodeColor = active ? palette.active : isLive ? palette.node : palette.nodeMuted
       gfx.clear()
-      if (active) {
-        gfx.circle(0, 0, drawRadius + 3 / transform.k).stroke({ width: 1.35 / transform.k, color: palette.active, alpha: 0.78 })
-      }
       gfx.circle(0, 0, drawRadius).fill({ color: nodeColor })
       gfx.position.set(x, y); gfx.alpha = item.alpha
       gfx.hitArea = new Circle(0, 0, Math.max(drawRadius, 10 / transform.k))
-      label.position.set(x, y - drawRadius - 4 / transform.k)
+      label.position.set(x, y + drawRadius + 4.5 / transform.k)
       label.scale.set((node.id === id ? 1.08 : 1) / transform.k)
       label.alpha = item.labelAlpha
       label.style.fill = id && neighbors.has(node.id) ? palette.foreground : palette.text
@@ -205,24 +282,23 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     for (const item of linkRenderData) {
       const { link, gfx, label } = item
       gfx.visible = !liveOnly || link.record.live
+      if (!gfx.visible) { label.visible = false; continue }
       const active = id === link.source.id || id === link.target.id
-      label.visible = gfx.visible && (settings.showRelations || (active && transform.k > 0.72))
-      if (!gfx.visible) continue
       const ax = (link.source.x ?? 0) + size.width / 2, ay = (link.source.y ?? 0) + size.height / 2
       const bx = (link.target.x ?? 0) + size.width / 2, by = (link.target.y ?? 0) + size.height / 2
+      const worldDist = Math.hypot(bx - ax, by - ay)
       const strokeColor = active ? palette.active : palette.link
       gfx.clear()
       if (link.source === link.target) gfx.circle(ax, ay - 17, 17)
       else if (link.record.live) gfx.moveTo(ax, ay).lineTo(bx, by)
       else dashedLine(gfx, ax, ay, bx, by)
-      gfx.stroke({ width: settings.lineWidth * (active ? 1.5 : 1) / transform.k,
-        color: strokeColor, alpha: item.alpha })
+      gfx.stroke({ width: settings.lineWidth * (active ? 1.45 : 0.9) / transform.k,
+        color: strokeColor, alpha: Math.min(1, item.alpha * (link.record.live ? 1 : 1.25)) })
       if (settings.showArrows && link.source !== link.target && item.alpha > 0.18) {
         const dx = bx - ax, dy = by - ay
-        const dist = Math.hypot(dx, dy)
         const targetRadius = link.target.radius * settings.nodeScale + 3.5 / transform.k
-        if (dist > targetRadius + 8 / transform.k) {
-          const ux = dx / dist, uy = dy / dist
+        if (worldDist > targetRadius + 8 / transform.k) {
+          const ux = dx / worldDist, uy = dy / worldDist
           const tipX = bx - ux * targetRadius, tipY = by - uy * targetRadius
           const arrowSize = (active ? 5.5 : 4.2) / transform.k
           gfx.moveTo(tipX, tipY)
@@ -232,17 +308,37 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
             .fill({ color: strokeColor, alpha: Math.min(1, item.alpha * 1.15) })
         }
       }
-      label.position.set((ax + bx) / 2, (ay + by) / 2 - 7 / transform.k)
-      label.scale.set(1 / transform.k); label.alpha = item.alpha
-      label.style.fill = active ? palette.active : palette.text
+      // 关系谓词按缩放比例平滑淡入，并按屏幕边长防重叠；聚焦边更早显现。
+      const screenDist = link.source === link.target ? 120 : worldDist * transform.k
+      const spaceFade = Math.max(0, Math.min(1, (screenDist - 68) / 47))
+      let relFade = 0
+      if (settings.showRelations) {
+        relFade = Math.max(0, Math.min(1, (transform.k - 0.55) / 0.35)) * (active ? 1 : spaceFade)
+      } else if (active) {
+        relFade = Math.max(0, Math.min(0.92, (transform.k - 0.85) / 0.4)) * spaceFade
+      } else if (!id) {
+        relFade = Math.max(0, Math.min(0.7, (transform.k - 1.25) / 0.6)) * spaceFade
+      }
+      const labelAlpha = relFade * (active ? 1 : Math.min(1, item.alpha * 2.2))
+      label.visible = labelAlpha > 0.03
+      if (label.visible) {
+        label.position.set(
+          link.source === link.target ? ax : (ax + bx) / 2,
+          link.source === link.target ? ay - 36 : (ay + by) / 2 - 6 / transform.k,
+        )
+        label.scale.set(1 / transform.k)
+        label.alpha = labelAlpha
+        label.style.fill = active ? palette.active : palette.text
+      }
     }
     app.renderer.render(stage)
+    renderMinimap(id)
     if (smoothCamera || playback || tweens.getAll().length) requestRender()
     else lastRenderTime = 0
   }
 
-  function makeLabel(text: string, fontSize: number) {
-    return new Text({ text, eventMode: 'none', anchor: { x: 0.5, y: 1 },
+  function makeLabel(text: string, fontSize: number, anchorY = 1) {
+    return new Text({ text, eventMode: 'none', anchor: { x: 0.5, y: anchorY },
       style: { fontSize, fontFamily: palette.fontFamily, fill: palette.text },
       resolution: Math.min(window.devicePixelRatio || 1, 2) * 2 })
   }
@@ -325,10 +421,10 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     hoveredId = null; focusId = null; canvas.title = ''
     for (const node of model.nodes) {
       const gfx = new Graphics({ eventMode: 'static', label: node.id, cursor: 'pointer', hitArea: new Circle(0, 0, 12) })
-      const label = makeLabel(node.name, 12)
+      const label = makeLabel(node.name, 12, 0)
       const overviewName = compactLabel(label), overviewWidth = label.getLocalBounds().width
-      gfx.on('pointerover', () => { if (!dragging) { hoveredId = node.id; canvas.title = node.name; updateAppearance() } })
-      gfx.on('pointerleave', () => { if (!dragging) { hoveredId = null; canvas.title = ''; updateAppearance() } })
+      gfx.on('pointerover', () => { if (!dragging) { hoveredId = node.id; updateAppearance() } })
+      gfx.on('pointerleave', () => { if (!dragging) { hoveredId = null; updateAppearance() } })
       nodesContainer.addChild(gfx); labelsContainer.addChild(label)
       nodeRenderData.push({ node, gfx, label, overviewName, overviewWidth, alpha: 1, labelAlpha: 1 })
     }
@@ -467,6 +563,48 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   canvas.addEventListener('mousedown', focusCanvas)
   function focusCanvas() { host.focus({ preventScroll: true }) }
 
+  function panToMinimapPoint(event: PointerEvent) {
+    if (!minimapCanvas || !minimapLayout) return
+    const rect = minimapCanvas.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const mx = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+    const my = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+    const target = minimapToWorld(mx, my, minimapLayout)
+    const tx = size.width / 2 - (target.x + size.width / 2) * transform.k
+    const ty = size.height / 2 - (target.y + size.height / 2) * transform.k
+    cancelPlayback()
+    if (preference.matches) {
+      surface.call(zoomBehavior.transform, zoomIdentity.translate(tx, ty).scale(transform.k))
+    } else {
+      smoothCamera = { k: transform.k, x: tx, y: ty }
+      requestRender()
+    }
+  }
+  const onMinimapDown = (event: PointerEvent) => {
+    if (event.button !== 0 || !minimapCanvas) return
+    event.preventDefault()
+    minimapDragging = true
+    minimapCanvas.setPointerCapture?.(event.pointerId)
+    panToMinimapPoint(event)
+  }
+  const onMinimapMove = (event: PointerEvent) => {
+    if (!minimapDragging) return
+    panToMinimapPoint(event)
+  }
+  const onMinimapUp = (event: PointerEvent) => {
+    if (!minimapDragging) return
+    minimapDragging = false
+    if (minimapCanvas?.hasPointerCapture?.(event.pointerId)) {
+      minimapCanvas.releasePointerCapture(event.pointerId)
+    }
+  }
+  if (minimapCanvas) {
+    minimapCanvas.addEventListener('pointerdown', onMinimapDown)
+    minimapCanvas.addEventListener('pointermove', onMinimapMove)
+    minimapCanvas.addEventListener('pointerup', onMinimapUp)
+    minimapCanvas.addEventListener('pointercancel', onMinimapUp)
+  }
+
   function fitViewport() {
     if (!model.nodes.length) return
     let scale = 1, left = 0, right = 0, top = 0, bottom = 0
@@ -474,8 +612,8 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       // 聚焦展开全名只影响阅读，不改变适配范围或挤小整张图。
       left = Math.min(...nodeRenderData.map(({ node, overviewWidth }) => (node.x ?? 0) - Math.max(node.radius * settings.nodeScale, overviewWidth / scale / 2)))
       right = Math.max(...nodeRenderData.map(({ node, overviewWidth }) => (node.x ?? 0) + Math.max(node.radius * settings.nodeScale, overviewWidth / scale / 2)))
-      top = Math.min(...model.nodes.map((node) => (node.y ?? 0) - node.radius * settings.nodeScale - 23 / scale))
-      bottom = Math.max(...model.nodes.map((node) => (node.y ?? 0) + node.radius * settings.nodeScale))
+      top = Math.min(...model.nodes.map((node) => (node.y ?? 0) - node.radius * settings.nodeScale))
+      bottom = Math.max(...model.nodes.map((node) => (node.y ?? 0) + node.radius * settings.nodeScale + 23 / scale))
       scale = Math.max(0.2, Math.min(1.5, Math.max(1, size.width - 100) / Math.max(1, right - left),
         Math.max(1, size.height - 120) / Math.max(1, bottom - top)))
     }
@@ -516,6 +654,14 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     if (dragging) { select(window).on('mousemove.drag mouseup.drag', null); dragEnable(window, true) }
     canvas.removeEventListener('wheel', smoothWheel)
     canvas.removeEventListener('click', backgroundClick); canvas.removeEventListener('mousedown', focusCanvas)
+    if (minimapCanvas) {
+      minimapCanvas.removeEventListener('pointerdown', onMinimapDown)
+      minimapCanvas.removeEventListener('pointermove', onMinimapMove)
+      minimapCanvas.removeEventListener('pointerup', onMinimapUp)
+      minimapCanvas.removeEventListener('pointercancel', onMinimapUp)
+      const ctx = minimapCanvas.getContext('2d')
+      ctx?.clearRect(0, 0, minimapCanvas.width, minimapCanvas.height)
+    }
     app.destroy(true, { children: true, texture: true, textureSource: true })
   }
   try { mountModel(data) } catch (error) { destroy(); throw error }
@@ -556,8 +702,29 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       else simulation.alpha(0.3).restart()
       fitViewport()
     },
-    zoomBy(factor) { surface.call(zoomBehavior.scaleBy, factor, [size.width / 2, size.height / 2]) },
-    panBy(x, y) { surface.call(zoomBehavior.translateBy, x / transform.k, y / transform.k) },
+    zoomBy(factor, zoomOptions) {
+      if (zoomOptions?.smooth && !preference.matches) {
+        cancelPlayback()
+        const base = smoothCamera ?? { k: transform.k, x: transform.x, y: transform.y }
+        const nextK = Math.max(0.2, Math.min(4, base.k * factor))
+        const cx = size.width / 2, cy = size.height / 2
+        const wx = (cx - base.x) / base.k, wy = (cy - base.y) / base.k
+        smoothCamera = { k: nextK, x: cx - wx * nextK, y: cy - wy * nextK }
+        requestRender()
+        return
+      }
+      surface.call(zoomBehavior.scaleBy, factor, [size.width / 2, size.height / 2])
+    },
+    panBy(x, y, panOptions) {
+      if (panOptions?.smooth && !preference.matches) {
+        cancelPlayback()
+        const base = smoothCamera ?? { k: transform.k, x: transform.x, y: transform.y }
+        smoothCamera = { k: base.k, x: base.x + x, y: base.y + y }
+        requestRender()
+        return
+      }
+      surface.call(zoomBehavior.translateBy, x / transform.k, y / transform.k)
+    },
     centerOn(id) {
       const target = model.nodes.find(node => node.id === id)
       if (!target || !visibleNodeIds.has(id)) return

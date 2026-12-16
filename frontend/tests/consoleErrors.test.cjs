@@ -130,12 +130,14 @@ test('Facts 请求失败使用共享错误条的重新加载按钮，只重试�
   assert.deepEqual(s.retries, ['useFacts'])
 })
 
-test('Facts 仅保留查看来源和删除操作，不提供编辑或敏感标记修改按钮', () => {
+test('Facts 点击事实块查看来源且仅保留删除按钮，不提供编辑或敏感标记修改按钮', () => {
   const s = setup('Facts')
+  const sourceTrigger = s.find(n => n.type === 'button' && n.props['aria-label'] === '查看来源')
+  assert.ok(sourceTrigger)
   assert.ok(s.find(n => n.props.children === 'synthetic original'))
+  assert.equal(s.find(n => n.type === 'FileSearch'), undefined)
   assert.equal(s.find(n => n.props['aria-label'] === '编辑'), undefined)
   assert.equal(s.find(n => n.props['aria-label'] === '标为敏感'), undefined)
-  assert.ok(s.find(n => n.props['aria-label'] === '查看来源'))
   assert.ok(s.find(n => n.props['aria-label'] === '删除'))
 })
 
@@ -199,8 +201,10 @@ test('会话记录默认展开首条会话，显示预览与计数胶囊并支�
   assert.equal(sessionButtons()[0].props['aria-current'], 'true')
   assert.deepEqual(s.nodes().filter(n => n.type === 'p').map(n => n.props.children), ['合成第一条', '合成第二条'])
 
-  s.find(n => n.type === 'Button' && n.props.children.includes('加载更多会话')).props.onClick()
-  s.find(n => n.type === 'Button' && n.props.children.includes('加载更多原文')).props.onClick()
+  const loadMoreButtons = s.nodes().filter(n => n.type === 'Button' && n.props.children.includes('加载更多'))
+  assert.equal(loadMoreButtons.length, 2)
+  loadMoreButtons[0].props.onClick()
+  loadMoreButtons[1].props.onClick()
   assert(requests.includes('sessions-next'))
   assert(requests.includes('messages-next'))
 
@@ -209,6 +213,38 @@ test('会话记录默认展开首条会话，显示预览与计数胶囊并支�
   assert.equal(sessionButtons()[1].props['aria-current'], 'true')
   assert.equal(s.find(n => n.type === 'p' && n.props.children === '合成第一条'), undefined)
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '这个会话暂无原文'))
+})
+
+test('搜索会话时只展示匹配的原文，清空搜索后恢复手动选择', () => {
+  const s = setup('Conversations')
+  const first = 'a'.repeat(32), second = 'b'.repeat(32)
+  const created_at = '2026-12-05T03:12:00Z'
+  const items = [
+    { session_id: first, preview: '旅行计划', created_at },
+    { session_id: second, preview: '学习计划', created_at },
+  ]
+  s.results.useSessions = { data: { pages: [{ items }] } }
+  const requests = []
+  s.results.useSessionMessages = id => {
+    requests.push(id)
+    return { data: { pages: [{ items: [] }] } }
+  }
+  const search = value => s.find(n => n.type === 'input').props.onChange({ target: { value } })
+  const buttons = () => s.nodes().filter(n => n.type === 'button' && 'aria-current' in n.props)
+  buttons()[1].props.onClick()
+  search('计划')
+  assert.equal(buttons()[1].props['aria-current'], 'true')
+  assert.equal(requests.at(-1), second)
+  search('旅行')
+  assert.equal(buttons()[0].props['aria-current'], 'true')
+  assert.equal(requests.at(-1), first)
+  search('无匹配')
+  requests.length = 0
+  assert.ok(s.find(n => n.props.role === 'status' && n.props.children === '没有匹配的会话'))
+  assert.deepEqual(requests, [])
+  s.find(n => n.props['aria-label'] === '清空搜索').props.onClick()
+  assert.equal(buttons()[1].props['aria-current'], 'true')
+  assert.equal(requests.at(-1), second)
 })
 
 test('会话或原文读取失败时重试对应请求，分页失败保留已加载的原文', () => {
@@ -243,13 +279,14 @@ test('总览读取统计失败时提示并提供重试', () => {
   assert.deepEqual(s.retries, ['useSpaceStats'])
 })
 
-test('总览内容区只显示统计，不展示空间名或会话记录快捷按钮', () => {
+test('总览内容区不读取空间名，展示统计与事实分类入口', () => {
   const s = setup('Dashboard')
   s.results.useCurrentSpace = () => assert.fail('总览仍在读取空间名')
   s.results.useSpaceStats = { data: { current_fact_count: 0, historical_fact_count: 0, session_count: 0, message_count: 0 } }
   assert.equal(s.find(n => n.type === 'PageHeader').props.title, '总览')
   assert.equal(s.find(n => n.type === 'h1'), undefined)
   assert.equal(s.find(n => n.type === 'Link'), undefined)
+  assert.ok(s.find(n => n.type === 'DashboardHighlights'))
   const cards = () => s.nodes().filter(n => n.type === 'StatCard').map(({ props }) => [props.label, props.value])
   assert.deepEqual(cards(), [['当前事实', 0], ['历史事实', 0], ['会话数', 0], ['消息总数', 0]])
 
