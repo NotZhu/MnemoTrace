@@ -379,6 +379,8 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         "historical_fact_count",
         "session_count",
         "message_count",
+        "daily_fact_counts",
+        "label_counts",
     }
     account = spec["paths"]["/v1/me"]["get"]["responses"]["200"]
     assert account["headers"]["Cache-Control"]["schema"]["type"] == "string"
@@ -1018,7 +1020,7 @@ async def test_graph_query_contract() -> None:
     ) as client:
         for invalid in (
             "limit=0",
-            "limit=121",
+            "limit=501",
             "state=other",
             "other=1",
             "q=%20",

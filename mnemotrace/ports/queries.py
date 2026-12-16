@@ -17,7 +17,7 @@ from ..domain.values import EntityRef, Label, Predicate
 type FactState = Literal["current", "history", "all"]
 
 
-MAX_GRAPH_EDGES = 120
+MAX_GRAPH_EDGES = 500
 
 
 @dataclass(frozen=True)

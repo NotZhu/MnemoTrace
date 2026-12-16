@@ -237,7 +237,7 @@ class PostgresReader:
             return space
 
     async def get_space_stats(self, *, reference_time: float) -> SpaceStats:
-        """按事实列表的默认可见范围统计绑定空间。"""
+        """按事实列表的默认可见范围统计绑定空间及按日新增事实数。"""
         current = fact_conditions(self.space_id, FactFilter(), reference_time)
         history = fact_conditions(
             self.space_id, FactFilter(state="history"), reference_time
@@ -247,7 +247,7 @@ class PostgresReader:
             FactFilter(state="all", exclude_sensitive=True),
             reference_time,
         )
-        async with self._conn.cursor(row_factory=args_row(SpaceStats)) as cursor:
+        async with self._conn.cursor() as cursor:
             # 分别聚合三个表，避免会话、原文和事实互相放大计数。
             await cursor.execute(
                 sql.SQL("""
@@ -266,9 +266,48 @@ class PostgresReader:
                 ),
                 {**current.params, **history.params, **visible.params},
             )
-            stats = await cursor.fetchone()
-            assert stats is not None
-            return stats
+            counts_row = await cursor.fetchone()
+            assert counts_row is not None
+            await cursor.execute(
+                sql.SQL("""
+                    SELECT to_char(
+                               to_timestamp(f.recorded_at)
+                                   AT TIME ZONE 'UTC',
+                               'YYYY-MM-DD'
+                           ) AS day,
+                           count(*) AS cnt
+                    FROM mnemotrace.facts AS f
+                    WHERE {visible}
+                    GROUP BY 1
+                    ORDER BY 1
+                    """).format(visible=visible.where()),
+                visible.params,
+            )
+            daily_fact_counts = {
+                str(day): int(cnt) for day, cnt in await cursor.fetchall()
+            }
+            await cursor.execute(
+                sql.SQL("""
+                    SELECT label, count(*) AS cnt
+                    FROM mnemotrace.facts AS f,
+                         unnest(f.labels) AS label
+                    WHERE {visible}
+                    GROUP BY 1
+                    ORDER BY 2 DESC, 1 ASC
+                    """).format(visible=visible.where()),
+                visible.params,
+            )
+            label_counts = {
+                str(label): int(cnt) for label, cnt in await cursor.fetchall()
+            }
+            return SpaceStats(
+                current_fact_count=int(counts_row[0]),
+                historical_fact_count=int(counts_row[1]),
+                session_count=int(counts_row[2]),
+                message_count=int(counts_row[3]),
+                daily_fact_counts=daily_fact_counts,
+                label_counts=label_counts,
+            )
 
     async def get_erasure_token(self) -> str:
         """读取当前事务可见的擦除标记。

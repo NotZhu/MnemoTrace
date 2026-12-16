@@ -169,7 +169,11 @@ def test_space_stats_count_visible_facts_and_saved_messages(
                 await writer.save_facts(
                     (
                         fact(subject, resource_id("undated")),
-                        replace(fact(subject, resource_id("future")), valid_at=30.0),
+                        replace(
+                            fact(subject, resource_id("future")),
+                            valid_at=86_400.0,
+                            labels=(Label("technology"), Label("food")),
+                        ),
                     ),
                     changed_at=21.0,
                 )
@@ -202,15 +206,14 @@ def test_space_stats_count_visible_facts_and_saved_messages(
                     404,
                     "space_not_found",
                 )
-            empty = dict.fromkeys(
-                (
-                    "current_fact_count",
-                    "historical_fact_count",
-                    "session_count",
-                    "message_count",
-                ),
-                0,
-            )
+            empty = {
+                "current_fact_count": 0,
+                "historical_fact_count": 0,
+                "session_count": 0,
+                "message_count": 0,
+                "daily_fact_counts": {},
+                "label_counts": {},
+            }
             empty_stats = await client.get(
                 f"/v1/spaces/{corpus.default_space_id}/stats", headers=headers
             )
@@ -230,6 +233,8 @@ def test_space_stats_count_visible_facts_and_saved_messages(
                 "historical_fact_count": 1,
                 "session_count": 3,
                 "message_count": 12,
+                "daily_fact_counts": {"1970-01-01": 6},
+                "label_counts": {"technology": 1, "food": 1},
             }
             for state, field in (
                 ("current", "current_fact_count"),

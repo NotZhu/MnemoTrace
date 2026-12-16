@@ -262,7 +262,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 ### 空间总览统计
 
-`GET /v1/spaces/{space_id}/stats` 返回当前账号可访问空间的四项计数。四项从同一数据库快照读取，空空间的计数为 `0`。
+`GET /v1/spaces/{space_id}/stats` 从同一数据库快照读取空间统计。空空间的四项总数为 `0`，按日和按标签统计均返回 `{}`。
 
 | 字段 | 统计范围 |
 | --- | --- |
@@ -270,8 +270,10 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `historical_fact_count` | 截至请求时点已结束有效期的事实，沿用 `state=history`。 |
 | `session_count` | 已登记的会话，包括尚无原文的会话。 |
 | `message_count` | 已保存的会话原文条数。 |
+| `daily_fact_counts` | 按写入时间 `recorded_at` 的 UTC 自然日统计事实数量，键为 `YYYY-MM-DD`，省略没有记录的日期。 |
+| `label_counts` | 按标签名统计事实数量。多标签事实分别计入每个标签，计数之和可能超过事实总数。 |
 
-事实计数沿用事实列表的默认可见范围，排除敏感事实。空间不存在或不可访问时返回 `404 space_not_found`。
+事实计数沿用事实列表的默认可见范围，排除敏感事实。按日和按标签统计使用 `state=all`，包含尚未生效的事实。删除事实后，相应计数随之减少。空间不存在或不可访问时返回 `404 space_not_found`。
 
 ### 空间配置
 
@@ -396,7 +398,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `q` | 可省略。去除首尾空白后为 1–256 个字符，按两端实体名称或谓词匹配不区分大小写的字面子串。 |
 | `state` | 与事实列表相同，默认 `current`。可选 `history` 或 `all`。 |
 | `include_sensitive` | 默认为 `false`，仅在显式开启时包含敏感事实。 |
-| `limit` | 1–120，默认 120，按关系条数限制。 |
+| `limit` | 1–500，默认 500，按关系条数限制。 |
 
 先筛选再按 `recorded_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 仅包含返回关系涉及的实体，按 `entity_id` 去重，提供 `name` 和 `kind`（`named` 或 `space_user`）。`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。无匹配时两个数组均为空。
 

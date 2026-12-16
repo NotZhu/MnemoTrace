@@ -108,12 +108,14 @@ class SpaceResponse(BaseModel):
 
 
 class SpaceStatsResponse(BaseModel):
-    """空间内的可见事实、会话及已保存原文的总数。"""
+    """空间内的可见事实、会话、已保存原文总数，以及按日与按分类的事实统计。"""
 
     current_fact_count: NonNegativeInt
     historical_fact_count: NonNegativeInt
     session_count: NonNegativeInt
     message_count: NonNegativeInt
+    daily_fact_counts: dict[str, NonNegativeInt]
+    label_counts: dict[str, NonNegativeInt]
 
 
 class SpacePage(BaseModel):

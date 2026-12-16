@@ -1,6 +1,6 @@
 """定义具有单一所有者的空间。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ._validation import require_nonblank, require_type, timestamp
 from .errors import InvalidSpace
@@ -9,12 +9,14 @@ from .ids import SpaceId
 
 @dataclass(frozen=True)
 class SpaceStats:
-    """同一空间快照中的事实、会话和原文计数。"""
+    """同一空间快照中的事实、会话、原文计数，以及按日和按分类的事实统计。"""
 
     current_fact_count: int
     historical_fact_count: int
     session_count: int
     message_count: int
+    daily_fact_counts: dict[str, int] = field(default_factory=dict)
+    label_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
