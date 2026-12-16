@@ -241,7 +241,13 @@ def test_session_pagination_uses_controlled_time_and_unique_ids() -> None:
             MessageId("m1"), _SPACE.id, first_id, Role.ASSISTANT, "开场白", None, 21.0
         )
         user_msg = Message(
-            MessageId("m2"), _SPACE.id, first_id, Role.USER, "偏好浅烘手冲咖啡", None, 22.0
+            MessageId("m2"),
+            _SPACE.id,
+            first_id,
+            Role.USER,
+            "偏好浅烘手冲咖啡",
+            None,
+            22.0,
         )
         fact = replace(
             _FACT, provenance=(first_msg.id, user_msg.id), source=Source.EXTRACTED

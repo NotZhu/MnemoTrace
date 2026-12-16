@@ -263,7 +263,13 @@ def test_session_pages_order_by_creation_time_and_id(
         path = f"/v1/spaces/{space_id}/sessions"
         params: dict[str, str | int] = {"limit": limit}
         expected = [
-            {"session_id": session_id, "created_at": created_at}
+            {
+                "session_id": session_id,
+                "created_at": created_at,
+                "preview": None,
+                "message_count": 0,
+                "fact_count": 0,
+            }
             for session_id, created_at in (
                 ("e" * 32, "2025-01-01T00:00:00.000001Z"),
                 ("c" * 32, "2025-01-01T00:00:00Z"),

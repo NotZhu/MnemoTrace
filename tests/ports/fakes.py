@@ -183,10 +183,16 @@ class FakeSpaceSession:
             if any(source_id in message_ids for source_id in fact.provenance)
         )
         first_user = next(
-            (m.content.strip() for m in messages if m.role is Role.USER and m.content.strip()),
+            (
+                m.content.strip()
+                for m in messages
+                if m.role is Role.USER and m.content.strip()
+            ),
             None,
         )
-        first_any = next((m.content.strip() for m in messages if m.content.strip()), None)
+        first_any = next(
+            (m.content.strip() for m in messages if m.content.strip()), None
+        )
         raw_preview = first_user or first_any
         preview = raw_preview[:240] if raw_preview else None
         return SessionRegistration(
