@@ -493,6 +493,7 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     )
     for name in ("RecallRequest", "AnswerRequest"):
         fields = schemas[name]["properties"]
+        assert fields["top_k"]["default"] == 15
         assert fields["include_source_messages"]["default"] is False
         assert fields["source_top_k"]["default"] == 3
         assert {"max_evidence_chars", "max_source_chars"}.isdisjoint(fields)

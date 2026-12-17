@@ -583,7 +583,7 @@ def test_recall_rejects_invalid_reranking(
 def test_recall_query_normalizes_text_and_uses_default_options() -> None:
     query = RecallQuery("  发布规范  ")
     assert query.query == "发布规范"
-    assert query.top_k == 10
+    assert query.top_k == 15
     assert query.as_of is None
     assert not query.rerank
     assert query.graph is None

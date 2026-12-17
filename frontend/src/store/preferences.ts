@@ -14,7 +14,7 @@ export const DEFAULT_SPACE_PREFERENCES = {
   graph: { liveOnly: true, hideSensitive: true },
   facts: { state: 'current' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: true },
   ask: {
-    topK: 10,
+    topK: 15,
     sourceTopK: 0,
     asOf: '',
     hideSensitive: true,
@@ -67,7 +67,9 @@ function validateSpace(value: unknown): SpacePreferences {
       hideSensitive: boolean(facts.hideSensitive, true),
     },
     ask: {
-      topK: Number.isInteger(ask.topK) ? number(ask.topK, 1, 100, 10) : 10,
+      topK: Number.isInteger(ask.topK)
+        ? number(ask.topK, 1, 100, DEFAULT_SPACE_PREFERENCES.ask.topK)
+        : DEFAULT_SPACE_PREFERENCES.ask.topK,
       sourceTopK: Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0,
       asOf: isoDate(ask.asOf),
       hideSensitive: boolean(ask.hideSensitive, true),

@@ -581,7 +581,7 @@ export interface components {
             query: string;
             /**
              * Top K
-             * @default 10
+             * @default 15
              */
             top_k?: number;
             /** As Of */
@@ -993,7 +993,7 @@ export interface components {
             query: string;
             /**
              * Top K
-             * @default 10
+             * @default 15
              */
             top_k?: number;
             /** As Of */

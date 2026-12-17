@@ -152,7 +152,7 @@ class FakeEvalApi:
                     "recorded_at": EVENT_TIME,
                 }
             ]
-        assert body == {"query": "Which format?", "top_k": 20, "track_usage": False}
+        assert body == {"query": "Which format?", "top_k": 15, "track_usage": False}
         flag = "embedding_timeout" if self.fail_recall else None
         return httpx.Response(
             200,

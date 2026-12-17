@@ -26,6 +26,7 @@ def test_example_keeps_defaults_without_warning() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         config = load_config(EXAMPLE)
+    assert config.top_k == Config.model_fields["top_k"].default == 15
     assert config.reader.input_usd_per_million is None
     assert config.answer_score_concurrency == 2
     assert config.answer_score_queue_capacity == 10

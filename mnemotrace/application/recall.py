@@ -22,7 +22,7 @@ from ..ports.storage import SpaceReader, Storage
 from .graph_recall import GraphRecallOptions, graph_ranking
 from .ranking import rrf_scores
 
-DEFAULT_TOP_K = 10
+DEFAULT_TOP_K = 15
 MAX_TOP_K = 100
 MAX_QUERY_CHARS = 4096
 DEFAULT_SOURCE_TOP_K = 3

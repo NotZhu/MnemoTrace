@@ -122,7 +122,7 @@ class PublicConfig(Record):
     mnemotrace: MemorySettings | None = None
     backends: tuple[BackendName, ...] = ALL_BACKENDS
     evidence_tokens: PositiveInt = 4096
-    top_k: int = Field(default=20, ge=1, le=MAX_TOP_K)
+    top_k: int = Field(default=15, ge=1, le=MAX_TOP_K)
     timeout_seconds: PositiveFloat = 90
     write_timeout_seconds: PositiveFloat = Field(default=240, allow_inf_nan=False)
     max_body_bytes: PositiveInt = 65536

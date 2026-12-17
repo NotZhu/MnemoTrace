@@ -1,7 +1,7 @@
 benchmark = "longmemeval-s"
 data_dir = "../.artifacts/eval-data/longmemeval-s"
 backends = ["mnemotrace", "full-context", "bm25"]
-top_k = 20
+top_k = 15
 evidence_tokens = 4096
 max_body_bytes = 131072
 history_concurrency = 1 # 五题并发试跑时设为 5

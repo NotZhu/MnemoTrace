@@ -288,7 +288,7 @@ function setupPage(pageName) {
       if (name === '../store/auth') return { useAuth: (selector) => selector({ spaceId: selectedSpace, selectSpace: (next) => { selectedSpace = next } }) }
       if (name === '../store/preferences') {
         const defaults = {
-          ask: { topK: 10, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false },
+          ask: { topK: 15, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false },
         }
         return {
           DEFAULT_SPACE_PREFERENCES: defaults,
