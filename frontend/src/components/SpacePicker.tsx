@@ -57,7 +57,7 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
         aria-busy={spaces.isFetching}
         disabled={spaces.isPending && !orderedSpaces.length && !currentName}
         onClick={() => setMenuOpen(open => !open)}
-        className="inline-flex h-8 max-w-[160px] items-center gap-2 rounded-full border border-line/45 bg-ink-700/80 pl-3.5 pr-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-selected/65 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+        className="inline-flex h-8 max-w-[160px] items-center gap-2 rounded-[10px] border border-line/45 bg-ink-700/80 pl-3 pr-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-selected/65 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
       >
         <span className="truncate">{triggerLabel}</span>
         <ChevronDown

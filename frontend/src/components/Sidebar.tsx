@@ -115,7 +115,7 @@ export function Sidebar({
             </div>
             <div
               className={cx(
-                'flex flex-col gap-1 whitespace-nowrap transition-opacity duration-200',
+                'flex translate-x-[3px] translate-y-[2px] flex-col gap-1 whitespace-nowrap transition-opacity duration-200',
                 collapsed ? 'lg:pointer-events-none lg:w-0 lg:overflow-hidden lg:opacity-0' : 'opacity-100',
               )}
             >

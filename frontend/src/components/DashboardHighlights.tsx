@@ -95,9 +95,9 @@ export function DashboardHighlights({
   const evaluatedAt = serverTime ? factTimestamp(serverTime) : BigInt(Date.now()) * 1000n
 
   return (
-    <section className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+    <section className="grid flex-1 grid-cols-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
       {/* 左卡：近期事实 */}
-      <div className="card flex flex-col px-[22px] py-5">
+      <div className="card flex min-h-[220px] flex-col px-[22px] py-5">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.recentFactsTitle}</h2>
         </div>
@@ -142,7 +142,7 @@ export function DashboardHighlights({
       </div>
 
       {/* 右卡：记忆分类分布 */}
-      <div className="card flex flex-col px-[22px] py-5">
+      <div className="card flex flex-col self-start px-[22px] py-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.categoryDistTitle}</h2>
           <Link

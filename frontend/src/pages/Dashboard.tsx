@@ -15,7 +15,7 @@ export default function Dashboard() {
   const historicalShare = totalFacts > 0 ? 100 - liveShare : 0
 
   return (
-    <div className="flex flex-1 flex-col gap-6">
+    <div className="flex flex-1 flex-col gap-5">
       <PageHeader title={t.dashboard.title} />
 
       {stats.isError && (
@@ -29,7 +29,7 @@ export default function Dashboard() {
       {stats.isLoading && <Spinner fullArea />}
       {counts && (
         <>
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label={t.dashboard.statLive}
               value={counts.current_fact_count}

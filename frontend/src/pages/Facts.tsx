@@ -69,14 +69,15 @@ export default function Facts() {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-2">
-        <div aria-busy={list.isFetching} className="flex h-11 min-w-0 shrink-0 items-center gap-2 rounded-[18px] border border-line bg-ink-700 pl-3.5 pr-2.5 shadow-card transition-[border-color,box-shadow] focus-within:border-control-line">
+        <div aria-busy={list.isFetching} className="flex h-11 min-w-0 shrink-0 items-center gap-2.5 rounded-[14px] border border-line/70 bg-ink-800 pl-3.5 pr-2.5 shadow-card transition-colors focus-within:border-brand-cyan">
             {list.isFetching
               ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ghost motion-reduce:animate-none" />
               : <Search className="h-4 w-4 shrink-0 text-ghost" />}
             <input
               ref={searchInput}
               aria-label={t.facts.searchPlaceholder}
-              className="h-full min-w-0 w-full bg-transparent py-2 text-sm outline-none"
+              placeholder={t.facts.searchPlaceholder}
+              className="h-full min-w-0 w-full bg-transparent py-2 text-sm text-foreground outline-none placeholder:text-ghost/70"
               value={q}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
@@ -274,20 +275,14 @@ export default function Facts() {
                           {message.content}
                         </p>
                       </div>
-                      <div className="mt-1.5 flex items-center gap-1.5 px-1.5 text-[11px] text-ghost/75">
-                        <span aria-label={`${t.facts.sessionLabel}：${message.session_id}`}>{message.session_id}</span>
-                        {shortStamp && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <time
-                              dateTime={message.event_time ?? message.recorded_at}
-                              className="tabular-nums"
-                            >
-                              {shortStamp}
-                            </time>
-                          </>
-                        )}
-                      </div>
+                      {shortStamp && (
+                        <time
+                          dateTime={message.event_time ?? message.recorded_at}
+                          className="mt-1.5 px-1.5 text-[11px] tabular-nums text-ghost/75"
+                        >
+                          {shortStamp}
+                        </time>
+                      )}
                     </li>
                   )
                 })}
