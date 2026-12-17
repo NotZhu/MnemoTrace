@@ -64,7 +64,8 @@ identities. A shared name alone is insufficient to establish that they are the s
 - Use coexists when the facts are clearly unrelated or can both hold. This includes
   different attributes, different scopes, multiple values that can coexist, and separate
   occurrences of an event.
-- Use conflict when the facts are mutually exclusive within the same scope.
+- Use conflict only when one assertion necessarily invalidates the other.
+  If both can be true within their respective scopes, use coexists.
   Examples include an explicit end, a handoff of a role, or incompatible values for a
   single-valued attribute, setting, or current state. A differing value for the same
   single-valued state in the same scope is still a conflict if invalid_at is null for
@@ -74,7 +75,8 @@ identities. A shared name alone is insufficient to establish that they are the s
 
 3. Interpret time within the scope stated by each fact
 
-A historical statement applies only to the period it describes. Similar wording,
+A historical statement applies only to the period it describes.
+Compare values within their stated scope and time range. Similar wording,
 different dates, or recency alone are insufficient to establish a conflict. Determine
 whether an old fact has ended from its own validity interval. The backend computes the
 order of validity periods, evidence coverage, and the actual end time.

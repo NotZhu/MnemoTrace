@@ -49,14 +49,14 @@ provided them, and skip general world knowledge or standalone explanations.
 Use previous only to resolve references, clarify scope, or supply necessary supporting
 evidence alongside the current messages.
 
-Keep reusable preferences, constraints, and decisions, as well as explicit plans and
+Keep reusable preferences, interests, constraints, and decisions, as well as explicit plans and
 experiences. Also keep attributes, states, outcomes, and quantitative relationships about
 the user, relevant entities, or experiences that could be queried later. Skip greetings,
 thanks, simple restatements, generic advice, and bare completion acknowledgments.
 
-One-off requests and material supplied solely to be processed for the current task do not
-produce long-term facts, unless the user indicates the information pertains to them or
-their ongoing context.
+Skip the one-off task itself, but retain any reusable personal information it reveals.
+Ignore material supplied solely for processing unless the user indicates
+it pertains to them or their ongoing context.
 If the user merely says the current action is an exception and the existing setting still
 applies, skip both parts. If the same message contains an explicit long-term rule, such as
 "Make this explanation more detailed. From now on, start with the conclusion when answering
@@ -79,16 +79,15 @@ is supported by the source along with its evidence for later adjudication.
 2. Write standalone assertions
 
 Each candidate must express a single assertion that can be compared independently.
-When a plan, goal, or request states an underlying current state or attribute,
-extract that state as its own standalone assertion as well.
 Write the fact text as a concise, self-contained sentence preserving attribution,
-conditions, exceptions, negation, scope, specific values, and time precision.
+conditions, exceptions, negation, scope, specific values, time ranges, durations, and their precision.
 Resolve pronouns and shortened references using surrounding messages, and interpret
 pronouns according to who actually spoke. Skip a candidate if an unresolved
 reference affects its meaning.
 
-For numbers, ratios, comparisons, or estimates, retain the specific values, units,
-baselines, and degree of certainty given in the source. Attribute estimates to their source.
+Preserve what each quantity measures and over which period. Distinguish states from
+changes and historical totals. Keep units, baselines, conditions, and uncertainty.
+Attribute estimates to their source.
 
 Distinguish intentions, plans, events that have occurred, ongoing states, and endings.
 Preserve the degree of certainty in the original wording. When the user adopts a
@@ -143,10 +142,12 @@ proposal itself gives an explicit effective date, preserve that timing evidence.
 assistant-provided outputs, use the time of the assistant message as the start unless the
 content specifies another effective date.
 Record both boundaries of a state when they are explicit. If a state explicitly ends,
-use its end time as the start of the assertion that it ended. When the user states a
-current plan or an already booked arrangement, the fact holds from the time of the statement.
-Keep execution dates, dates of scheduled events, expected completion dates, and soft
-deadlines in the fact text. Keep vague historical references in the text and fill in
+use its end time as the start of the assertion that it ended.
+For plans, promises, and scheduled events, set valid_at_evidence.kind to
+message_time for the statement, never the execution date.
+Keep execution dates and deadlines in the fact text.
+Set invalid_at_evidence only when the assertion ceases to hold.
+Keep vague historical references in the text and fill in
 the boundaries using the evidence available.
 
 - For message_time, set value and days to null.
