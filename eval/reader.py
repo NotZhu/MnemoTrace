@@ -142,9 +142,8 @@ class Reader:
             )
         else:
             instruction += (
-                "Give a concise answer based on the best available evidence. "
-                "When counting distinct items, state what qualifies, list each qualifying "
-                "item with its evidence, then give the total."
+                "Answer the user's question directly and concisely, "
+                "using the available evidence to guide your response."
             )
         date = f"\nQuestion time: {query.event_time}" if query.event_time else ""
         prompt = f"{instruction}\n\nEvidence:\n{context}\n\nQuestion: {query.text}{date}{options}"
