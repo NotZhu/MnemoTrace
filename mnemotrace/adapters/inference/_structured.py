@@ -168,8 +168,19 @@ def _schema_node(value: object) -> dict[str, object]:
             "required": list(required),
             "additionalProperties": False,
         }
-    if kind == "array" and set(node) == {"type", "items"}:
-        return {"type": "array", "items": _schema_node(node["items"])}
+    if kind == "array":
+        if not {"type", "items"} <= set(node) <= {"type", "items", "maxItems"}:
+            raise ValueError("数组 schema 须声明 items，仅支持可选的 maxItems")
+        array: dict[str, object] = {
+            "type": "array",
+            "items": _schema_node(node["items"]),
+        }
+        if "maxItems" in node:
+            limit = node["maxItems"]
+            if type(limit) is not int or limit < 0:
+                raise ValueError("maxItems 须为非负整数")
+            array["maxItems"] = limit
+        return array
     if kind in _SCALARS and set(node) == {"type"}:
         return dict(node)
     if set(node) == {"enum"} or (kind in _SCALARS and set(node) == {"type", "enum"}):

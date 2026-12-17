@@ -306,11 +306,13 @@ _FACT = _object_schema(
         "source_numbers": {"type": "array", "items": _INT},
         "labels": {
             "type": "array",
+            "maxItems": len(KNOWN_LABELS),
             "items": {"type": "string", "enum": sorted(KNOWN_LABELS)},
         },
         "sensitive": {"type": "boolean"},
         "profile_groups": {
             "type": "array",
+            "maxItems": len(ProfileGroup),
             "items": {
                 "type": "string",
                 "enum": [group.value for group in ProfileGroup],

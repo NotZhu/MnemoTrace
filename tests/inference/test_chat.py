@@ -334,10 +334,38 @@ def test_invalid_strict_output_is_rejected_without_reask(
     asyncio.run(exercise())
 
 
+def test_array_max_items_is_checked_locally() -> None:
+    """上游未遵守长度限制时，本地拒绝超长数组。"""
+    schema = {
+        "type": "object",
+        "properties": {
+            "values": {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+        },
+        "required": ["values"],
+        "additionalProperties": False,
+    }
+    replies = iter(('{"values":[]}', '{"values":["extra"]}'))
+
+    async def exercise() -> None:
+        async with configured_chat(lambda _: chat_response(next(replies))) as llm:
+            assert await llm.complete_json(
+                system="提取", prompt="输入", schema=schema
+            ) == {"values": []}
+            with pytest.raises(InvalidStructuredOutput) as caught:
+                await llm.complete_json(system="提取", prompt="输入", schema=schema)
+            assert caught.value.phase == "schema"
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     "member",
     [
         {"type": "string", "pattern": "a"},
+        {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+        {"type": "array", "items": {"type": "integer"}, "maxItems": -1},
+        {"type": "array", "items": {"type": "integer"}, "maxItems": 1.5},
+        {"type": "array", "items": {"type": "integer"}, "maxItems": True},
         {"anyOf": [{"type": "integer"}, {"type": "string"}]},
     ],
 )

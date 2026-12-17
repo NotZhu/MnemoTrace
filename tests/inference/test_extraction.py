@@ -35,7 +35,7 @@ from mnemotrace.domain.enums import ProfileGroup, Role
 from mnemotrace.domain.ids import MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.values import Label, LiteralValue, Predicate
+from mnemotrace.domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from mnemotrace.ports.inference import (
     CompletionTruncated,
     InferenceInputTooLarge,
@@ -106,6 +106,29 @@ def _fact(**overrides: object) -> dict[str, object]:
         "sensitive": False,
         **overrides,
     }
+
+
+def test_extraction_bounds_enum_arrays_and_deduplicates_at_limit() -> None:
+    """枚举数组最多填满整个取值集合，重复到上限仍只保留一个值。"""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
+        fields = schema["properties"]["facts"]["items"]["properties"]
+        assert fields["labels"]["maxItems"] == len(KNOWN_LABELS)
+        assert fields["profile_groups"]["maxItems"] == len(ProfileGroup)
+        fact = _fact(
+            labels=["user_preferences"] * len(KNOWN_LABELS),
+            profile_groups=["communication_preferences"] * len(ProfileGroup),
+        )
+        return chat_response(json.dumps({"facts": [fact]}))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
+        assert fact.labels == (Label("user_preferences"),)
+        assert fact.profile_groups == (ProfileGroup("communication_preferences"),)
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("mode", ["json_schema", "json_object", "prompt"])
