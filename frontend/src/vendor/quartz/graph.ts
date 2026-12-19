@@ -279,56 +279,101 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       label.alpha = item.labelAlpha
       label.style.fill = id && neighbors.has(node.id) ? palette.foreground : palette.text
     }
+    // 同一对实体的多条可见边合并为单线绘制，关系标签按行纵向错排防重叠（超过 3 条折叠为 +N）。
+    const pairGroups = new Map<string, LinkRenderData[]>()
     for (const item of linkRenderData) {
       const { link, gfx, label } = item
       gfx.visible = !liveOnly || link.record.live
       if (!gfx.visible) { label.visible = false; continue }
-      const active = id === link.source.id || id === link.target.id
-      const ax = (link.source.x ?? 0) + size.width / 2, ay = (link.source.y ?? 0) + size.height / 2
-      const bx = (link.target.x ?? 0) + size.width / 2, by = (link.target.y ?? 0) + size.height / 2
-      const worldDist = Math.hypot(bx - ax, by - ay)
-      const strokeColor = active ? palette.active : palette.link
-      gfx.clear()
-      if (link.source === link.target) gfx.circle(ax, ay - 17, 17)
-      else if (link.record.live) gfx.moveTo(ax, ay).lineTo(bx, by)
-      else dashedLine(gfx, ax, ay, bx, by)
-      gfx.stroke({ width: settings.lineWidth * (active ? 1.45 : 0.9) / transform.k,
-        color: strokeColor, alpha: Math.min(1, item.alpha * (link.record.live ? 1 : 1.25)) })
-      if (settings.showArrows && link.source !== link.target && item.alpha > 0.18) {
-        const dx = bx - ax, dy = by - ay
-        const targetRadius = link.target.radius * settings.nodeScale + 3.5 / transform.k
-        if (worldDist > targetRadius + 8 / transform.k) {
-          const ux = dx / worldDist, uy = dy / worldDist
-          const tipX = bx - ux * targetRadius, tipY = by - uy * targetRadius
-          const arrowSize = (active ? 5.5 : 4.2) / transform.k
-          gfx.moveTo(tipX, tipY)
-            .lineTo(tipX - ux * arrowSize - uy * arrowSize * 0.55, tipY - uy * arrowSize + ux * arrowSize * 0.55)
-            .lineTo(tipX - ux * arrowSize + uy * arrowSize * 0.55, tipY - uy * arrowSize - ux * arrowSize * 0.55)
-            .closePath()
-            .fill({ color: strokeColor, alpha: Math.min(1, item.alpha * 1.15) })
+      const a = link.source.id, b = link.target.id
+      const pairKey = a < b ? `${a}\0${b}` : `${b}\0${a}`
+      let group = pairGroups.get(pairKey)
+      if (!group) { group = []; pairGroups.set(pairKey, group) }
+      group.push(item)
+    }
+
+    for (const group of pairGroups.values()) {
+      const primary = group.find((entry) => entry.link.record.live) ?? group[0]!
+      const drawnDirections = new Set<string>()
+      const labelSlots: Array<{ item: LinkRenderData; text: string; alpha: number; active: boolean }> = []
+      const seenPredicates = new Set<string>()
+
+      for (const item of group) {
+        const { link, gfx, label } = item
+        const active = id === link.source.id || id === link.target.id
+        const ax = (link.source.x ?? 0) + size.width / 2, ay = (link.source.y ?? 0) + size.height / 2
+        const bx = (link.target.x ?? 0) + size.width / 2, by = (link.target.y ?? 0) + size.height / 2
+        const worldDist = Math.hypot(bx - ax, by - ay)
+        const strokeColor = active ? palette.active : palette.link
+        gfx.clear()
+
+        if (item === primary) {
+          if (link.source === link.target) gfx.circle(ax, ay - 17, 17)
+          else if (link.record.live) gfx.moveTo(ax, ay).lineTo(bx, by)
+          else dashedLine(gfx, ax, ay, bx, by)
+          gfx.stroke({ width: settings.lineWidth * (active ? 1.45 : 0.9) / transform.k,
+            color: strokeColor, alpha: Math.min(1, item.alpha * (link.record.live ? 1 : 1.25)) })
+        }
+
+        const dirKey = `${link.source.id}\0${link.target.id}`
+        if (settings.showArrows && link.source !== link.target && item.alpha > 0.18 && !drawnDirections.has(dirKey)) {
+          drawnDirections.add(dirKey)
+          const dx = bx - ax, dy = by - ay
+          const targetRadius = link.target.radius * settings.nodeScale + 3.5 / transform.k
+          if (worldDist > targetRadius + 8 / transform.k) {
+            const ux = dx / worldDist, uy = dy / worldDist
+            const tipX = bx - ux * targetRadius, tipY = by - uy * targetRadius
+            const arrowSize = (active ? 5.5 : 4.2) / transform.k
+            gfx.moveTo(tipX, tipY)
+              .lineTo(tipX - ux * arrowSize - uy * arrowSize * 0.55, tipY - uy * arrowSize + ux * arrowSize * 0.55)
+              .lineTo(tipX - ux * arrowSize + uy * arrowSize * 0.55, tipY - uy * arrowSize - ux * arrowSize * 0.55)
+              .closePath()
+              .fill({ color: strokeColor, alpha: Math.min(1, item.alpha * 1.15) })
+          }
+        }
+
+        // 关系谓词按缩放比例平滑淡入，并按屏幕边长防重叠；聚焦边更早显现。
+        const screenDist = link.source === link.target ? 120 : worldDist * transform.k
+        const spaceFade = Math.max(0, Math.min(1, (screenDist - 68) / 47))
+        let relFade = 0
+        if (settings.showRelations) {
+          relFade = Math.max(0, Math.min(1, (transform.k - 0.55) / 0.35)) * (active ? 1 : spaceFade)
+        } else if (active) {
+          relFade = Math.max(0, Math.min(0.92, (transform.k - 0.85) / 0.4)) * spaceFade
+        } else if (!id) {
+          relFade = Math.max(0, Math.min(0.7, (transform.k - 1.25) / 0.6)) * spaceFade
+        }
+        const labelAlpha = relFade * (active ? 1 : Math.min(1, item.alpha * 2.2))
+        label.visible = false
+        if (labelAlpha > 0.03 && !seenPredicates.has(link.record.predicate)) {
+          seenPredicates.add(link.record.predicate)
+          labelSlots.push({ item, text: link.record.predicate, alpha: labelAlpha, active })
         }
       }
-      // 关系谓词按缩放比例平滑淡入，并按屏幕边长防重叠；聚焦边更早显现。
-      const screenDist = link.source === link.target ? 120 : worldDist * transform.k
-      const spaceFade = Math.max(0, Math.min(1, (screenDist - 68) / 47))
-      let relFade = 0
-      if (settings.showRelations) {
-        relFade = Math.max(0, Math.min(1, (transform.k - 0.55) / 0.35)) * (active ? 1 : spaceFade)
-      } else if (active) {
-        relFade = Math.max(0, Math.min(0.92, (transform.k - 0.85) / 0.4)) * spaceFade
-      } else if (!id) {
-        relFade = Math.max(0, Math.min(0.7, (transform.k - 1.25) / 0.6)) * spaceFade
-      }
-      const labelAlpha = relFade * (active ? 1 : Math.min(1, item.alpha * 2.2))
-      label.visible = labelAlpha > 0.03
-      if (label.visible) {
-        label.position.set(
-          link.source === link.target ? ax : (ax + bx) / 2,
-          link.source === link.target ? ay - 36 : (ay + by) / 2 - 6 / transform.k,
-        )
+
+      if (!labelSlots.length) continue
+      const refLink = primary.link
+      const ax = (refLink.source.x ?? 0) + size.width / 2, ay = (refLink.source.y ?? 0) + size.height / 2
+      const bx = (refLink.target.x ?? 0) + size.width / 2, by = (refLink.target.y ?? 0) + size.height / 2
+      const midX = refLink.source === refLink.target ? ax : (ax + bx) / 2
+      const midY = refLink.source === refLink.target ? ay - 36 : (ay + by) / 2
+      const total = labelSlots.length
+      const visibleCount = total > 3 ? 3 : total
+      const lineStep = 15 / transform.k
+
+      for (let i = 0; i < visibleCount; i++) {
+        const slot = labelSlots[i]!
+        const label = slot.item.label
+        const text = total > 3 && i === 2 ? `+${total - 2}` : slot.text
+        if (label.text !== text) label.text = text
+        label.visible = true
+        const y = visibleCount === 1
+          ? (refLink.source === refLink.target ? midY : midY - 6 / transform.k)
+          : midY + (i - (visibleCount - 1) / 2) * lineStep + 5.5 / transform.k
+        label.position.set(midX, y)
         label.scale.set(1 / transform.k)
-        label.alpha = labelAlpha
-        label.style.fill = active ? palette.active : palette.text
+        label.alpha = slot.alpha
+        label.style.fill = slot.active ? palette.active : palette.text
       }
     }
     app.renderer.render(stage)
