@@ -113,7 +113,7 @@ class _Scope:
                 (self.space.id.value, session.value),
             ).fetchone()
 
-    def make_due(self) -> None:
+    def make_due(self, session: SessionId = SESSION) -> None:
         with psycopg.connect(self.database.admin) as conn:
             conn.execute(
                 """
@@ -122,7 +122,7 @@ class _Scope:
                     lease_until = CASE WHEN status = 'running' THEN clock_timestamp() END
                 WHERE space_id = %s AND session_id = %s AND status IN ('queued', 'running')
                 """,
-                (self.space.id.value, SESSION.value),
+                (self.space.id.value, session.value),
             )
 
     def remaining_wait(self) -> float:
@@ -160,7 +160,7 @@ async def _scope(
                 await storage.delete_space(target.id)
 
 
-def test_append_threshold_uses_session_rows_and_includes_writes_without_facts(
+def test_first_eligible_message_sets_deadline_for_all_appends_including_zero_facts(
     database: PgDatabase,
 ) -> None:
     async def exercise() -> None:
@@ -190,6 +190,10 @@ def test_append_threshold_uses_session_rows_and_includes_writes_without_facts(
                 ids=UuidGenerator(),
             )
             await remember.remember((MessageInput("user", "18"),), session_id=SESSION)
+            pending = scope.state()
+            assert pending is not None and pending[3] == first[3]
+            assert await scope.queue.claim() is ClaimOutcome.EMPTY
+            scope.make_due()
             assert await scope.runner(model).run_once()
             assert model.prompts == [
                 {
@@ -264,6 +268,7 @@ def test_remember_reads_only_enabled_nonempty_summary_in_the_same_session(
     async def exercise() -> None:
         async with _scope(database) as scope, _scope(database) as other:
             await scope.append(*range(1, 19))
+            scope.make_due()
             model = _Model()
             assert await scope.runner(model).run_once()
             remember = Remember(
@@ -307,6 +312,7 @@ def test_append_during_generation_has_own_deadline_after_current_target(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(18))
+            scope.make_due()
             model = _Model(blocked=True)
             async with asyncio.TaskGroup() as tasks:
                 running = tasks.create_task(scope.runner(model).run_once())
@@ -316,6 +322,8 @@ def test_append_during_generation_has_own_deadline_after_current_target(
                     in_flight = scope.state()
                     assert in_flight is not None and in_flight[0] == "running"
                     assert in_flight[4] is not None
+                    await scope.append(*range(19, 26))
+                    assert scope.state() == in_flight
                 finally:
                     model.release.set()
             assert running.result()
@@ -333,7 +341,9 @@ def test_append_during_generation_has_own_deadline_after_current_target(
             assert not await scope.runner(model).run_once()
             scope.make_due()
             assert await scope.runner(model).run_once()
-            assert model.prompts[2]["messages"] == [{"role": "user", "content": "8"}]
+            assert model.prompts[2]["messages"] == [
+                {"role": "user", "content": str(i)} for i in range(8, 16)
+            ]
 
     run(exercise())
 
@@ -344,6 +354,9 @@ def test_expired_lease_can_be_reclaimed_without_overwriting_summary(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            assert 55 < scope.remaining_wait() <= 60
+            assert await scope.queue.claim() is ClaimOutcome.EMPTY
+            scope.make_due()
             first = await scope.queue.claim()
             assert isinstance(first, ClaimedSessionSummary) and first.attempt == 1
             assert await scope.queue.claim() is ClaimOutcome.EMPTY
@@ -379,10 +392,12 @@ def test_retries_keep_last_good_summary_and_only_new_append_restarts_failure(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             assert await scope.runner(_Model()).run_once()
             initial = scope.state()
             assert initial is not None
             await scope.append(*range(19, 27))
+            scope.make_due()
             timed_out = _Model(failure=TimeoutError())
             runner = scope.runner(timed_out)
             for attempt, delay in enumerate((5, 10), 1):
@@ -410,6 +425,8 @@ def test_retries_keep_last_good_summary_and_only_new_append_restarts_failure(
             assert not await runner.run_once()
 
             await scope.append(28)
+            assert not await scope.runner(_Model()).run_once()
+            scope.make_due()
             refused = _Model(failure=CompletionRefused())
             assert await scope.runner(refused).run_once()
             terminal = scope.state()
@@ -426,6 +443,7 @@ def test_exhausted_summary_settlement_leaves_other_sessions_ready(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 job = await scope.queue.claim()
                 assert isinstance(job, ClaimedSessionSummary) and job.attempt == attempt
@@ -435,6 +453,7 @@ def test_exhausted_summary_settlement_leaves_other_sessions_ready(
             async with scope.storage.session(scope.space.id, write=True) as writer:
                 await writer.register_session(second)
             await scope.append(*range(1, 19), session=second)
+            scope.make_due(second)
 
             assert await scope.queue.claim() is ClaimOutcome.SETTLED
             failed = scope.state()
@@ -453,10 +472,12 @@ def test_toggle_cancels_old_lease_even_if_enabled_again(database: PgDatabase) ->
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             assert await scope.runner(_Model()).run_once()
             saved = scope.state()
             assert saved is not None
             await scope.append(*range(19, 27))
+            scope.make_due()
             blocked = _Model(blocked=True)
             async with asyncio.TaskGroup() as tasks:
                 old = tasks.create_task(scope.runner(blocked).run_once())
@@ -476,6 +497,7 @@ def test_toggle_cancels_old_lease_even_if_enabled_again(database: PgDatabase) ->
             assert old.result()
             assert scope.state() == queued
             resumed = _Model()
+            scope.make_due()
             assert await scope.runner(resumed).run_once()
             assert resumed.prompts == [
                 {
@@ -496,8 +518,10 @@ def test_erasure_deletes_summary_and_invalidates_paused_worker(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             assert await scope.runner(_Model()).run_once()
             await scope.append(*range(19, 27))
+            scope.make_due()
             blocked = _Model(blocked=True)
             async with asyncio.TaskGroup() as tasks:
                 running = tasks.create_task(scope.runner(blocked).run_once())
@@ -534,6 +558,7 @@ def test_commit_outcome_is_resolved_from_original_lease(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             original = pg_storage._session_transaction
 
             @asynccontextmanager
@@ -577,6 +602,7 @@ def test_erasure_generation_change_discards_result_with_active_lease(
                 await writer.register_session(separate)
             await scope.append(1, session=separate)
             await scope.append(*range(1, 19))
+            scope.make_due()
             blocked = _Model(blocked=True)
             async with asyncio.TaskGroup() as tasks:
                 running = tasks.create_task(scope.runner(blocked).run_once())
@@ -604,6 +630,7 @@ def test_worker_consumes_persisted_summary_after_startup(
     async def exercise() -> None:
         async with _scope(database) as scope:
             await scope.append(*range(1, 19))
+            scope.make_due()
             model = _Model()
 
             @asynccontextmanager
@@ -666,6 +693,8 @@ def test_worker_summarizes_different_sessions_concurrently(
                 await writer.register_session(second)
             await scope.append(*range(1, 19))
             await scope.append(*range(21, 39), session=second)
+            scope.make_due()
+            scope.make_due(second)
 
             stopping = asyncio.Event()
             async with asyncio.TaskGroup() as tasks:
