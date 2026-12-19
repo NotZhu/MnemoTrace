@@ -386,11 +386,11 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     },
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react',
-      './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui'],
+      './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui', './BrandLogo'],
   }).outputFiles[0].text
   const Routes = () => null, Route = () => null, Navigate = () => null, Dashboard = () => null
   const useLocation = () => ({ pathname: '/dashboard' }), useNavigate = () => () => {}
-  const BrainCircuit = () => null
+  const BrandLogo = () => null
   let epoch = 1
   let consoleSessionId = 's1'
   const mod = { exports: {} }
@@ -404,8 +404,9 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
       if (name === './components/ui') return { Button() {} }
       if (name === './pages/Dashboard') return Dashboard
       if (name === './ui') return { cx: (...parts) => parts.filter(Boolean).join(' ') }
+      if (name === './BrandLogo') return { BrandLogo }
       if (name === 'lucide-react') {
-        return new Proxy({ BrainCircuit }, { get: (icons, icon) => icons[icon] ?? (() => null) })
+        return new Proxy({}, { get: () => () => null })
       }
       if (name === './components/Layout' || name.startsWith('./pages/')) {
         return new Proxy(() => null, { get: () => () => null })
@@ -451,7 +452,7 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     ['/settings', '空间设置'],
   ])
   const logoStyle = tree => {
-    const logos = tree.filter(node => node.type === BrainCircuit)
+    const logos = tree.filter(node => node.type === BrandLogo)
     assert.equal(logos.length, 1)
     return tree.find(node => node.props?.children === logos[0]).props.className
   }

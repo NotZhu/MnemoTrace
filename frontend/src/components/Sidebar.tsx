@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
-  BrainCircuit,
   Clock,
   Database,
   LayoutDashboard,
@@ -13,6 +12,7 @@ import {
 
 import { copy as t } from '../lib/copy'
 import type { Copy } from '../lib/copy'
+import { BrandLogo } from './BrandLogo'
 import { cx } from './ui'
 
 const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard }> = [
@@ -103,7 +103,7 @@ export function Sidebar({
                 />
               )}
               <span aria-hidden="true" className="pointer-events-none peer-hover:invisible peer-focus-visible:invisible">
-                <BrainCircuit className="h-6 w-6" strokeWidth={1.5} />
+                <BrandLogo className="h-6 w-6" />
               </span>
               {showExpandToggle && (
                 <span aria-hidden="true" className="pointer-events-none invisible absolute inset-0 grid place-items-center text-foreground peer-hover:visible peer-focus-visible:visible">
@@ -193,7 +193,7 @@ export function Brand() {
   return (
     <div className="flex items-center gap-2.5">
       <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan" aria-hidden="true">
-        <BrainCircuit className="h-6 w-6" strokeWidth={1.5} />
+        <BrandLogo className="h-6 w-6" />
       </span>
       <div className="text-base font-medium leading-none text-brand-cyan">{t.meta.brand}</div>
     </div>

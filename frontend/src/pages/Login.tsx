@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BrainCircuit, Eye, EyeOff, KeyRound, X } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, X } from 'lucide-react'
 
+import { BrandLogo } from '../components/BrandLogo'
 import { Button } from '../components/ui'
 import { ThemeToggle } from '../components/ThemeToggle'
 
@@ -108,7 +109,7 @@ export default function Login() {
           <LoginMemoryGraph feedback={graphFeedback} verifying={isVerifying} />
           <div className="login-brand">
             <span className="login-memory-icon" aria-hidden="true">
-              <BrainCircuit />
+              <BrandLogo />
             </span>
             <div>
               <div className="login-brand-name">{t.meta.brand}</div>
