@@ -101,6 +101,7 @@ def test_sixth_history_waits_and_answers_overlap_ingest(
         history: tuple[Session, ...],
         *,
         on_created: Callable[[ResourceId], None],
+        on_write: Callable[[str, object], None],
         stop_requested: Callable[[], bool],
     ) -> PreparedSpace:
         number = int(history[0].id)
@@ -422,7 +423,9 @@ def test_interrupt_finishes_accepted_write_without_submitting_next_batch(
             execute(store, dataset, runner.reader_for(config), client)
         assert calls == ["remember", "succeeded", "delete"]
         assert store.active() == set()
-        assert not any(event["stage"] == "ingest" for event in store.events())
+        assert [
+            event["kind"] for event in store.events() if event["stage"] == "ingest"
+        ] == ["write_accepted", "write_succeeded"]
 
 
 def test_interrupt_waits_for_inflight_work_before_final_cleanup(
@@ -452,6 +455,7 @@ def test_interrupt_waits_for_inflight_work_before_final_cleanup(
         history: tuple[Session, ...],
         *,
         on_created: Callable[[ResourceId], None],
+        on_write: Callable[[str, object], None],
         stop_requested: Callable[[], bool],
     ) -> PreparedSpace:
         number = int(history[0].id)

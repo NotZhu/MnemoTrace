@@ -558,10 +558,23 @@ class Store:
             is not None
         )
 
-    def events(self) -> Iterator[Event]:
+    def import_write_events(self, events: Iterable[tuple[str, str, Record]]) -> None:
+        """在运行目录锁内流式导入，任一文件解析或写入失败时回滚整批。"""
+        with self._db:
+            for history, kind, record in events:
+                self._insert_event(
+                    "mnemotrace", history, "ingest", kind, record.model_dump_json()
+                )
+
+    def events(self, *, writes_only: bool = False) -> Iterator[Event]:
         """按提交顺序读取事件。"""
+        query = "SELECT sequence, backend, subject, stage, kind, value FROM events"
+        if writes_only:
+            query += (
+                " WHERE backend='mnemotrace' AND stage='ingest' AND kind GLOB 'write_*'"
+            )
         for seq, backend, subject, stage, kind, value in self._db.execute(
-            "SELECT sequence, backend, subject, stage, kind, value FROM events ORDER BY sequence"
+            query + " ORDER BY sequence"
         ):
             yield {
                 "sequence": seq,

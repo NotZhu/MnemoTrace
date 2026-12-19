@@ -3,6 +3,7 @@
 import argparse
 import json
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -16,6 +17,7 @@ from .mnemotrace import MnemoTrace
 from .reader import Reader
 from .results.artifacts import Store
 from .results.bundle import export_bundle, validate_bundle
+from .results.import_usage import import_usage
 from .results.report import build_report
 from .runner import (
     execute,
@@ -42,9 +44,13 @@ def _arguments() -> argparse.Namespace:
                 default=True,
                 help="默认保留已完成写入的评测空间，可用 --no-keep-spaces 自动清理",
             )
-    for name in ("resume", "report", "cleanup", "export"):
+    for name in ("resume", "report", "cleanup", "export", "import-usage"):
         command = sub.add_parser(name)
         command.add_argument("--run-dir", required=True, type=Path)
+        if name == "import-usage":
+            command.add_argument(
+                "--usage-file", required=True, type=Path, action="append"
+            )
         if name == "resume":
             command.add_argument("--from-stage", choices=("answer", "score"))
             command.add_argument("--config", type=Path)
@@ -129,6 +135,11 @@ def _existing_run(args: argparse.Namespace) -> int:
     if directory.parent != _RUNS.resolve():
         raise ValueError("运行目录须位于本仓库的 .artifacts/eval 下")
     with Store.open(directory) as store:
+        if args.command == "import-usage":
+            stats = import_usage(store, args.usage_file)
+            store.write_json("report.json", build_report(store))
+            print(json.dumps(asdict(stats)))
+            return 0
         if args.command == "export":
             bundle, result = export_bundle(store)
             if bundle is None:

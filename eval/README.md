@@ -1,6 +1,6 @@
 # MnemoTrace 评测与复现指南
 
-本指南面向运行评测、复核结果或发布评测记录的维护者。评测覆盖 LongMemEval_S、LoCoMo 和 PersonaMem v2，报告问答正确率、适用的检索与证据覆盖指标、各阶段时延，以及回答和裁判模型的用量与估算费用。
+本指南面向运行评测、复核结果或发布评测记录的维护者。评测覆盖 LongMemEval_S、LoCoMo 和 PersonaMem v2，报告问答正确率、适用的检索与证据覆盖指标、各阶段时延，以及回答和裁判模型的用量与估算费用。要统计写入和嵌入费用，请在运行前[启动评测 Worker](#写入用量与费用)。
 
 正式评测在同一次运行中比较 MnemoTrace、全文输入和原文 BM25。运行清单记录题目清单、数据版本、评测协议、模型配置和源码指纹。公开发布前，用 `export` 生成公开包，再用 `validate --for-publication` 核验包内数据、全量覆盖、逐题评分、空间清理状态和源码版本。
 
@@ -59,7 +59,8 @@ MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`
 | `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
 | `answer_score_queue_capacity` | 等待答评的题数，默认 10。每份历史先提交已返回的召回结果，队列满时等待空位再派发答评。 |
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
-| 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。各模型段的输入、输出价格（input_usd_per_million 和 output_usd_per_million）须同时填写或同时省略，单位为美元/百万 token。省略时费用未知，均为零表示免费。 |
+| 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判模型的 `input_usd_per_million` 和 `output_usd_per_million` 须同时填写或同时省略。价格单位为美元/百万 token，省略时费用未知，零表示免费。 |
+| 写入价格 | `[mnemotrace]` 的 `write_input_usd_per_million` 和 `write_output_usd_per_million` 成对填写或省略。`embedding_input_usd_per_million` 单独设置。价格须为有限非负数，随运行清单冻结。 |
 
 ### 可选的来源原文
 
@@ -99,8 +100,29 @@ LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金�
 ### 时延、费用与失败
 
 - 报告给出各阶段的样本数及 p50、p95 时延，单位为秒。`query_to_answer` 按同题召回和回答耗时之和计算。
-- 回答和裁判费用按 `events.jsonl` 中已返回的 token 用量和配置价格估算，包含重跑及无效响应。用量不完整时，总费用留空，`measured_cost_usd` 记录可估算的部分。写入和嵌入费用字段留空。
+- 回答和裁判费用按 `events.jsonl` 中已返回的 token 用量和配置价格估算，包含重跑及无效响应。用量不完整时，总费用留空，`measured_cost_usd` 记录可估算的部分。
 - `historical_stage_failures` 按对照组和阶段累计失败，包含续跑前已记录的失败。
+
+### 写入用量与费用
+
+此步骤可选。使用普通 Worker 时照常评测问答和检索，写入费用为 `null`。需要计费时，在独立评测实例上沿用服务的数据库和模型环境配置，用下列入口启动所有消费写入队列的 Worker。不要让普通 Worker 同时领取这些任务。每个进程和每次重启使用新文件，已有文件不会被覆盖。
+
+```sh
+uv run --locked python -m eval.worker --usage-file .artifacts/eval-usage/worker-01.jsonl
+```
+
+可附加原 Worker 的并发和就绪探针参数。在另一终端执行 `run` 或 `resume`。等写入结束后正常停止评测 Worker，让它写入请求计数与采集错误数，再导入文件。多个文件重复传入 `--usage-file`。远程 Worker 的文件需先复制到运行评测命令的机器。
+
+```sh
+uv run --locked python -m eval import-usage --run-dir ".artifacts/eval/<run_id>" --usage-file .artifacts/eval-usage/worker-01.jsonl
+```
+
+命令离线更新 SQLite 和 `report.json`，输出新增请求数、重复数、未匹配数、新增请求中缺失用量的数量及不完整文件数。按本次已受理任务的 `operation_id` 关联写入，以 `attempt_id` 去重。重复导入不会重计，同一请求内容冲突或记录格式无效会回滚整批。续跑后导入新增文件，再运行 `report` 或 `export` 刷新快照。Worker 文件只包含计量字段和文件尾统计，核对导入结果后可清理，公开包从 `events.jsonl` 重算。
+
+- `write_usage` 和 `embedding_usage` 分别汇总写入模型和嵌入请求。计入失败、纠错、传输重试以及重新写入产生的实际请求，排除召回、画像和摘要。嵌入只计输入。请求耗时有并发重叠，端到端写入时延仍取整段历史的 `ingest` 耗时。
+- `write_coverage` 列出受理、成功、失败、未确认和已匹配任务数及缺失用量请求数。回执有事实变更却没有对应嵌入记录的任务计入 `missing_embedding_operations`，补齐文件后重算。仅保存原文的任务可以没有嵌入请求。
+- `write_and_embedding_cost_usd` 为两类费用之和。`write_cost_per_1000_messages_usd` 用总费用乘以 1000 再除以成功写入的消息数。幂等重放按任务去重，共享历史不按题目重复计数。分母为零时单位费用留空。
+- 缺少必要用量、价格或任务关联，任务终态未确认，模型名与清单不符，或采集文件不完整时，总费用留空。`measured_write_and_embedding_cost_usd` 保留可估算部分。仅对已采集的请求和可观测的计费项估价，不能识别完全未提供的 Worker 文件中的全部漏记，也不代表服务商账单。费用缺失不影响问答评分。
 
 ## 产物与发布校验
 

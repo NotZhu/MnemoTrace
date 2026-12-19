@@ -4,7 +4,7 @@ import os
 import tomllib
 import warnings
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_validator
@@ -90,15 +90,30 @@ class ReaderSettings(ModelSettings):
         return self
 
 
+_Price = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
+
+
 class MemorySettings(Record):
     """标识独立评测实例及其写入和嵌入模型版本。"""
 
     version: str = Field(min_length=1)
     write_model: str = Field(min_length=1)
     embedding_model: str = Field(min_length=1)
+    write_input_usd_per_million: _Price | None = None
+    write_output_usd_per_million: _Price | None = None
+    embedding_input_usd_per_million: _Price | None = None
     include_source_messages: bool = Field(default=False, strict=True)
     source_top_k: int = Field(default=3, strict=True, ge=1, le=MAX_TOP_K)
     source_max_tokens: int = Field(default=1536, strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def validate_write_prices(self) -> Self:
+        """写入模型输入和输出须同时提供价格，嵌入单独计价。"""
+        if (self.write_input_usd_per_million is None) != (
+            self.write_output_usd_per_million is None
+        ):
+            raise ValueError("写入模型输入和输出价格须同时填写或同时省略")
+        return self
 
 
 class Model(Endpoint, ModelSettings):

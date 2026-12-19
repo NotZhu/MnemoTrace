@@ -33,6 +33,7 @@ from .artifacts import (
     RetainedSpace,
 )
 from .provenance import committed_fingerprint
+from .write_usage import WriteMetrics
 
 
 class ReportSource(Protocol):
@@ -101,6 +102,7 @@ class _Usage:
 
 @dataclass
 class _BackendMetrics:
+    writes: WriteMetrics | None = None
     categories: dict[str, list[bool]] = field(default_factory=lambda: defaultdict(list))
     qa_results: list[bool] = field(default_factory=list)
     abstentions: list[bool] = field(default_factory=list)
@@ -146,6 +148,8 @@ def build_report(source: ReportSource) -> dict[str, object]:
     groups: dict[str, _BackendMetrics] = {
         name: _BackendMetrics(retrieval_eligible=eligible) for name in config.backends
     }
+    if "mnemotrace" in groups and config.mnemotrace is not None:
+        groups["mnemotrace"].writes = WriteMetrics(config.mnemotrace)
     event_failures = _summarize_events(source, questions, groups, errors)
     _recompute_questions(source, config, questions, groups, errors)
 
@@ -208,11 +212,22 @@ def _summarize_events(
     errors: list[str],
 ) -> Counter[str]:
     failures: Counter[str] = Counter()
+    histories = {case.history_id for case in questions.values()}
     for event in source.events():
         name = event["backend"]
         stage = event["stage"]
         kind = event["kind"]
-        if kind == "failed":
+        if kind.startswith("write_"):
+            metrics = groups.get(name)
+            if (
+                metrics is None
+                or metrics.writes is None
+                or stage != "ingest"
+                or event["subject"] not in histories
+            ):
+                raise EvaluationError("写入用量事件超出评测范围")
+            metrics.writes.add(event)
+        elif kind == "failed":
             failures[f"{name}:{stage}"] += 1
         elif kind == "succeeded" and stage == "ingest":
             value = event["value"]
@@ -420,6 +435,8 @@ def _group_summary(
         "judge_usage": group.judge.summary(config.judge),
         "write_and_embedding_cost_usd": None,
     }
+    if group.writes is not None:
+        summary.update(group.writes.summary())
     if definition.group_details is not None:
         _merge_report_details(
             summary,

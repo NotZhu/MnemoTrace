@@ -22,6 +22,31 @@ def test_requires_both_prices(config: Config, section: str, price: str) -> None:
     Config.model_validate(values)
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "write_input_usd_per_million",
+        "write_output_usd_per_million",
+        "embedding_input_usd_per_million",
+    ],
+)
+def test_write_prices(config: Config, key: str) -> None:
+    data = config.model_dump(exclude_none=True)
+    prices = data["mnemotrace"]
+    prices[key] = 0
+    if key.startswith("write"):
+        with pytest.raises(ValidationError, match="须同时填写或同时省略"):
+            Config.model_validate(data)
+    else:
+        Config.model_validate(data)
+    prices.update(write_input_usd_per_million=0, write_output_usd_per_million=0)
+    Config.model_validate(data)
+    for invalid in (-1, float("inf"), float("nan"), True, "0"):
+        prices[key] = invalid
+        with pytest.raises(ValidationError):
+            Config.model_validate(data)
+
+
 def test_example_keeps_defaults_without_warning() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")

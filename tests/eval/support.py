@@ -100,6 +100,10 @@ class FakeEvalApi:
             self.deleted.append(path)
             del self.spaces[space_id]
             return httpx.Response(204)
+        # 重建空间会产生新任务，同一空间的受理重试仍返回同一个 ID。
+        operation_id = {SECOND_SPACE_ID: "8" * 32, THIRD_SPACE_ID: "9" * 32}.get(
+            path.split("/")[3], OPERATION_ID
+        )
         if path.endswith("/remember"):
             self.remember_keys.append(request.headers["Idempotency-Key"])
             assert body == {
@@ -113,17 +117,17 @@ class FakeEvalApi:
             return httpx.Response(
                 202,
                 json={
-                    "operation_id": OPERATION_ID,
+                    "operation_id": operation_id,
                     "session_id": "session-1",
                     "status": "queued",
                 },
             )
-        if path.endswith(f"/operations/{OPERATION_ID}"):
+        if path.endswith(f"/operations/{operation_id}"):
             if self.fail_write:
                 return httpx.Response(
                     200,
                     json={
-                        "operation_id": OPERATION_ID,
+                        "operation_id": operation_id,
                         "session_id": "session-1",
                         "status": "failed",
                     },
@@ -131,7 +135,7 @@ class FakeEvalApi:
             return httpx.Response(
                 200,
                 json={
-                    "operation_id": OPERATION_ID,
+                    "operation_id": operation_id,
                     "session_id": "session-1",
                     "status": "succeeded",
                     "message_ids": [MESSAGE_ID],

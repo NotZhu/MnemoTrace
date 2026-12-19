@@ -160,6 +160,16 @@ def test_write_polling_deadline(
     ):
         execute(store, dataset, reader_for(config), client)
         assert tuple(poll_times) == polls
+        writes = [e for e in store.events() if e["kind"].startswith("write_")]
+        assert [e["kind"] for e in writes] == [
+            "write_accepted",
+            "write_succeeded" if succeeded else "write_unresolved",
+        ]
+        if not succeeded:
+            assert writes[-1]["value"] == {
+                "operation_id": OPERATION_ID,
+                "reason": "timeout",
+            }
         assert poll_timeouts == [
             {
                 "connect": min(0.75, cap),
@@ -372,6 +382,12 @@ def test_keep_spaces_reclaims_incomplete_history_before_retry(
         api.fail_write = False
         execute(store, dataset, reader, client)
         result = build_report(store)
+        assert isinstance(result["backends"], dict)
+        metrics = result["backends"]["mnemotrace"]
+        assert metrics["write_coverage"]["accepted_operations"] == 2
+        assert metrics["write_coverage"]["successful_messages"] == 1
+        assert metrics["write_coverage"]["failed_operations"] == 1
+        assert metrics["write_and_embedding_cost_usd"] is None
         assert result["complete"] is True
         assert result["retained_spaces"] == [
             {
@@ -566,6 +582,7 @@ def test_ingest_session_ids_and_exact_request_budget(config: Config) -> None:
             scoped_name("a" * 32, "history"),
             history,
             on_created=lambda _: None,
+            on_write=lambda *_: None,
             stop_requested=lambda: False,
         )
     assert prepared is not None

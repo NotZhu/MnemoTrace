@@ -14,7 +14,8 @@ from eval.benchmarks.data import Dataset
 from eval.config import Config, ReaderModel
 from eval.results import report
 from eval.results.artifacts import Manifest, Store
-from tests.eval.support import FakeEvalApi, execute, make_manifest
+from eval.usage import CaptureEnd, WriteCall
+from tests.eval.support import OPERATION_ID, FakeEvalApi, execute, make_manifest
 
 
 @pytest.fixture
@@ -25,7 +26,12 @@ def completed_run(
     config = config.model_copy(
         update={
             "mnemotrace": config.mnemotrace.model_copy(
-                update={"include_source_messages": True}
+                update={
+                    "include_source_messages": True,
+                    "write_input_usd_per_million": 1.0,
+                    "write_output_usd_per_million": 2.0,
+                    "embedding_input_usd_per_million": 0.1,
+                }
             )
         }
     )
@@ -74,6 +80,56 @@ def _refresh_digest(directory: Path, name: str, records: int) -> None:
         "records": records,
     }
     path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def test_import_and_recompute_write_cost_from_public_events(
+    completed_run: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """导入不访问服务，公开包不依赖本地 Worker 文件或 SQLite。"""
+    monkeypatch.setattr(httpx, "Client", lambda **_: pytest.fail("离线命令访问服务"))
+    args = ["eval", "import-usage", "--run-dir", str(completed_run)]
+    for i, model in enumerate(["writer", "embedder"]):
+        path = tmp_path / f"private-worker-{i}.jsonl"
+        call = WriteCall(
+            operation_id=OPERATION_ID,
+            attempt_id=f"{i:032x}",
+            model=model,
+            mode="json_object" if i == 0 else "embedding",
+            prompt_tokens=10,
+            completion_tokens=2 if i == 0 else None,
+            elapsed_ms=1,
+            outcome="ok",
+        )
+        path.write_text(
+            call.model_dump_json()
+            + "\n"
+            + CaptureEnd(requests=1, errors=0).model_dump_json()
+            + "\n",
+            encoding="utf-8",
+        )
+        args.extend(["--usage-file", str(path)])
+    monkeypatch.setattr("sys.argv", args)
+    assert cli.main() == 0
+    assert json.loads(capsys.readouterr().out)["imported"] == 2
+    local = json.loads((completed_run / "report.json").read_bytes())
+    assert local["backends"]["mnemotrace"][
+        "write_and_embedding_cost_usd"
+    ] == pytest.approx(15e-6)
+    assert cli.main() == 0
+    assert json.loads(capsys.readouterr().out)["duplicates"] == 2
+    monkeypatch.setattr("sys.argv", ["eval", "export", "--run-dir", str(completed_run)])
+    assert cli.main() == 0
+    bundle = Path(capsys.readouterr().out.strip().split("=", 1)[1])
+    assert b"private-worker" not in (bundle / "events.jsonl").read_bytes()
+    monkeypatch.setattr(Store, "open", lambda _: pytest.fail("离线校验访问 SQLite"))
+    monkeypatch.setattr(
+        "sys.argv", ["eval", "validate", "--for-publication", str(bundle)]
+    )
+    assert cli.main() == 0
+    assert json.loads(capsys.readouterr().out) == local
 
 
 def test_public_manifest_omits_new_local_only_model_settings(

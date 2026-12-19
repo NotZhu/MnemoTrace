@@ -147,6 +147,7 @@ class RunSpaces:
                     scope,
                     history.sessions,
                     on_created=partial(store.confirm_space, _BACKEND, history.id),
+                    on_write=partial(store.event, _BACKEND, history.id, "ingest"),
                     stop_requested=lambda: work.stopped,
                 )
             except EvaluationError as exc:

@@ -51,11 +51,21 @@ class _SpacePage(BaseModel):
     next_cursor: str | None
 
 
+class _PollTimeout(EvaluationError):
+    """本地等待已截止，远端任务可能仍在执行。"""
+
+
+class _OperationError(BaseModel):
+    code: str = Field(pattern=r"^[a-z0-9_]{1,80}$")
+
+
 class _Operation(BaseModel):
     session_id: SessionId
     operation_id: ResourceId
     status: Literal["queued", "running", "succeeded", "failed"]
     message_ids: list[ResourceId] | None = None
+    fact_change_count: int | None = Field(default=None, strict=True, ge=0)
+    error: _OperationError | None = None
 
 
 class _Fact(BaseModel):
@@ -263,18 +273,16 @@ class MnemoTrace:
         raise AssertionError("重试循环应已返回或抛错")
 
     def _await_operation(
-        self, raw: JsonValue, base: str, session_id: str
+        self, op: _Operation, raw: JsonValue, base: str
     ) -> tuple[_Operation, JsonValue]:
-        op = _response(_Operation, raw)
-        if op.session_id != session_id:
-            raise EvaluationError("写入会话 ID 不一致")
+        session_id = op.session_id
         deadline = monotonic() + self._write_timeout
         path = f"{base}/operations/{op.operation_id}"
 
         def remaining_seconds() -> float:
             remaining = deadline - monotonic()
             if remaining <= 0:
-                raise EvaluationError("写入任务等待超时", raw=raw)
+                raise _PollTimeout("写入任务等待超时", raw=raw)
             return remaining
 
         while op.status not in {"succeeded", "failed"}:
@@ -295,8 +303,6 @@ class MnemoTrace:
             if op.operation_id != previous_id or op.session_id != session_id:
                 raise EvaluationError("写入任务响应 ID 不一致")
             raw = response
-        if op.status != "succeeded":
-            raise EvaluationError("写入任务失败", raw=raw)
         return op, raw
 
     def ingest(
@@ -305,6 +311,7 @@ class MnemoTrace:
         history: tuple[Session, ...],
         *,
         on_created: Callable[[ResourceId], None],
+        on_write: Callable[[str, JsonValue], None],
         stop_requested: Callable[[], bool],
     ) -> PreparedSpace | None:
         """按历史顺序写入，收到停止信号时在会话或批次边界返回 None。"""
@@ -332,20 +339,65 @@ class MnemoTrace:
                 if stop_requested():
                     return None
                 key = f"{scope}-{index}-{batch}"
-                op, receipt = self._await_operation(
-                    self._remember(
-                        endpoint, {"session_id": session_id, "messages": messages}, key
-                    ),
-                    base,
-                    session_id,
+                raw = self._remember(
+                    endpoint, {"session_id": session_id, "messages": messages}, key
                 )
+                op = _response(_Operation, raw)
+                if op.session_id != session_id:
+                    raise EvaluationError("写入会话 ID 不一致")
+                on_write(
+                    "write_accepted",
+                    {
+                        "operation_id": op.operation_id,
+                        "session_id": session_id,
+                        "batch": batch,
+                        "message_count": len(messages),
+                    },
+                )
+                try:
+                    op, receipt = self._await_operation(op, raw, base)
+                except EvaluationError as exc:
+                    on_write(
+                        "write_unresolved",
+                        {
+                            "operation_id": op.operation_id,
+                            "reason": "timeout"
+                            if isinstance(exc, _PollTimeout)
+                            else "poll_error",
+                        },
+                    )
+                    raise
+                if op.status == "failed":
+                    on_write(
+                        "write_failed",
+                        {
+                            "operation_id": op.operation_id,
+                            "reason": op.error.code if op.error else "unknown",
+                        },
+                    )
+                    raise EvaluationError("写入任务失败", raw=receipt)
                 ids = op.message_ids or []
                 if (
                     len(ids) != len(turns)
                     or len(set(ids)) != len(ids)
                     or any(mid in source_ids for mid in ids)
                 ):
+                    on_write(
+                        "write_unresolved",
+                        {
+                            "operation_id": op.operation_id,
+                            "reason": "invalid_receipt",
+                        },
+                    )
                     raise EvaluationError("写入结果不能与原文一一对应")
+                on_write(
+                    "write_succeeded",
+                    {
+                        "operation_id": op.operation_id,
+                        "message_count": len(ids),
+                        "fact_change_count": op.fact_change_count,
+                    },
+                )
                 for message_id, turn in zip(ids, turns, strict=True):
                     source_ids[message_id] = (session.id, turn.id)
                 receipts.append(receipt)
