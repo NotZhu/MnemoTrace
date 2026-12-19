@@ -29,10 +29,12 @@ from .sample import fact, message, pool, run, space
 pytestmark = pytest.mark.postgres
 
 
+@pytest.mark.parametrize("lexical_position", (6, 7))
 def test_write_candidates_fuse_both_routes_and_limit_total(
     database: PgDatabase,
+    lexical_position: int,
 ) -> None:
-    """两路共同命中优先，两路各自的候选可以进入融合后的六条。"""
+    """向量第六名在词法同分截断前获优先，融合后两路独占命中也能入选。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -43,7 +45,8 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
             user, project = Entity.space_user(scope.id), Entity(scope.id, "星河项目")
             predicate = Predicate("project_owner")
             shared = replace(
-                fact(user, "shared", text="星河项目归属用户"), predicate=predicate
+                fact(user, f"terms-{lexical_position:02}", text="星河项目归属用户"),
+                predicate=predicate,
             )
             lexical = tuple(
                 replace(
@@ -51,7 +54,8 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
                     predicate=predicate,
                     object=EntityRef(user.id),
                 )
-                for index in range(11)
+                for index in range(1, 13)
+                if index != lexical_position
             )
             vectors = tuple(
                 fact(project, f"semantic-{index:02}", text="语义近邻")
@@ -73,8 +77,10 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
                 await writer.save_facts((shared, *lexical, *vectors), changed_at=20.0)
                 await writer.upsert_vectors(
                     (
-                        (shared.id, (1.0, 0.0)),
-                        *((item.id, (9.0, 4.0)) for item in vectors),
+                        (shared.id, (9.0, 4.0)),
+                        *((item.id, (3.0, 4.0)) for item in lexical),
+                        *((item.id, (1.0, 0.0)) for item in vectors[:5]),
+                        *((item.id, (4.0, 3.0)) for item in vectors[5:]),
                     ),
                     embedding_space=embedding.embedding_space,
                 )
@@ -97,13 +103,63 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
                     reader,
                     prepared,
                     embedding_space=embedding.embedding_space,
-                    reference_time=30.0,
                 )
             expected = {item.id for item in (shared, *lexical[:2], *vectors[:3])}
             assert result.existing_facts.keys() == expected
             assert [old for _, old in result.pairs] == sorted(
                 expected, key=lambda fact_id: fact_id.value
             )
+
+    run(exercise())
+
+
+def test_lexical_cosine_filters_after_limit_before_fusion(database: PgDatabase) -> None:
+    """词法第六名压缩到第二名，第七名不补位，向量第四名进入融合结果。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            scope = space()
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            user = Entity.space_user(scope.id)
+            embedder = FakeEmbedder()
+            text = "星河项目用英文"
+            terms = tuple(fact(user, f"term-{i}", text=text) for i in range(1, 8))
+            vectors = tuple(
+                fact(user, f"vector-{i}", text="语义近邻") for i in range(6)
+            )
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(user)
+                await writer.save_facts((*terms, *vectors), changed_at=20.0)
+                # 第一条无向量，第二条只有其他嵌入空间的向量。
+                await writer.upsert_vectors(
+                    ((terms[1].id, (1.0, 0.0, 0.0)),), embedding_space="other"
+                )
+                await writer.upsert_vectors(
+                    (
+                        (terms[2].id, (0.0, 1.0)),
+                        (terms[3].id, (1.0, 1.0)),
+                        (terms[4].id, (2.9, 4.0)),
+                        (terms[5].id, (3.0, 4.0)),
+                        (terms[6].id, (1.0, 1.0)),
+                        *((row.id, (1.0, 0.0)) for row in vectors),
+                    ),
+                    embedding_space=embedder.embedding_space,
+                )
+            prepared = await prepare_facts(
+                (candidate("source", text=text, start=30.0),),
+                space_id=scope.id,
+                embedder=embedder,
+                ids=FakeIdGenerator(),
+                received_at=30.0,
+            )
+            async with storage.session(scope.id) as reader:
+                result = await find_comparison_candidates(
+                    reader, prepared, embedding_space=embedder.embedding_space
+                )
+            assert set(result.existing_facts) == {
+                row.id for row in (terms[3], terms[5], *vectors[:4])
+            }
 
     run(exercise())
 
@@ -175,22 +231,23 @@ def test_write_candidates_match_each_interval_and_vector_threshold(
                 await writer.upsert_entity(user)
                 await writer.save_facts(old, changed_at=40.0)
                 await writer.upsert_vectors(
-                    ((old[3].id, (4.0, 3.0)), (old[4].id, (3.0, 2.5))),
+                    (
+                        (old[3].id, (4.0, 3.0)),
+                        (old[4].id, (3.0, 2.5)),
+                        *((old[i].id, (1.0, 1.0)) for i in (0, 1, 2, 5)),
+                    ),
                     embedding_space=embedder.embedding_space,
                 )
 
             async with storage.session(scope.id) as reader:
-                lexical = AsyncMock(wraps=reader.search_lexical)
-                vectors = AsyncMock(wraps=reader.search_vectors)
+                search = AsyncMock(wraps=reader.search_comparisons)
                 get_facts = AsyncMock(wraps=reader.get_facts)
-                monkeypatch.setattr(reader, "search_lexical", lexical)
-                monkeypatch.setattr(reader, "search_vectors", vectors)
+                monkeypatch.setattr(reader, "search_comparisons", search)
                 monkeypatch.setattr(reader, "get_facts", get_facts)
                 found = await find_comparison_candidates(
                     reader,
                     prepared,
                     embedding_space=embedder.embedding_space,
-                    reference_time=30.0,
                 )
             first, second = (item.fact.id for item in prepared)
             expected = {item.id: item for item in (old[1], old[3], old[5])}
@@ -201,7 +258,8 @@ def test_write_candidates_match_each_interval_and_vector_threshold(
                 (second, old[3].id),
                 (second, old[5].id),
             )
-            assert lexical.await_count == vectors.await_count == 2
+            (call,) = search.await_args_list
+            assert len(call.args[0]) == 2
             (read,) = get_facts.await_args_list
             (requested_ids,) = read.args
             assert len(requested_ids) == len(expected)
@@ -264,7 +322,8 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                     tuple(
                         (item.id, (1.0, 0.0))
                         for item in (*disjoint, vector_only, later_disjoint)
-                    ),
+                    )
+                    + ((overlapping.id, (3.0, 4.0)), (lexical_only.id, (1.0, 1.0))),
                     embedding_space=embedder.embedding_space,
                 )
             new = await prepare_facts(
@@ -279,7 +338,6 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                     reader,
                     new,
                     embedding_space=embedder.embedding_space,
-                    reference_time=100.0,
                 )
             assert candidates.existing_facts.keys() == {
                 overlapping.id,
@@ -527,6 +585,10 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                 await writer.append_messages((original,))
                 await writer.upsert_entity(seed.entities[0])
                 await writer.save_facts((seed.fact,), changed_at=10.0)
+                await writer.upsert_vectors(
+                    ((seed.fact.id, seed.vector),),
+                    embedding_space=embedder.embedding_space,
+                )
 
             new = await prepare_facts(
                 tuple(
@@ -552,7 +614,6 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                     reader,
                     new,
                     embedding_space=embedder.embedding_space,
-                    reference_time=60.0,
                 )
 
             def respond(request: httpx.Request) -> httpx.Response:

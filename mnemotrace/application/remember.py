@@ -258,7 +258,6 @@ class Remember:
                 reader,
                 prepared,
                 embedding_space=self._embedder.embedding_space,
-                reference_time=context.received_at,
                 batch_pairs=batch_pairs,
             )
             return revision, candidates

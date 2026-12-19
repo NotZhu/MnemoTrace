@@ -119,6 +119,54 @@ def test_read_only_recall_combines_independent_hits() -> None:
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("lexical_position", (60, 61))
+def test_recall_uses_vector_rank_before_lexical_and_rerank_cutoffs(
+    lexical_position: int,
+) -> None:
+    """仅按标识排在词法边界两侧的同分事实，都能以双路命中进入重排。"""
+    storage, embedder = FakeStorage(), FakeEmbedder()
+    target = _fact(f"term-{lexical_position:02}", "发布规范")
+    lexical = tuple(
+        _fact(f"term-{index:02}", "发布规范")
+        for index in range(1, 62)
+        if index != lexical_position
+    )
+    semantic = tuple(_fact(f"vector-{index}", "部署流程") for index in range(22))
+
+    class Reranker:
+        async def rerank(
+            self, query: str, documents: Sequence[tuple[FactId, str]]
+        ) -> Sequence[tuple[FactId, float]]:
+            assert len(documents) == 30
+            assert documents[0][0] == target.id
+            return [(fact_id, float(fact_id == target.id)) for fact_id, _ in documents]
+
+    async def exercise() -> None:
+        await storage.create_space(_SPACE)
+        async with storage.session(_SPACE.id, write=True) as writer:
+            await writer.upsert_entity(_SUBJECT)
+            await writer.save_facts((*lexical, *semantic, target), changed_at=10.0)
+            await writer.upsert_vectors(
+                (
+                    *((item.id, (1.0, 0.0)) for item in semantic),
+                    (target.id, (0.8, 0.6)),
+                ),
+                embedding_space=embedder.embedding_space,
+            )
+        reader = Memory.for_recall(
+            space_id=_SPACE.id,
+            storage=storage,
+            embedder=embedder,
+            clock=FakeClock(),
+            reranker=Reranker(),
+        )
+        result = await reader.recall(RecallQuery("发布规范", top_k=15, rerank=True))
+        assert result.rerank_applied
+        assert result.evidence[0].fact_id == target.id
+
+    asyncio.run(exercise())
+
+
 def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

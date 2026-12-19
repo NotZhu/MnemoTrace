@@ -1,17 +1,27 @@
 """融合按相关性排列的事实候选。"""
 
-from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Sequence
+from math import fsum, inf
 
 from ..domain.ids import FactId
 
 
 def rrf_scores(
-    *rankings: Iterable[FactId], rank_constant: int
+    *,
+    lexical_ids: Sequence[FactId],
+    semantic_ids: Sequence[FactId],
+    graph_ids: Sequence[FactId] = (),
+    rank_constant: int,
 ) -> list[tuple[FactId, float]]:
-    """按倒数排名融合计算分数，同分按事实标识排序。"""
-    scores: dict[FactId, float] = defaultdict(float)
-    for ranking in rankings:
-        for rank, fact_id in enumerate(ranking, start=1):
-            scores[fact_id] += 1 / (rank_constant + rank)
-    return sorted(scores.items(), key=lambda hit: (-hit[1], hit[0].value))
+    """融合各路去重后的排名，同分先看最佳单路名次，再依次比较向量、词法和图排名。"""
+    channels = [
+        {fact_id: rank for rank, fact_id in enumerate(ids, start=1)}
+        for ids in (semantic_ids, lexical_ids, graph_ids)
+    ]
+    candidates = []
+    for fact_id in set[FactId]().union(*channels):
+        ranks = tuple(channel.get(fact_id, inf) for channel in channels)
+        score = fsum(1 / (rank_constant + rank) for rank in ranks if rank != inf)
+        candidates.append((fact_id, score, ranks))
+    candidates.sort(key=lambda hit: (-hit[1], min(hit[2]), hit[2], hit[0].value))
+    return [(fact_id, score) for fact_id, score, _ in candidates]

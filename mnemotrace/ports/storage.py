@@ -194,6 +194,27 @@ class TimelineEntry:
     superseded: tuple[Fact, ...]
 
 
+@dataclass(frozen=True)
+class ComparisonQuery:
+    """同一空间内待查旧的新事实正文、向量和有效区间。"""
+
+    text: str
+    vector: tuple[float, ...]
+    valid_at: float | None
+    invalid_at: float | None
+
+
+type SearchHits = tuple[tuple[FactId, float], ...]
+
+
+@dataclass(frozen=True)
+class ComparisonHits:
+    """一条新事实在融合前的两路有序候选。"""
+
+    vectors: SearchHits
+    lexical: SearchHits
+
+
 class SpaceReader(Protocol):
     """读取绑定授权空间中的一致快照。
 
@@ -538,6 +559,22 @@ class SpaceReader(Protocol):
         """
         ...
 
+    async def search_comparisons(
+        self,
+        queries: Sequence[ComparisonQuery],
+        limit: int,
+        *,
+        embedding_space: str,
+        min_cosine: float,
+        lexical_min_cosine: float,
+    ) -> Sequence[ComparisonHits]:
+        """按输入顺序返回有效区间未错开的旧事实，空命中也占一个位置。
+
+        limit 独立作用于每条输入的每一路。词法同分时优先本组向量名次。
+        词法取前 limit 条后仅保留同嵌入空间中余弦值达到 lexical_min_cosine 的候选。
+        """
+        ...
+
     async def search_vectors(
         self,
         vector: Sequence[float],
@@ -573,6 +610,7 @@ class SpaceReader(Protocol):
         filters: FactFilter,
         reference_time: float,
         min_score: float | None = None,
+        semantic_ids: Sequence[FactId] = (),
     ) -> Sequence[tuple[FactId, float]]:
         """在当前会话快照中基于 Fact.text 搜索词法候选。
 
@@ -582,10 +620,11 @@ class SpaceReader(Protocol):
             filters: 按有效时间、可见性等条件筛选事实。
             reference_time: 本次请求共用的 UTC epoch 秒。
             min_score: 词法通道的最低分数，包含阈值本身。省略时不限。
+            semantic_ids: 同一快照中的向量命中顺序，仅在词法同分时用于截断前排序。
 
         Returns:
             去重后的候选事实标识及有限分数。分数从高到低排列，
-            同分按 FactId.value 升序排列。
+            同分按向量名次升序，未命中向量的排在后面，最后按 FactId.value 升序。
         """
         ...
 

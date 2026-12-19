@@ -10,7 +10,7 @@ from psycopg import sql
 
 from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres.fact_filters import fact_conditions
-from mnemotrace.adapters.postgres.search import _RANK_HITS, _VECTOR_SEARCH
+from mnemotrace.adapters.postgres.search import vector_statement
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter
@@ -62,11 +62,9 @@ def test_vector_plan_scores_only_eligible_rows(database: PgDatabase) -> None:
                     ("标签查询", FactFilter(labels=(label,)), 12, (0, 100, 200)),
                 ):
                     conditions = fact_conditions(scope.id, filters, reference_time=20.0)
-                    statement = (
-                        sql.SQL("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ")
-                        + _VECTOR_SEARCH.format(conditions.where())
-                        + _RANK_HITS
-                    )
+                    statement = sql.SQL(
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+                    ) + vector_statement(conditions)
                     cursor = await conn.execute(
                         statement,
                         {

@@ -22,9 +22,8 @@ from ..ports.inference import (
     InvalidStructuredOutput,
     validate_embedding_batch,
 )
-from ..ports.queries import FactFilter
 from ..ports.runtime import IdGenerator
-from ..ports.storage import SpaceReader
+from ..ports.storage import ComparisonHits, ComparisonQuery, SpaceReader
 from .extraction import EntityMention, ExtractedFact, SpaceUserMention, TimeEvidence
 from .ranking import rrf_scores
 
@@ -32,6 +31,7 @@ _OLD_CANDIDATE_LIMIT = 6
 _RRF_OFFSET = 60
 _BATCH_PEER_LIMIT = 3
 _OLD_CANDIDATE_MIN_COSINE = 0.80
+_LEXICAL_MIN_COSINE = 0.60
 _BATCH_MIN_COSINE = 0.80
 _COMPARISON_PAIR_LIMIT = 8
 _COMPARISON_CONCURRENCY = 4
@@ -241,7 +241,6 @@ async def find_comparison_candidates(
     prepared: Sequence[PreparedFact],
     *,
     embedding_space: str,
-    reference_time: float,
     batch_pairs: BatchPairs | None = None,
 ) -> ComparisonCandidates:
     """用同一快照读取旧事实并生成新旧和批内比较对。
@@ -250,28 +249,24 @@ async def find_comparison_candidates(
         reader: 绑定已授权空间的读快照或提交复核会话。
         prepared: 本批已绑定和嵌入的候选。
         embedding_space: 与候选向量和索引匹配的模型标识。
-        reference_time: 本次写入共用的请求时刻。
         batch_pairs: 按 prepared 顺序分组的批内配对，写入与复核可共用。
 
     Returns:
         命中的旧事实和按裁决顺序排列的去重配对。
     """
-    old_candidate_ids: list[tuple[FactId, ...]] = []
-    for item in prepared:
-        fact = item.fact
-        filters = FactFilter(
-            state="all",
-            overlap_start=fact.valid_at,
-            overlap_end=fact.invalid_at,
-        )
-        ranked_ids = await _rank_old_candidates(
-            reader,
-            item,
-            filters,
-            embedding_space=embedding_space,
-            reference_time=reference_time,
-        )
-        old_candidate_ids.append(ranked_ids)
+    groups = await reader.search_comparisons(
+        tuple(
+            ComparisonQuery(
+                item.fact.text, item.vector, item.fact.valid_at, item.fact.invalid_at
+            )
+            for item in prepared
+        ),
+        _OLD_CANDIDATE_LIMIT,
+        embedding_space=embedding_space,
+        min_cosine=_OLD_CANDIDATE_MIN_COSINE,
+        lexical_min_cosine=_LEXICAL_MIN_COSINE,
+    )
+    old_candidate_ids = [_rank_old_candidates(group) for group in groups]
 
     selected_ids = tuple(
         dict.fromkeys(fact_id for ids in old_candidate_ids for fact_id in ids)
@@ -291,31 +286,10 @@ async def find_comparison_candidates(
     return ComparisonCandidates(existing, tuple(pairs))
 
 
-async def _rank_old_candidates(
-    reader: SpaceReader,
-    item: PreparedFact,
-    filters: FactFilter,
-    *,
-    embedding_space: str,
-    reference_time: float,
-) -> tuple[FactId, ...]:
-    lexical = await reader.search_lexical(
-        item.fact.text,
-        _OLD_CANDIDATE_LIMIT,
-        filters=filters,
-        reference_time=reference_time,
-    )
-    vectors = await reader.search_vectors(
-        item.vector,
-        _OLD_CANDIDATE_LIMIT,
-        filters=filters,
-        reference_time=reference_time,
-        embedding_space=embedding_space,
-        min_score=_OLD_CANDIDATE_MIN_COSINE,
-    )
+def _rank_old_candidates(group: ComparisonHits) -> tuple[FactId, ...]:
     ranked = rrf_scores(
-        (fact_id for fact_id, _ in lexical),
-        (fact_id for fact_id, _ in vectors),
+        lexical_ids=tuple(fact_id for fact_id, _ in group.lexical),
+        semantic_ids=tuple(fact_id for fact_id, _ in group.vectors),
         rank_constant=_RRF_OFFSET,
     )
     return tuple(fact_id for fact_id, _ in ranked[:_OLD_CANDIDATE_LIMIT])

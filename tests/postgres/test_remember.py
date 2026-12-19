@@ -47,6 +47,7 @@ from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import (
     CutoffTrigger,
     SpaceReader,
+    SpaceSession,
     Storage,
 )
 
@@ -58,6 +59,14 @@ pytestmark = pytest.mark.postgres
 
 _PREDICATE = Predicate("project_language")
 _CURRENT = "星河项目默认用英文"
+
+
+async def _index_lexical_candidates(writer: SpaceSession, *ids: FactId) -> None:
+    """让测试旧事实刚好达到词法余弦下限，避免通过独立向量路入选。"""
+    await writer.upsert_vectors(
+        tuple((key, (3.0, 4.0)) for key in ids),
+        embedding_space=FakeEmbedder().embedding_space,
+    )
 
 
 class _Embedder(FakeEmbedder):
@@ -207,6 +216,7 @@ def test_remember_commits_messages_facts_indexes_and_audit(
                 await writer.append_messages(history)
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.save_profile(profile)
 
             result = await memory.remember(
@@ -290,6 +300,7 @@ def test_remember_separates_audit_time_from_future_candidate_created_at(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 (original,) = await writer.save_facts((old,), changed_at=900.0)
+                await _index_lexical_candidates(writer, old.id)
 
             result = await memory.remember(_CURRENT, session_id=session_id)
             assert model.comparison_calls == [(old.text,)]
@@ -339,6 +350,7 @@ def test_remember_can_commit_only_messages(database: PgDatabase, empty: bool) ->
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.save_profile(profile)
 
             result = await memory.remember(_CURRENT, session_id=session_id)
@@ -385,6 +397,7 @@ def test_remember_adds_erasable_evidence_to_manual_fact(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 (created,) = await writer.save_facts((old,), changed_at=100.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.save_profile(profile)
 
             result = await memory.remember(_CURRENT, session_id=session_id)
@@ -446,17 +459,20 @@ def test_remember_rejudges_only_changed_pairs(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((stable,), changed_at=10.0)
+                await _index_lexical_candidates(writer, stable.id)
 
             async def compete() -> None:
                 await gate.ready[0].wait()
                 async with storage.session(scope.id, write=True) as writer:
                     await writer.save_facts((added,), changed_at=20.0)
+                    await _index_lexical_candidates(writer, added.id)
                 gate.resume[0].set()
                 if second_update != "none":
                     await gate.ready[1].wait()
                     async with storage.session(scope.id, write=True) as writer:
                         if second_update == "added":
                             await writer.save_facts((newer,), changed_at=30.0)
+                            await _index_lexical_candidates(writer, newer.id)
                         else:
                             await writer.delete_facts((added.id,))
                     gate.resume[1].set()
@@ -543,6 +559,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
                 await writer.save_facts(
                     (*original, added) if vector_only else original, changed_at=10.0
                 )
+                await _index_lexical_candidates(writer, *(item.id for item in original))
 
             async def compete() -> None:
                 await gate.ready[0].wait()
@@ -555,6 +572,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
                         )
                     else:
                         await writer.save_facts((added,), changed_at=20.0)
+                        await _index_lexical_candidates(writer, added.id)
                 gate.resume[0].set()
 
             async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
@@ -597,6 +615,7 @@ def test_remember_revalidates_time_and_reads_latest_sources(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
 
             async def compete() -> None:
                 await gate.ready[0].wait()
@@ -785,6 +804,7 @@ def test_remember_rejects_inflight_erasure(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.append_messages(
                     (message(scope, "erased", session=erased_id),)
                 )
@@ -810,16 +830,13 @@ def test_remember_rejects_inflight_erasure(
                 assert await reader.query_facts(FactQuery(), reference_time=100.0) == (
                     old,
                 )
-                assert (
-                    await reader.search_vectors(
-                        (1.0, 0.0),
-                        10,
-                        filters=FactFilter(),
-                        reference_time=100.0,
-                        embedding_space=embedder.embedding_space,
-                    )
-                    == ()
-                )
+                assert await reader.search_vectors(
+                    (1.0, 0.0),
+                    10,
+                    filters=FactFilter(),
+                    reference_time=100.0,
+                    embedding_space=embedder.embedding_space,
+                ) == ((old.id, 0.6),)
             recalled = await memory.recall(RecallQuery(_CURRENT))
             assert all(item.text != _CURRENT for item in recalled.evidence)
 
@@ -880,6 +897,7 @@ def test_remember_rolls_back_failed_writes(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.save_profile(profile)
 
             async def audit_fault(
@@ -917,16 +935,13 @@ def test_remember_rolls_back_failed_writes(
                 assert await reader.query_facts(FactQuery(), reference_time=100.0) == (
                     old,
                 )
-                assert (
-                    await reader.search_vectors(
-                        (1.0, 0.0),
-                        10,
-                        filters=FactFilter(),
-                        reference_time=100.0,
-                        embedding_space=embedder.embedding_space,
-                    )
-                    == ()
-                )
+                assert await reader.search_vectors(
+                    (1.0, 0.0),
+                    10,
+                    filters=FactFilter(),
+                    reference_time=100.0,
+                    embedding_space=embedder.embedding_space,
+                ) == ((old.id, 0.6),)
                 assert len(await reader.list_fact_changes(old.id)) == 1
                 assert await reader.get_profile() == profile
 
@@ -1025,6 +1040,7 @@ def test_remember_propagates_commit_failure_without_resending(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 await writer.save_facts((old,), changed_at=10.0)
+                await _index_lexical_candidates(writer, old.id)
                 await writer.save_profile(profile)
 
             fail = True
@@ -1167,7 +1183,6 @@ def test_remember_records_write_lock_duration_for_long_timeline(
         prepared: Sequence[PreparedFact],
         *,
         embedding_space: str,
-        reference_time: float,
         batch_pairs: BatchPairs | None = None,
     ) -> ComparisonCandidates:
         assert not isinstance(reader, PostgresSession), "在持有空间写锁时执行了候选检索"
@@ -1176,7 +1191,6 @@ def test_remember_records_write_lock_duration_for_long_timeline(
             reader,
             prepared,
             embedding_space=embedding_space,
-            reference_time=reference_time,
             batch_pairs=batch_pairs,
         )
         lookup_durations.append((perf_counter() - start) * 1000)

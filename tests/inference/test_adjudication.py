@@ -170,7 +170,6 @@ def test_batch_pairs_exclude_disjoint_intervals_before_ranking() -> None:
             reader,
             prepared,
             embedding_space=embedder.embedding_space,
-            reference_time=30.0,
         )
         anchor, overlap = (item.fact.id for item in prepared[-3:-1])
         assert [pair for pair in result.pairs if anchor in pair] == [

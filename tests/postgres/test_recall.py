@@ -216,7 +216,7 @@ def test_recall_checks_owner_before_embedding(database: PgDatabase) -> None:
 def test_recall_searches_and_loads_facts_in_one_snapshot(
     database: PgDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """词法命中后并发截止事实，不改变本次召回读取的区间。"""
+    """向量命中后并发截止事实，不改变本次词法查询和事实加载读取的区间。"""
 
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
@@ -233,25 +233,27 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
                     embedding_space=embedder.embedding_space,
                 )
 
-            original_search = PostgresReader.search_lexical
+            original_search = PostgresReader.search_vectors
             updated = False
 
             async def search_then_update(
                 reader: PostgresReader,
-                query: str,
+                vector: Sequence[float],
                 limit: int,
                 *,
                 filters: FactFilter,
                 reference_time: float,
+                embedding_space: str,
                 min_score: float | None = None,
             ) -> Sequence[tuple[FactId, float]]:
                 nonlocal updated
                 hits = await original_search(
                     reader,
-                    query,
+                    vector,
                     limit,
                     filters=filters,
                     reference_time=reference_time,
+                    embedding_space=embedding_space,
                     min_score=min_score,
                 )
                 if not updated:
@@ -263,7 +265,7 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
                     updated = True
                 return hits
 
-            monkeypatch.setattr(PostgresReader, "search_lexical", search_then_update)
+            monkeypatch.setattr(PostgresReader, "search_vectors", search_then_update)
             recall = Memory.for_recall(
                 space_id=scope.id, storage=storage, embedder=embedder, clock=FakeClock()
             )

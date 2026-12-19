@@ -23,6 +23,8 @@ from ...ports.queries import (
     validate_min_score,
 )
 from ...ports.storage import (
+    ComparisonHits,
+    ComparisonQuery,
     FactChange,
     GraphEdge,
     GraphEdgeBatch,
@@ -978,6 +980,41 @@ class PostgresReader:
             )
             return await cursor.fetchone()
 
+    async def _embedding_dim(self, embedding_space: str) -> int | None:
+        dim = self._embedding_dims.get(embedding_space)
+        if dim is None:
+            dim = await search.embedding_dim(self._conn, self.space_id, embedding_space)
+            # 写会话内之后可能注册尚未登记的模型，只缓存已登记的维度。
+            if dim is not None:
+                self._embedding_dims[embedding_space] = dim
+        return dim
+
+    async def search_comparisons(
+        self,
+        queries: Sequence[ComparisonQuery],
+        limit: int,
+        *,
+        embedding_space: str,
+        min_cosine: float,
+        lexical_min_cosine: float,
+    ) -> Sequence[ComparisonHits]:
+        """在当前快照中按每条新事实的有效区间批量查旧。"""
+        if not queries:
+            return ()
+        validate_min_score(min_cosine)
+        validate_min_score(lexical_min_cosine)
+        dim = await self._embedding_dim(embedding_space)
+        return await search.search_comparisons(
+            self._conn,
+            self.space_id,
+            queries,
+            embedding_space,
+            dim,
+            min_cosine,
+            lexical_min_cosine,
+            limit,
+        )
+
     async def search_vectors(
         self,
         vector: Sequence[float],
@@ -1008,19 +1045,14 @@ class PostgresReader:
         validate_min_score(min_score)
         conditions = fact_conditions(self.space_id, filters, reference_time)
         query_vector = search.cosine_vector(vector)
-        conn = self._conn
-        dim = self._embedding_dims.get(embedding_space)
+        dim = await self._embedding_dim(embedding_space)
         if dim is None:
-            dim = await search.embedding_dim(conn, self.space_id, embedding_space)
-            if dim is None:
-                return ()
-            # 写会话内之后可能注册尚未登记的模型，只缓存已登记的维度。
-            self._embedding_dims[embedding_space] = dim
+            return ()
         if len(query_vector) != dim:
             raise ValueError("查询向量与嵌入空间登记的维度不一致")
         return tuple(
             await search.search_vectors(
-                conn,
+                self._conn,
                 conditions,
                 query_vector,
                 embedding_space,
@@ -1037,6 +1069,7 @@ class PostgresReader:
         filters: FactFilter,
         reference_time: float,
         min_score: float | None = None,
+        semantic_ids: Sequence[FactId] = (),
     ) -> Sequence[tuple[FactId, float]]:
         """在当前快照中搜索匹配词项的事实。
 
@@ -1046,9 +1079,10 @@ class PostgresReader:
             filters: 候选事实须满足的筛选条件。
             reference_time: 用于判断事实状态的默认 UTC epoch 秒。
             min_score: 最低词法得分，包含阈值，省略时不限。
+            semantic_ids: 同一快照中的向量命中顺序。
 
         Returns:
-            按分数倒序、事实标识升序排列的候选标识和分数。
+            词法得分降序，同分按向量名次、事实标识升序排列的候选标识和分数。
 
         Raises:
             ValueError: 阈值或有效时点无效。
@@ -1056,5 +1090,7 @@ class PostgresReader:
         validate_min_score(min_score)
         conditions = fact_conditions(self.space_id, filters, reference_time)
         return tuple(
-            await search.search_lexical(self._conn, conditions, query, min_score, limit)
+            await search.search_lexical(
+                self._conn, conditions, query, min_score, limit, semantic_ids
+            )
         )

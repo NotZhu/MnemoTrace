@@ -453,12 +453,6 @@ class Recall:
         boost_enabled: bool,
     ) -> list[tuple[FactId, float]]:
         per_channel_limit = _channel_candidate_limit(query.top_k)
-        lexical_hits = await reader.search_lexical(
-            query.query,
-            per_channel_limit,
-            filters=fact_filter,
-            reference_time=reference_time,
-        )
         semantic_hits: Sequence[tuple[FactId, float]] = ()
         if query_vector is not None:
             semantic_hits = await reader.search_vectors(
@@ -469,8 +463,15 @@ class Recall:
                 embedding_space=self._embedder.embedding_space,
                 min_score=self._vector_min_cosine,
             )
-        lexical_ids = tuple(fact_id for fact_id, _ in lexical_hits)
         semantic_ids = tuple(fact_id for fact_id, _ in semantic_hits)
+        lexical_hits = await reader.search_lexical(
+            query.query,
+            per_channel_limit,
+            filters=fact_filter,
+            reference_time=reference_time,
+            semantic_ids=semantic_ids,
+        )
+        lexical_ids = tuple(fact_id for fact_id, _ in lexical_hits)
         graph_ids = (
             await graph_ranking(
                 reader,
@@ -485,7 +486,10 @@ class Recall:
             else ()
         )
         rrf_ranking = rrf_scores(
-            lexical_ids, semantic_ids, graph_ids, rank_constant=_RRF_K
+            lexical_ids=lexical_ids,
+            semantic_ids=semantic_ids,
+            graph_ids=graph_ids,
+            rank_constant=_RRF_K,
         )
         if rerank_enabled:
             return rrf_ranking[: _rerank_candidate_limit(query.top_k)]

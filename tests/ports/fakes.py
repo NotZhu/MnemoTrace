@@ -46,6 +46,8 @@ from mnemotrace.ports.queries import (
 )
 from mnemotrace.ports.runtime import Clock
 from mnemotrace.ports.storage import (
+    ComparisonHits,
+    ComparisonQuery,
     CutoffTrigger,
     FactChange,
     GraphEdge,
@@ -90,10 +92,17 @@ def _edge_order(fact: Fact) -> tuple[bool, float, str]:
 
 
 def _rank_hits(
-    hits: Iterable[tuple[FactId, float]], limit: int, min_score: float | None
+    hits: Iterable[tuple[FactId, float]],
+    limit: int,
+    min_score: float | None,
+    semantic_ids: Sequence[FactId] = (),
 ) -> Sequence[tuple[FactId, float]]:
     eligible = (hit for hit in hits if min_score is None or hit[1] >= min_score)
-    return tuple(sorted(eligible, key=lambda hit: (-hit[1], hit[0].value))[:limit])
+    ranks = {item: rank for rank, item in enumerate(dict.fromkeys(semantic_ids))}
+    ordered = sorted(
+        eligible, key=lambda hit: (-hit[1], ranks.get(hit[0], len(ranks)), hit[0].value)
+    )
+    return tuple(ordered[:limit])
 
 
 class _CosineVector(NamedTuple):
@@ -107,6 +116,15 @@ class _CosineVector(NamedTuple):
         validate_embedding_dimension(len(vector))
         components = tuple(scale_by_max_abs(vector))
         return cls(components, fsum(value * value for value in components))
+
+    def cosine(self, candidate: Self) -> float:
+        dot = fsum(
+            left * right
+            for left, right in zip(self.components, candidate.components, strict=True)
+        )
+        # 先乘平方范数再开方，避免分别归一化时的舍入使边界得分偏低。
+        score = dot / sqrt(self.squared_norm * candidate.squared_norm)
+        return min(1.0, max(-1.0, score))
 
 
 class FakeSpaceSession:
@@ -947,6 +965,50 @@ class FakeSpaceSession:
         self._vectors.setdefault(embedding_space, {}).update(vectors)
         self._fact_revision += 1
 
+    async def search_comparisons(
+        self,
+        queries: Sequence[ComparisonQuery],
+        limit: int,
+        *,
+        embedding_space: str,
+        min_cosine: float,
+        lexical_min_cosine: float,
+    ) -> Sequence[ComparisonHits]:
+        """用逐条查询模拟批量查旧。完整时间线不使用参考时刻。"""
+        validate_min_score(lexical_min_cosine)
+        stored = self._vectors.get(embedding_space, {})
+        groups = []
+        for item in queries:
+            filters = FactFilter(
+                state="all", overlap_start=item.valid_at, overlap_end=item.invalid_at
+            )
+            vectors = await self.search_vectors(
+                item.vector,
+                limit,
+                filters=filters,
+                reference_time=0.0,
+                embedding_space=embedding_space,
+                min_score=min_cosine,
+            )
+            if not stored:
+                groups.append(ComparisonHits((), ()))
+                continue
+            lexical = await self.search_lexical(
+                item.text,
+                limit,
+                filters=filters,
+                reference_time=0.0,
+                semantic_ids=tuple(key for key, _ in vectors),
+            )
+            query = _CosineVector.from_vector(item.vector)
+            filtered = tuple(
+                (key, score)
+                for key, score in lexical
+                if key in stored and query.cosine(stored[key]) >= lexical_min_cosine
+            )
+            groups.append(ComparisonHits(tuple(vectors), filtered))
+        return tuple(groups)
+
     async def search_vectors(
         self,
         vector: Sequence[float],
@@ -989,15 +1051,7 @@ class FakeSpaceSession:
             candidate = vectors.get(fact.id)
             if candidate is None:
                 continue
-            dot = fsum(
-                left * right
-                for left, right in zip(
-                    query.components, candidate.components, strict=True
-                )
-            )
-            # 先乘平方范数再开方，避免分别归一化时的舍入使边界得分偏低。
-            score = dot / sqrt(query.squared_norm * candidate.squared_norm)
-            hits.append((fact.id, min(1.0, max(-1.0, score))))
+            hits.append((fact.id, query.cosine(candidate)))
         return _rank_hits(hits, limit, min_score)
 
     async def search_lexical(
@@ -1008,6 +1062,7 @@ class FakeSpaceSession:
         filters: FactFilter,
         reference_time: float,
         min_score: float | None = None,
+        semantic_ids: Sequence[FactId] = (),
     ) -> Sequence[tuple[FactId, float]]:
         """按查询子串在正文中出现的次数排序。
 
@@ -1017,9 +1072,10 @@ class FakeSpaceSession:
             filters: 候选事实须满足的条件。
             reference_time: 判断事实状态使用的默认 UTC epoch 秒。
             min_score: 包含下界的最低得分，省略时不限。
+            semantic_ids: 同分时优先采用的向量命中顺序。
 
         Returns:
-            按分数倒序、事实标识升序排列的标识和分数。
+            按分数降序，同分按向量名次、事实标识升序排列的标识和分数。
         """
         validate_min_score(min_score)
         hits = (
@@ -1027,7 +1083,7 @@ class FakeSpaceSession:
             for fact in self._matching_facts(filters, reference_time)
             if query in fact.text
         )
-        return _rank_hits(hits, limit, min_score)
+        return _rank_hits(hits, limit, min_score, semantic_ids)
 
 
 class FakeStorage:
