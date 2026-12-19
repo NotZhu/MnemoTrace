@@ -1832,7 +1832,12 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
 ) -> None:
     class ContextLimitedModel(_Model):
         def structured_prompt_fits(
-            self, *, system: str, prompt: str, schema: Mapping[str, object]
+            self,
+            *,
+            system: str,
+            prompt: str,
+            schema: Mapping[str, object],
+            expected_output: Mapping[str, object] | None = None,
         ) -> bool:
             # 各组单独都能放入预算，合并后需要减少一条证据。
             return len(json.loads(prompt)["facts"]) <= 3

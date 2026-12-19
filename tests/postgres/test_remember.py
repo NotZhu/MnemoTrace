@@ -663,16 +663,26 @@ def test_remember_revalidates_time_and_reads_latest_sources(
 
 
 @pytest.mark.parametrize(
-    "error",
-    [InvalidStructuredOutput, CompletionTruncated],
-    ids=["missing", "truncated"],
+    ("budget", "error"),
+    [(8, InvalidStructuredOutput), (8, CompletionTruncated), (8, None), (100, None)],
+    ids=["missing", "truncated", "split", "merged"],
 )
-def test_remember_does_not_write_when_a_comparison_shard_fails(
-    database: PgDatabase, error: type[Exception]
+def test_remember_publishes_only_after_all_comparisons_succeed(
+    database: PgDatabase, budget: int, error: type[Exception] | None
 ) -> None:
-    """同一锚点的第一片成功、第二片失败时，原文和事实均未写入。"""
+    """合并与拆分得到相同事实，任一批失败时不提交原文或事实。"""
 
     class Model(_Model):
+        def structured_prompt_fits(
+            self,
+            *,
+            system: str,
+            prompt: str,
+            schema: Mapping[str, object],
+            expected_output: Mapping[str, object] | None = None,
+        ) -> bool:
+            return expected_output is None or len(json.loads(prompt)["pairs"]) <= budget
+
         async def _structured_response(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
         ) -> Mapping[str, object]:
@@ -688,7 +698,7 @@ def test_remember_does_not_write_when_a_comparison_shard_fails(
                     ]
                 }
             # 首条事实与其余九条配对，第九对进入同一锚点的第二片。
-            if json.loads(prompt)["pairs"][0]["id"] == "9":
+            if error is not None and json.loads(prompt)["pairs"][0]["id"] == "9":
                 if error is CompletionTruncated:
                     raise CompletionTruncated("测试裁决分片被截断")
                 return {"decisions": []}
@@ -699,6 +709,17 @@ def test_remember_does_not_write_when_a_comparison_shard_fails(
             model = Model()
             memory = _memory(scope, storage, model, _Embedder())
             session_id = await memory.create_session()
+            if error is None:
+                await memory.remember(_CURRENT, session_id=session_id)
+                assert (len(model.comparison_calls) == 1) == (budget == 100)
+                async with storage.session(scope.id) as reader:
+                    saved = await reader.query_facts(
+                        FactQuery(FactFilter(state="all")), reference_time=100.0
+                    )
+                    assert sorted(row.text for row in saved) == [
+                        f"星河项目设置 {index}" for index in range(10)
+                    ]
+                return
             with pytest.raises(error):
                 await memory.remember(_CURRENT, session_id=session_id)
             assert model.comparison_calls[:2] == [

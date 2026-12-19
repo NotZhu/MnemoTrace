@@ -25,6 +25,7 @@ from mnemotrace.domain.values import EntityRef
 from mnemotrace.ports.inference import (
     CompletionRefused,
     CompletionTruncated,
+    InferenceInputTooLarge,
     InvalidStructuredOutput,
 )
 
@@ -36,7 +37,7 @@ from ..ports.fakes import (
     FakeSpaceSession,
 )
 from .adjudication_samples import SPACE, candidate
-from .sample import chat_response, configured_chat
+from .sample import CHAT_ENV, chat_response, configured_chat
 
 
 def test_resolving_known_comparisons_ignores_pair_orientation() -> None:
@@ -256,23 +257,31 @@ def test_comparison_sends_unique_facts_and_keeps_pair_order() -> None:
     asyncio.run(exercise())
 
 
-def test_comparison_shards_each_anchor_and_bounds_concurrency() -> None:
-    """大量配对按左侧新事实分片，四路并发后按原顺序合并。"""
+def test_comparison_splits_large_group_and_bounds_concurrency() -> None:
+    """过大组拆分后优先合并完整组，四路并发后按原顺序合并。"""
 
     class Model(FakeLLM):
         def __init__(self) -> None:
-            self.calls: list[tuple[str, int]] = []
+            self.calls: list[list[str]] = []
             self.active = 0
             self.peak = 0
+
+        def structured_prompt_fits(
+            self,
+            *,
+            system: str,
+            prompt: str,
+            schema: Mapping[str, object],
+            expected_output: Mapping[str, object] | None = None,
+        ) -> bool:
+            return expected_output is None or len(json.loads(prompt)["pairs"]) <= 8
 
         async def _structured_response(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
         ) -> Mapping[str, object]:
             payload = json.loads(prompt)
             pairs = payload["pairs"]
-            (anchor,) = {pair["left"] for pair in pairs}
-            facts = {row["id"]: row["text"] for row in payload["facts"]}
-            self.calls.append((facts[anchor], len(pairs)))
+            self.calls.append([pair["id"] for pair in pairs])
             self.active += 1
             self.peak = max(self.peak, self.active)
             await asyncio.sleep(0)
@@ -300,12 +309,9 @@ def test_comparison_shards_each_anchor_and_bounds_concurrency() -> None:
         llm = Model()
         decisions = await compare_facts(llm, prepared, ComparisonCandidates({}, pairs))
         assert decisions == tuple(FactComparison(pair, "coexists") for pair in pairs)
-        assert sorted(llm.calls) == [
-            ("候选 0", 7),
-            ("候选 0", 8),
-            ("候选 0", 8),
-            ("候选 0", 8),
-            *((f"候选 {index}", 1) for index in range(1, 6)),
+        assert llm.calls == [
+            [str(i) for i in range(start, stop)]
+            for start, stop in [(1, 9), (9, 17), (17, 25), (25, 33), (33, 37)]
         ]
         assert llm.peak == 4
 
@@ -321,6 +327,16 @@ def test_comparison_cancels_and_joins_slow_shards_after_failure() -> None:
         failure = CompletionTruncated("合成裁决分片被截断")
 
         class Model(FakeLLM):
+            def structured_prompt_fits(
+                self,
+                *,
+                system: str,
+                prompt: str,
+                schema: Mapping[str, object],
+                expected_output: Mapping[str, object] | None = None,
+            ) -> bool:
+                return expected_output is None or len(json.loads(prompt)["pairs"]) <= 1
+
             async def _structured_response(
                 self, *, system: str, prompt: str, schema: Mapping[str, object]
             ) -> Mapping[str, object]:
@@ -391,10 +407,160 @@ def test_comparison_rejects_incomplete_or_invalid_responses(
         original = prepared[0].fact
         old = replace(original, id=FactId("old"))
         comparisons = ComparisonCandidates({old.id: old}, ((original.id, old.id),))
-        async with configured_chat(
-            lambda _: chat_response(body, finish_reason=finish_reason, refusal=refusal)
-        ) as llm:
+        calls = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return chat_response(body, finish_reason=finish_reason, refusal=refusal)
+
+        async with configured_chat(respond) as llm:
             with pytest.raises(error):
                 await compare_facts(llm, prepared, comparisons)
+        assert len(calls) == (2 if error is InvalidStructuredOutput else 1)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_comparison_uses_full_output_budget(limit: int) -> None:
+    """91 对共享同一旧事实，恰好容纳时一次完成，少一字节则拆批。"""
+
+    async def exercise() -> None:
+        prepared = await prepare_facts(
+            tuple(candidate(str(i), text=f"候选 {i}") for i in range(91)),
+            space_id=SPACE,
+            embedder=FakeEmbedder(),
+            ids=FakeIdGenerator(),
+            received_at=100.0,
+        )
+        old = replace(prepared[0].fact, id=FactId("old"))
+        pairs = tuple((item.fact.id, old.id) for item in prepared)
+        output = {
+            "decisions": [{"id": str(i), "verdict": "duplicate"} for i in range(1, 92)]
+        }
+        env = {
+            **CHAT_ENV,
+            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "131072",
+            "MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS": str(
+                len(json.dumps(output).encode()) + limit
+            ),
+        }
+        sizes = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            data = json.loads(json.loads(request.content)["messages"][1]["content"])
+            sizes.append(len(data["pairs"]))
+            assert len(data["facts"]) == len(data["pairs"]) + 1
+            return chat_response(
+                json.dumps(
+                    {
+                        "decisions": [
+                            {"id": pair["id"], "verdict": "duplicate"}
+                            for pair in reversed(data["pairs"])
+                        ]
+                    }
+                )
+            )
+
+        async with configured_chat(respond, env) as llm:
+            result = await compare_facts(
+                llm, prepared, ComparisonCandidates({old.id: old}, pairs)
+            )
+        assert result == tuple(FactComparison(pair, "duplicate") for pair in pairs)
+        assert sorted(sizes) == ([91] if limit == 0 else [1, 90])
+
+    asyncio.run(exercise())
+
+
+def test_comparison_corrects_whole_batch_and_preserves_reused_ids() -> None:
+    """新旧配对与批内配对共享事实，纠错以第二次完整结果为准。"""
+
+    async def exercise() -> None:
+        prepared = await prepare_facts(
+            (candidate("first"), candidate("second")),
+            space_id=SPACE,
+            embedder=FakeEmbedder(),
+            ids=FakeIdGenerator(),
+            received_at=100.0,
+        )
+        a, b = (p.fact for p in prepared)
+        old = replace(a, id=FactId("old"))
+        pairs = ((a.id, old.id), (a.id, b.id), (b.id, old.id))
+        known = FactComparison(pairs[0], "duplicate")
+        calls = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            messages = json.loads(request.content)["messages"]
+            data = json.loads(messages[1]["content"])
+            calls.append(data)
+            assert data["pairs"] == [
+                {"id": "2", "left": 1, "right": 2},
+                {"id": "3", "left": 2, "right": 3},
+            ]
+            if len(calls) == 1:
+                return chat_response('{"decisions":[{"id":"2","verdict":"unknown"}]}')
+            assert "entire batch" in messages[-1]["content"]
+            return chat_response(
+                '{"decisions":[{"id":"3","verdict":"conflict"},{"id":"2","verdict":"coexists"}]}'
+            )
+
+        async with configured_chat(respond) as llm:
+            result = await compare_facts(
+                llm,
+                prepared,
+                ComparisonCandidates({old.id: old}, pairs),
+                reusable={known.pair: known},
+            )
+        assert len(calls) == 2
+        assert result == (
+            known,
+            FactComparison(pairs[1], "coexists"),
+            FactComparison(pairs[2], "conflict"),
+        )
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("length", "output", "expected"), [(5000, 2048, 2), (10000, 2048, 0), (10, 1, 0)]
+)
+def test_comparison_splits_long_input_or_rejects_single_pair(
+    length: int, output: int, expected: int
+) -> None:
+    """长文本仅触发输入拆分，单对输入或输出超限时不发送请求。"""
+
+    async def exercise() -> None:
+        prepared = await prepare_facts(
+            (
+                candidate("first", text="甲" * length),
+                candidate("second", text="乙" * length),
+                candidate("peer"),
+            ),
+            space_id=SPACE,
+            embedder=FakeEmbedder(),
+            ids=FakeIdGenerator(),
+            received_at=100.0,
+        )
+        a, b, c = (p.fact.id for p in prepared)
+        candidates = ComparisonCandidates({}, ((a, c), (b, c)))
+        calls = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            (pair,) = json.loads(json.loads(request.content)["messages"][1]["content"])[
+                "pairs"
+            ]
+            return chat_response(
+                json.dumps({"decisions": [{"id": pair["id"], "verdict": "unknown"}]})
+            )
+
+        env = {**CHAT_ENV, "MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS": str(output)}
+        async with configured_chat(respond, env) as llm:
+            if expected:
+                assert len(await compare_facts(llm, prepared, candidates)) == 2
+            else:
+                with pytest.raises(InferenceInputTooLarge):
+                    await compare_facts(llm, prepared, candidates)
+        assert len(calls) == expected
 
     asyncio.run(exercise())

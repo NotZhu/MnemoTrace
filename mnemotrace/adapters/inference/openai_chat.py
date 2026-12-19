@@ -59,9 +59,18 @@ class OpenAIChatLLM:
         self._options = options
 
     def structured_prompt_fits(
-        self, *, system: str, prompt: str, schema: Mapping[str, object]
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
-        """按真实结构化请求格式估算输入，并预留一次校验反馈。"""
+        """按完整请求预留纠错空间，并以输出样例的 UTF-8 字节数估算输出。"""
+        if expected_output is not None:
+            output = json.dumps(expected_output, ensure_ascii=False)
+            if len(output.encode()) > self._options.max_output_tokens:
+                return False
         normalized = cast(Mapping[str, object], prepare_validator(schema).schema)
         payload = self._structured_payload(system, prompt, normalized)
         return self._fits_context_window(payload, reserved_tokens=CORRECTION_TOKENS)

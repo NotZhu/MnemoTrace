@@ -42,7 +42,12 @@ class _StreamLLM:
         self.closed = False
 
     def structured_prompt_fits(
-        self, *, system: str, prompt: str, schema: Mapping[str, object]
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
         return True
 

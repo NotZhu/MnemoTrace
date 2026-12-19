@@ -111,9 +111,14 @@ class LLM(Protocol):
     """提供单次文本或结构化补全。"""
 
     def structured_prompt_fits(
-        self, *, system: str, prompt: str, schema: Mapping[str, object]
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: Mapping[str, object],
+        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
-        """检查结构化请求及一次校验反馈能否装入该模型的输入预算。"""
+        """检查含纠错预留的输入预算，并单独核对可选输出样例的预算。"""
         ...
 
     async def complete(self, *, system: str, prompt: str) -> Completion:
