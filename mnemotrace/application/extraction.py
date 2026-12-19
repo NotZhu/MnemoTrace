@@ -43,9 +43,10 @@ messages; never translate them into another language.
 
 In messages, identify information the user explicitly states, corrects, or adopts in this batch.
 For assistant-only content, keep only conversation-specific outputs (such as
-recommendations, plans, analyses, or creations) that the user may refer back to later,
-summarized concisely enough to identify them. Always state explicitly that the assistant
-provided them, and skip general world knowledge or standalone explanations.
+recommendations, plans, analyses, or creations) that the user may refer back to later.
+Explicitly attribute them to the assistant. For recommendations or comparisons, keep
+each option paired with its distinguishing features, reasons, or conditions in the fact
+text. Omit unrelated background knowledge and standalone explanations.
 Use previous only to resolve references, clarify scope, or supply necessary supporting
 evidence alongside the current messages.
 
@@ -79,6 +80,11 @@ is supported by the source along with its evidence for later adjudication.
 2. Write standalone assertions
 
 Each candidate must express a single assertion that can be compared independently.
+Keep related details of one assertion together. Treat a recommendation, comparison,
+or plan offered by the assistant as a single assertion about what the assistant proposed.
+Write one fact for the whole list, pairing each option with its distinguishing details
+in the same sentence. Do not create a separate fact for each option. If the user states
+a preference, decision, or action about an option, record that separately.
 Write the fact text as a concise, self-contained sentence preserving attribution,
 conditions, exceptions, negation, scope, specific values, time ranges, durations, and their precision.
 Resolve pronouns and shortened references using surrounding messages, and interpret

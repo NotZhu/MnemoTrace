@@ -866,9 +866,20 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
         assert (
             "For assistant-only content, keep only conversation-specific outputs (such as "
             "recommendations, plans, analyses, or creations) that the user may refer back to "
-            "later, summarized concisely enough to identify them. Always state explicitly "
-            "that the assistant provided them, and skip general world knowledge or standalone "
-            "explanations."
+            "later. Explicitly attribute them to the assistant."
+        ) in system
+        assert (
+            "keep each option paired with its distinguishing features, reasons, "
+            "or conditions in the fact text."
+        ) in system
+        assert (
+            "Write one fact for the whole list, pairing each option with its "
+            "distinguishing details in the same sentence. Do not create a separate "
+            "fact for each option."
+        ) in system
+        assert (
+            "If the user states a preference, decision, or action about an option, "
+            "record that separately."
         ) in system
         assert (
             "For content provided by the assistant, cite the message that contains it."
