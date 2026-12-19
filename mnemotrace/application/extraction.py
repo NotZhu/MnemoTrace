@@ -343,7 +343,7 @@ async def extract_facts(
     timezone: tzinfo = UTC,
     session_summary: str | None = None,
 ) -> tuple[ExtractedFact, ...]:
-    """在事务外抽取本批事实，领域校验与 JSON 校验共享纠错机会。
+    """在事务外抽取本批事实，只对领域校验错误发起纠错。
 
     Args:
         llm: 已装配的结构化补全端口。
@@ -406,9 +406,7 @@ async def extract_facts(
                     path = f"facts[{index}]"
                     if issue.path is not None:
                         path += f".{issue.path}"
-                    issues.append(
-                        ValidationIssue(issue.rule, path, issue.allowed_values)
-                    )
+                    issues.append(ValidationIssue(issue.rule, path))
         if issues:
             raise InvalidStructuredOutput(issues)
         for (field, rule), count in sorted(changes.items()):

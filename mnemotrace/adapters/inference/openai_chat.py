@@ -212,7 +212,7 @@ class OpenAIChatLLM:
             system: 系统指令。
             prompt: 待补全文本。
             schema: 端口支持的输出 schema。
-            parse: 可选的应用解析器，与 JSON 和 schema 校验共享纠错预算。
+            parse: 可选的应用解析器，只有领域校验失败时才纠错。
             enforce_context_budget: 为真时检查首次请求的上下文预算并分类输入超限。
             max_corrections: 适用纠错时的额外生成轮数上限。
 
@@ -232,11 +232,8 @@ class OpenAIChatLLM:
         validator = prepare_validator(schema)
         normalized = cast(Mapping[str, object], validator.schema)
         mode = self._options.json_mode
-        allow_structure_correction = mode != "json_schema"
         initial_payload = self._structured_payload(system, prompt, normalized)
-        correction_limit = (
-            max_corrections if parse is not None or allow_structure_correction else 0
-        )
+        correction_limit = max_corrections if parse is not None else 0
         budget = self._budget(max_attempts=4 if correction_limit == 2 else 2)
         started = asyncio.get_running_loop().time()
         outcome = "internal_error"
@@ -253,11 +250,7 @@ class OpenAIChatLLM:
                 while True:
                     completion = await self._send(payload, budget, mode)
                     try:
-                        decoded = decode_output(
-                            completion.text,
-                            validator,
-                            collect_schema_issues=allow_structure_correction,
-                        )
+                        decoded = decode_output(completion.text, validator)
                         result = decoded if parse is None else parse(decoded)
                     except InvalidStructuredOutput as exc:
                         outcome = "invalid_output"
@@ -271,7 +264,7 @@ class OpenAIChatLLM:
                             correlation_id.get(),
                         )
                         if (
-                            (exc.phase != "domain" and not allow_structure_correction)
+                            exc.phase != "domain"
                             or correction_round >= correction_limit
                             or not budget.allows_request()
                         ):
@@ -342,17 +335,9 @@ class OpenAIChatLLM:
         feedback = [
             "Regenerate the complete JSON object and preserve all valid entries."
         ]
-        for issue in error.issues:
-            line = f"- {issue}"
-            if issue.allowed_values:
-                line += f" Allowed values: {json.dumps(issue.allowed_values, ensure_ascii=False)}."
-            feedback.append(line)
+        feedback.extend(f"- {issue}" for issue in error.issues)
         user = {"role": "user", "content": "\n".join(feedback)}
-        # 上游可能返回孤立代理字符。用其转义形式回传，确保请求可编码。
-        previous_text = completion.text.encode("utf-8", "backslashreplace").decode(
-            "utf-8"
-        )
-        assistant = {"role": "assistant", "content": previous_text}
+        assistant = {"role": "assistant", "content": completion.text}
         base_messages = cast(list[dict[str, str]], initial_payload["messages"])
         full = {**initial_payload, "messages": [*base_messages, assistant, user]}
         if self._fits_context_window(full):

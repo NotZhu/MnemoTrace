@@ -122,10 +122,6 @@ def test_summary_respects_configured_json_mode_and_request_budget(
         assert 11_700 < len(system + prompt) + format_length <= 12_000
         if len(requests) == 1 and first_invalid is not None:
             return chat_response(first_invalid)
-        if first_invalid is not None:
-            assert messages[:2] == requests[0]["messages"]
-            assert len(messages) == 3 and messages[2]["role"] == "user"
-            assert "Regenerate the complete JSON object" in messages[2]["content"]
         return chat_response('{"summary":"摘要"}')
 
     async def run() -> None:
@@ -137,8 +133,12 @@ def test_summary_respects_configured_json_mode_and_request_budget(
             respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         ) as llm:
             # 这个长中文输入的字节估算超限，替身端点仍接受原始请求。
-            assert await generate_session_summary(llm, batch) == "摘要"
-        assert len(requests) == (1 if first_invalid is None else 2)
+            if first_invalid is None:
+                assert await generate_session_summary(llm, batch) == "摘要"
+            else:
+                with pytest.raises(InvalidStructuredOutput):
+                    await generate_session_summary(llm, batch)
+        assert len(requests) == 1
 
     asyncio.run(run())
 

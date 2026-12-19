@@ -33,11 +33,10 @@ class CompletionRefused(CompletionOutputError):
 
 
 class ValidationIssue(NamedTuple):
-    """保存可用于纠错的规则、受控字段路径和 schema 枚举值。"""
+    """保存校验规则和受控字段路径。"""
 
     rule: str
     path: str | None = None
-    allowed_values: tuple[object, ...] = ()
 
     def __str__(self) -> str:
         return f"Field path {self.path}: {self.rule}" if self.path else self.rule
@@ -204,8 +203,8 @@ class LLM(Protocol):
             system: 系统指令。
             prompt: 待补全的提示。
             schema: 描述结构化输出的受支持 JSON Schema 子集。
-            parse: 在 schema 校验后解析应用对象。其 InvalidStructuredOutput
-                参与同一次补全的纠错预算。
+            parse: 在 schema 校验后解析应用对象。仅领域错误参与纠错，
+                JSON 和 schema 错误直接结束。
             enforce_context_budget: 为真时在首次发送前检查完整结构化输入。
                 纠错始终估算预算。若上游已接受超出本地估算的首次请求，
                 可将省略错答的纠错请求交由上游判断。

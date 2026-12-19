@@ -124,8 +124,8 @@ def test_plain_completion_rejects_unpaired_surrogate() -> None:
     asyncio.run(exercise())
 
 
-def test_prompted_mode_reasks_invalid_unicode_and_accepts_a_surrogate_pair() -> None:
-    """孤立代理字符触发重问，合法的代理对解码为字符。"""
+def test_prompted_mode_rejects_invalid_unicode_and_accepts_a_surrogate_pair() -> None:
+    """孤立代理字符直接报错，合法的代理对解码为字符。"""
     schema = {
         "type": "object",
         "properties": {"titles": {"type": "array", "items": {"type": "string"}}},
@@ -137,6 +137,10 @@ def test_prompted_mode_reasks_invalid_unicode_and_accepts_a_surrogate_pair() -> 
     async def exercise() -> None:
         env = {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": "json_object"}
         async with configured_chat(lambda _: chat_response(next(answers)), env) as llm:
+            with pytest.raises(InvalidStructuredOutput, match="surrogates"):
+                await llm.complete_json(
+                    system="提取标题", prompt="合成输入", schema=schema
+                )
             result = await llm.complete_json(
                 system="提取标题", prompt="合成输入", schema=schema
             )
@@ -166,12 +170,11 @@ def test_prompted_mode_reasks_invalid_unicode_and_accepts_a_surrogate_pair() -> 
         ),
     ],
 )
-def test_prompted_mode_reasks_with_previous_answer_and_schema_issue(
+def test_prompted_mode_sends_schema_and_thinking_settings(
     mode: str, thinking_settings: dict[str, str], expected_fields: dict[str, object]
 ) -> None:
-    """纠错消息保持系统约束，并在独立消息中发送错答和规则。"""
+    """提示词携带 schema，并按端点配置发送思考参数。"""
     requests: list[dict[str, object]] = []
-    private_output = "fixture-output-do-not-replay"
     expected = {"records": [{"kind": "task", "due": 12}]}
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -188,24 +191,11 @@ def test_prompted_mode_reasks_with_previous_answer_and_schema_issue(
             assert payload["response_format"] == {"type": "json_object"}
         else:
             assert "response_format" not in payload
-        system, user, *correction = payload["messages"]
+        system, user = payload["messages"]
         assert user == {"role": "user", "content": "合成任务"}
         assert system["content"].startswith(
             "Extract tasks.\n\nReturn a single JSON object that conforms to the following JSON Schema.\n"
         )
-        assert private_output not in system["content"]
-        original = json.dumps({"records": [{"kind": "task", "due": private_output}]})
-        if len(requests) == 1:
-            assert not correction
-            return chat_response(original)
-        assert [system, user] == requests[0]["messages"]
-        assistant, feedback = correction
-        assert assistant == {"role": "assistant", "content": original}
-        assert feedback["role"] == "user"
-        assert feedback["content"].endswith(
-            '- Field path ["records", 0, "due"]: Violates the JSON Schema type rule.'
-        )
-        assert private_output not in feedback["content"]
         return chat_response(json.dumps(expected))
 
     async def exercise() -> None:
@@ -222,7 +212,7 @@ def test_prompted_mode_reasks_with_previous_answer_and_schema_issue(
                 )
                 == expected
             )
-        assert len(requests) == 2
+        assert len(requests) == 1
 
     asyncio.run(exercise())
 
@@ -287,13 +277,15 @@ def test_terminal_states_are_raised_without_reask(
 @pytest.mark.parametrize(
     "after_domain_error", [False, True], ids=["initial", "correction"]
 )
-def test_invalid_strict_output_is_rejected_without_reask(
+@pytest.mark.parametrize("mode", ["json_schema", "json_object", "prompt"])
+def test_invalid_output_is_rejected_without_reask(
+    mode: str,
     invalid_text: str,
     phase: str,
     after_domain_error: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """严格模式任一轮的结构错误直接结束，只留下首条安全诊断。"""
+    """所有模式任一轮的结构错误直接结束，只留下首条安全诊断。"""
     attempts = 0
     parse_calls = 0
     caplog.set_level("INFO")
@@ -311,7 +303,9 @@ def test_invalid_strict_output_is_rejected_without_reask(
         raise InvalidStructuredOutput("Synthetic domain error.")
 
     async def exercise() -> None:
-        async with configured_chat(respond) as llm:
+        async with configured_chat(
+            respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
+        ) as llm:
             with pytest.raises(InvalidStructuredOutput) as caught:
                 await llm.complete_json(
                     system="提取",
@@ -321,8 +315,8 @@ def test_invalid_strict_output_is_rejected_without_reask(
                     max_corrections=2,
                 )
         assert caught.value.phase == phase
-        (issue,) = caught.value.issues
-        assert issue.allowed_values == ()
+        assert len(caught.value.issues) == 1
+        assert caught.value.correction_rounds == int(after_domain_error)
         assert attempts == 1 + int(after_domain_error)
         assert parse_calls == int(after_domain_error)
         assert (
@@ -405,6 +399,10 @@ def test_missing_choices_is_a_protocol_error() -> None:
     asyncio.run(exercise())
 
 
+def _reject_domain(_: Mapping[str, object]) -> None:
+    raise InvalidStructuredOutput("Synthetic domain error.")
+
+
 @pytest.mark.parametrize(
     ("statuses", "error"),
     [
@@ -424,13 +422,15 @@ def test_network_retry_and_reask_share_one_extra_attempt(
         assert status is not None, "一次补全至多发送两次"
         if status == 503:
             return httpx.Response(503, headers={"Retry-After": "0"})
-        return chat_response(" ")
+        return chat_response('{"records":[]}')
 
     async def exercise() -> None:
         env = {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": "json_object"}
         async with configured_chat(respond, env) as llm:
             with pytest.raises(error):
-                await llm.complete_json(system="提取", prompt="输入", schema=SCHEMA)
+                await llm.complete_json(
+                    system="提取", prompt="输入", schema=SCHEMA, parse=_reject_domain
+                )
         assert next(remaining, None) is None
 
     asyncio.run(exercise())
@@ -455,7 +455,7 @@ def test_structured_correction_releases_slot_on_timeout_or_cancellation(
             calls += 1
             if calls == 1:
                 elapsed = 30.0
-                return chat_response("{")
+                return chat_response('{"records":[]}')
             if calls == 2:
                 started.set()
                 if timed_out:
@@ -476,6 +476,7 @@ def test_structured_correction_releases_slot_on_timeout_or_cancellation(
                         system="提取",
                         prompt="输入",
                         schema=SCHEMA,
+                        parse=_reject_domain,
                         max_corrections=2,
                     )
                 )

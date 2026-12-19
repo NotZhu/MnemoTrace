@@ -2,13 +2,12 @@
 
 import json
 from collections.abc import Iterator, Mapping
-from itertools import islice
 from math import isfinite
 from typing import NoReturn, cast
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from ...ports.inference import InvalidStructuredOutput, ValidationIssue
+from ...ports.inference import InvalidStructuredOutput
 
 _SCALARS = ("string", "integer", "number", "boolean", "null")
 
@@ -36,15 +35,12 @@ def prepare_validator(schema: Mapping[str, object]) -> Draft202012Validator:
 def decode_output(
     text: str,
     validator: Draft202012Validator,
-    *,
-    collect_schema_issues: bool,
 ) -> dict[str, object]:
     """解析并校验完整的模型正文。
 
     Args:
         text: 模型输出的原始正文。
         validator: 已按端口子集检查的校验器。
-        collect_schema_issues: 为纠错收集完整的问题和枚举允许值。
 
     Returns:
         符合 schema 的 JSON 对象。
@@ -78,31 +74,13 @@ def decode_output(
         for root in validator.iter_errors(output)
         for error in _schema_errors(root)
     )
-    diagnostics = (
-        sorted(
-            errors,
-            key=lambda error: (
-                tuple((isinstance(part, int), part) for part in error.absolute_path),
-                str(error.validator),
-            ),
+    first = next(errors, None)
+    if first is not None:
+        raise InvalidStructuredOutput(
+            f"Violates the JSON Schema {first.validator} rule.",
+            path=json.dumps(list(first.absolute_path), ensure_ascii=False),
+            phase="schema",
         )
-        if collect_schema_issues
-        else islice(errors, 1)
-    )
-    issues = tuple(
-        ValidationIssue(
-            f"Violates the JSON Schema {error.validator} rule.",
-            json.dumps(list(error.absolute_path), ensure_ascii=False),
-            tuple(error.validator_value)
-            if collect_schema_issues
-            and error.validator == "enum"
-            and isinstance(error.validator_value, list)
-            else (),
-        )
-        for error in diagnostics
-    )
-    if issues:
-        raise InvalidStructuredOutput(issues, phase="schema")
     return output
 
 

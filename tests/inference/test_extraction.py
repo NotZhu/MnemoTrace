@@ -159,11 +159,7 @@ def test_extraction_keeps_a_contiguous_suffix_with_new_evidence_numbers(
         )
 
     async def exercise() -> None:
-        env = {
-            **CHAT_ENV,
-            "MNEMOTRACE_LLM_JSON_MODE": mode,
-            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "16000",
-        }
+        env = {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         async with configured_chat(respond, env) as llm:
             (fact,) = await extract_facts(
                 llm, (oldest, long, recent), (new,), session_summary="摘要" * 5000
@@ -178,7 +174,7 @@ def test_extraction_keeps_a_contiguous_suffix_with_new_evidence_numbers(
 def test_structured_correction_that_exceeds_budget_preserves_validation_error(
     enforce_context_budget: bool,
 ) -> None:
-    """无法放入纠错反馈时保留首次结构错误，并释放剩余请求预算。"""
+    """无法放入纠错反馈时保留首次领域错误，并释放剩余请求预算。"""
     calls = 0
 
     def respond(_: httpx.Request) -> httpx.Response:
@@ -223,13 +219,18 @@ def test_structured_correction_omits_only_the_answer_when_context_is_full(
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content)["messages"])
         if len(requests) == 1:
-            return chat_response(json.dumps({"one": "x" * 4000, "two": None}))
-        return chat_response('{"one": 1, "two": 2}')
+            return chat_response(json.dumps({"one": "x" * 4000, "two": 2}))
+        return chat_response('{"one": "a", "two": 2}')
+
+    def parse(value: Mapping[str, object]) -> Mapping[str, object]:
+        if value["one"] != "a":
+            raise InvalidStructuredOutput("Use a single letter.", path="one")
+        return value
 
     async def exercise() -> None:
         schema = {
             "type": "object",
-            "properties": {name: {"type": "integer"} for name in ("one", "two")},
+            "properties": {"one": {"type": "string"}, "two": {"type": "integer"}},
             "required": ["one", "two"],
             "additionalProperties": False,
         }
@@ -243,14 +244,14 @@ def test_structured_correction_omits_only_the_answer_when_context_is_full(
                 system="规则",
                 prompt="输入",
                 schema=schema,
+                parse=parse,
                 enforce_context_budget=enforce_context_budget,
-            ) == {"one": 1, "two": 2}
+            ) == {"one": "a", "two": 2}
         initial, corrected = requests
         assert corrected[:2] == initial
         assert len(corrected) == 3 and corrected[2]["role"] == "user"
         assert corrected[2]["content"].splitlines()[1:] == [
-            f'- Field path ["{name}"]: Violates the JSON Schema type rule.'
-            for name in ("one", "two")
+            "- Field path one: Use a single letter."
         ]
 
     asyncio.run(exercise())
@@ -937,52 +938,18 @@ def test_extraction_corrects_domain_errors(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("mode", ["json_object", "prompt"])
-@pytest.mark.parametrize(
-    ("first", "second", "feedback", "phase"),
-    [
-        (
-            "{",
-            {"facts": [_fact(text=" ")]},
-            "single valid JSON object",
-            "domain",
-        ),
-        (
-            {"facts": [_fact(text=" ")]},
-            {
-                "facts": [
-                    _fact(labels=["unlisted"], profile_groups=["fabricated"]),
-                    _fact(
-                        valid_at_evidence={
-                            "kind": "unlisted",
-                            "source_number": 3,
-                            "value": None,
-                            "days": None,
-                        }
-                    ),
-                ]
-            },
-            "facts[0].text",
-            "schema",
-        ),
-    ],
-)
-def test_extraction_shares_retry_budget_across_validation_layers(
-    first: str | dict[str, object],
-    second: dict[str, object],
-    feedback: str,
-    phase: str,
-    mode: str,
-) -> None:
-    """兼容模式各校验层共享纠错机会，并完整反馈跨条目的 schema 问题。"""
-    first_text = first if isinstance(first, str) else json.dumps(first)
-    second_text = json.dumps(second)
-    outputs = iter((first_text, second_text, second_text))
-    calls: list[list[dict[str, str]]] = []
+@pytest.mark.parametrize("mode", ["json_schema", "json_object", "prompt"])
+def test_extraction_stops_on_invalid_enum_after_domain_correction(mode: str) -> None:
+    """领域纠错后出现未知枚举值，立即结束且不回传枚举内容。"""
+    outputs = iter(
+        (_fact(text=" "), _fact(labels=["unlisted"], profile_groups=["fabricated"]))
+    )
+    calls = 0
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content)["messages"])
-        return chat_response(next(outputs))
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return chat_response(json.dumps({"facts": [next(outputs)]}))
 
     async def exercise() -> None:
         async with configured_chat(
@@ -990,29 +957,12 @@ def test_extraction_shares_retry_budget_across_validation_layers(
         ) as llm:
             with pytest.raises(InvalidStructuredOutput) as caught:
                 await extract_facts(llm, *_batch())
-        assert caught.value.phase == phase
-        initial, first_retry, second_retry = calls
-        assert first_retry[:2] == second_retry[:2] == initial
-        assert first_retry[2]["content"] == first_text
-        assert second_retry[2]["content"] == second_text
-        assert feedback in first_retry[3]["content"]
-        if phase == "schema":
-            schema_feedback = second_retry[3]["content"]
-            assert '["facts", 0, "labels", 0]' in schema_feedback
-            assert '["facts", 0, "profile_groups", 0]' in schema_feedback
-            assert '["facts", 1, "valid_at_evidence", "kind"]' in schema_feedback
-            assert (
-                'Allowed values: ["basic", "communication_preferences", "preferences", "constraints"]'
-                in schema_feedback
-            )
-            assert (
-                'Allowed values: ["message_time", "absolute", "relative_date"]'
-                in schema_feedback
-            )
-            assert (
-                "fabricated" not in schema_feedback
-                and "unlisted" not in schema_feedback
-            )
+        assert calls == 2
+        assert caught.value.phase == "schema"
+        assert caught.value.correction_rounds == 1
+        (issue,) = caught.value.issues
+        assert issue.path == '["facts", 0, "labels", 0]'
+        assert "unlisted" not in str(issue)
 
     asyncio.run(exercise())
 
