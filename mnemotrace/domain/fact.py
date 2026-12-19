@@ -20,7 +20,7 @@ class Fact:
     """保存断言、来源和左闭右开的有效区间。
 
     业务有效时间由 valid_at 和 invalid_at 表示，分别为有效起点和有效截止。
-    有效起点可以未知。系统记录时间由 recorded_at 和 expired_at 表示，
+    有效起点可以未知。系统记录时间由 created_at 和 expired_at 表示，
     分别为事实收录和首次记录有效截止的时刻。
     """
 
@@ -32,7 +32,7 @@ class Fact:
     text: str
     valid_at: float | None
     invalid_at: float | None
-    recorded_at: float
+    created_at: float
     expired_at: float | None
     provenance: tuple[MessageId, ...]
     labels: tuple[Label, ...]
@@ -60,14 +60,14 @@ class Fact:
 
         valid_at = optional_timestamp(self.valid_at, "valid_at", InvalidFact)
         invalid_at = optional_timestamp(self.invalid_at, "invalid_at", InvalidFact)
-        recorded_at = timestamp(self.recorded_at, "recorded_at", InvalidFact)
+        created_at = timestamp(self.created_at, "created_at", InvalidFact)
         expired_at = optional_timestamp(self.expired_at, "expired_at", InvalidFact)
         if (invalid_at is None) != (expired_at is None):
             raise InvalidFact("invalid_at 和 expired_at 必须成对")
         if valid_at is not None and invalid_at is not None and valid_at >= invalid_at:
             raise InvalidFact("valid_at 必须早于 invalid_at")
-        if expired_at is not None and expired_at < recorded_at:
-            raise InvalidFact("expired_at 必须晚于或等于 recorded_at")
+        if expired_at is not None and expired_at < created_at:
+            raise InvalidFact("expired_at 必须晚于或等于 created_at")
 
         try:
             self.text.encode("utf-8")
@@ -75,7 +75,7 @@ class Fact:
             raise InvalidFact("text 必须能编码为 UTF-8") from exc
         object.__setattr__(self, "valid_at", valid_at)
         object.__setattr__(self, "invalid_at", invalid_at)
-        object.__setattr__(self, "recorded_at", recorded_at)
+        object.__setattr__(self, "created_at", created_at)
         object.__setattr__(self, "expired_at", expired_at)
         object.__setattr__(self, "provenance", tuple(dict.fromkeys(self.provenance)))
         labels = tuple(sorted(set(self.labels), key=lambda label: label.value))

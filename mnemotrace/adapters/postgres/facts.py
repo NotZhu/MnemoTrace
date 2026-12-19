@@ -15,11 +15,11 @@ from .rows import fact_to_row
 _INSERT_FACT = """
     INSERT INTO mnemotrace.facts
         (space_id, fact_id, subject_id, predicate, object_entity_id, object_value,
-         text, valid_at, invalid_at, recorded_at, expired_at, labels, sensitive,
+         text, valid_at, invalid_at, created_at, expired_at, labels, sensitive,
          source, profile_groups)
     VALUES (%(space_id)s, %(fact_id)s, %(subject_id)s, %(predicate)s,
             %(object_entity_id)s, %(object_value)s, %(text)s,
-            %(valid_at)s, %(invalid_at)s, %(recorded_at)s, %(expired_at)s,
+            %(valid_at)s, %(invalid_at)s, %(created_at)s, %(expired_at)s,
             %(labels)s, %(sensitive)s, %(source)s, %(profile_groups)s)
     """
 

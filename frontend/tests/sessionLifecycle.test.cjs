@@ -324,7 +324,7 @@ test('会话列表和原文请求使用空间级路径及服务器游标', async
     error => assert.equal(error.status, 502),
   )
   s.respond(async () => Response.json({ items: [
-    { message_id: message, session_id: session, role: 'user', content: '合成原文', recorded_at: createdAt },
+    { message_id: message, session_id: session, role: 'user', content: '合成原文', created_at: createdAt },
   ], next_cursor: null }))
   const messages = await s.api.sessionMessages(session, { cursor: 'message_page_2', limit: 30 })
   assert.equal(messages.items[0].content, '合成原文')

@@ -363,7 +363,7 @@ async def extract_facts(
 
     def source(message: Message) -> _SourceMessage:
         return _SourceMessage(
-            message, message_reference_time(message.event_time, timezone=timezone)
+            message, message_reference_time(message.sent_at, timezone=timezone)
         )
 
     new = tuple(map(source, new_messages))
@@ -680,7 +680,7 @@ def _parse_time(
         if basis == "message_time" and not value and days is None:
             if value == "":
                 changes[value_path, "blank_to_null"] += 1
-            at = source.message.event_time if reference_time is not None else None
+            at = source.message.sent_at if reference_time is not None else None
         elif basis == "absolute" and value is not None and days is None:
             if _ISO_CALENDAR_TIME.fullmatch(value) is None:
                 raise ValueError

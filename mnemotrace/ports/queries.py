@@ -135,11 +135,11 @@ class FactCursor:
     """标记上一页最后一条事实的排序位置。
 
     Attributes:
-        recorded_at: 事实首次收录的 UTC epoch 秒。
+        created_at: 事实首次收录的 UTC epoch 秒。
         fact_id: 同一收录时刻下用于排序的事实标识。
     """
 
-    recorded_at: float
+    created_at: float
     fact_id: FactId
 
 

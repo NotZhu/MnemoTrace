@@ -72,7 +72,7 @@ async def remember(
             [
                 {
                     "type": "value_error",
-                    "loc": ("body", "messages", exc.message_index, "event_time"),
+                    "loc": ("body", "messages", exc.message_index, "sent_at"),
                     "msg": str(exc),
                 }
             ]

@@ -141,7 +141,7 @@ def test_longmemeval_locked_ids_and_scoring(
         "s2",
     ]
     assert (
-        loaded.histories[first.history_id][0].turns[0].event_time
+        loaded.histories[first.history_id][0].turns[0].sent_at
         == "2024-01-01T11:00:00+00:00"
     )
     assert "gold-answer" not in repr(first.query)
@@ -239,9 +239,7 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(
         "2023-05-08T12:15:00+00:00",
         "2023-05-09T00:15:00+00:00",
     ]
-    assert all(
-        session.turns[0].event_time == session.event_time for session in sessions
-    )
+    assert all(session.turns[0].sent_at == session.event_time for session in sessions)
     assert sessions[0].turns[0].text == "photo\n[Image caption: park]"
     assert sessions[1].turns[0].role == "assistant"
     assert cases[0].reference.category == "single-hop" and cases[2].reference.abstention

@@ -362,7 +362,7 @@ export default function Ask() {
                       {isSrcOpen && (
                         <ol className="flex flex-col gap-2.5 border-t border-line/40 px-[18px] py-3.5">
                           {sourceMsgItems.map((message) => {
-                            const stamp = formatDateTime(message.event_time ?? message.recorded_at)
+                            const stamp = formatDateTime(message.sent_at ?? message.created_at)
                             return (
                               <li
                                 key={message.message_id}
@@ -511,7 +511,7 @@ export default function Ask() {
                         {t.conversations.roles[message.role]}
                       </span>
                       <time className="shrink-0 tabular-nums">
-                        {formatDateTime(message.event_time ?? message.recorded_at)}
+                        {formatDateTime(message.sent_at ?? message.created_at)}
                       </time>
                     </div>
                     <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-slate-100">

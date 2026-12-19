@@ -36,7 +36,7 @@ function makeFact(id, text, overrides = {}) {
     text,
     valid_at: '2026-11-15T10:30:00Z',
     invalid_at: null,
-    recorded_at: '2026-11-15T10:30:00Z',
+    created_at: '2026-11-15T10:30:00Z',
     expired_at: null,
     sensitive: false,
     source: 'extracted',

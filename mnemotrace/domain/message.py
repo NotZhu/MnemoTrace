@@ -17,8 +17,8 @@ class Message:
     session_id: SessionId
     role: Role
     content: str
-    event_time: float | None
-    recorded_at: float
+    sent_at: float | None
+    created_at: float
 
     def __post_init__(self) -> None:
         require_type(self.id, MessageId, "id", InvalidMessage)
@@ -26,7 +26,7 @@ class Message:
         require_type(self.session_id, SessionId, "session_id", InvalidMessage)
         require_type(self.role, Role, "role", InvalidMessage)
         require_nonblank(self.content, "content", InvalidMessage)
-        event_time = optional_timestamp(self.event_time, "event_time", InvalidMessage)
-        recorded_at = timestamp(self.recorded_at, "recorded_at", InvalidMessage)
-        object.__setattr__(self, "event_time", event_time)
-        object.__setattr__(self, "recorded_at", recorded_at)
+        sent_at = optional_timestamp(self.sent_at, "sent_at", InvalidMessage)
+        created_at = timestamp(self.created_at, "created_at", InvalidMessage)
+        object.__setattr__(self, "sent_at", sent_at)
+        object.__setattr__(self, "created_at", created_at)

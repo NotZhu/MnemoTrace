@@ -98,8 +98,8 @@ def test_remember_input_uses_authorized_session_snapshot(database: PgDatabase) -
             assert first.id != second.id
             assert first.content == inputs[0].content
             assert first.role == Role.ASSISTANT and second.role == Role.USER
-            assert (first.event_time, second.event_time) == (100.0, 81.0)
-            assert first.recorded_at == second.recorded_at == ready.received_at
+            assert (first.sent_at, second.sent_at) == (100.0, 81.0)
+            assert first.created_at == second.created_at == ready.received_at
 
             later = replace(history[-1], id=MessageId("later"))
             async with storage.session(scope.id, write=True) as writer:

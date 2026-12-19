@@ -269,7 +269,7 @@ def test_remember_commits_messages_facts_indexes_and_audit(
 
 
 @pytest.mark.parametrize("verdict", ["coexists", "conflict"])
-def test_remember_separates_audit_time_from_future_candidate_recorded_at(
+def test_remember_separates_audit_time_from_future_candidate_created_at(
     database: PgDatabase, verdict: Verdict
 ) -> None:
     """未来录入时刻不能推迟审计时间，首次截止仍不得早于事实录入。"""
@@ -282,7 +282,7 @@ def test_remember_separates_audit_time_from_future_candidate_recorded_at(
                 predicate=_PREDICATE,
                 object=LiteralValue("中文"),
                 valid_at=10.0,
-                recorded_at=900.0,
+                created_at=900.0,
             )
             model = _Model(verdicts={old.text: verdict})
             memory = _memory(scope, storage, model, _Embedder())
@@ -296,7 +296,7 @@ def test_remember_separates_audit_time_from_future_candidate_recorded_at(
             (created,) = (
                 change for change in result.fact_changes if change.before is None
             )
-            assert created.changed_at == created.after.recorded_at == 100.0
+            assert created.changed_at == created.after.created_at == 100.0
             changes = tuple(
                 change for change in result.fact_changes if change.before is not None
             )
@@ -308,7 +308,7 @@ def test_remember_separates_audit_time_from_future_candidate_recorded_at(
                 (cutoff,) = changes
                 assert cutoff.changed_at == 100.0
                 assert cutoff.after.invalid_at == 100.0
-                assert cutoff.after.expired_at == old.recorded_at
+                assert cutoff.after.expired_at == old.created_at
             else:
                 assert changes == ()
 
@@ -539,7 +539,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(project)
                 if vector_only:
-                    added = replace(added, recorded_at=1.0)
+                    added = replace(added, created_at=1.0)
                 await writer.save_facts(
                     (*original, added) if vector_only else original, changed_at=10.0
                 )
@@ -616,11 +616,11 @@ def test_remember_revalidates_time_and_reads_latest_sources(
                         )
                 gate.resume[0].set()
 
-            event_time = 100.0 if update == "disjoint" else 10.0
+            sent_at = 100.0 if update == "disjoint" else 10.0
             async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
                 tasks.create_task(compete())
                 result = await memory.remember(
-                    (MessageInput("user", _CURRENT, event_time),), session_id=session_id
+                    (MessageInput("user", _CURRENT, sent_at),), session_id=session_id
                 )
             assert model.comparison_calls == (
                 [(old.text,), (old.text,)] if update == "shorten" else [(old.text,)]
@@ -638,7 +638,7 @@ def test_remember_revalidates_time_and_reads_latest_sources(
                 assert result.fact_changes == ()
             else:
                 (change,) = result.fact_changes
-                assert change.before is None and change.after.valid_at == event_time
+                assert change.before is None and change.after.valid_at == sent_at
 
     run(exercise())
 

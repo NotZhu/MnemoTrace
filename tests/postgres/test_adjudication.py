@@ -223,7 +223,7 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
             user, embedder = Entity.space_user(scope.id), FakeEmbedder()
             source = replace(
                 message(scope, "backfill", at=30.0, content="星河项目使用英文"),
-                recorded_at=100.0,
+                created_at=100.0,
             )
             overlapping = replace(
                 fact(user, "z-overlapping", text="星河项目使用中文"),

@@ -27,7 +27,7 @@ def fact() -> Fact:
         text="　Ａｌｉｃｅ\tlikes\ntea ",
         valid_at=5,
         invalid_at=None,
-        recorded_at=10,
+        created_at=10,
         expired_at=None,
         provenance=(MessageId("m2"), MessageId("m1"), MessageId("m2")),
         labels=(Label("sports"), Label("food"), Label("sports")),

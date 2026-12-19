@@ -118,7 +118,7 @@ async def _prepare_space(
             text="用户目前在上海工作",
             valid_at=1_690_000_000.0,
             invalid_at=None,
-            recorded_at=clock.now(),
+            created_at=clock.now(),
             expired_at=None,
             source=Source.EXTRACTED if sources else Source.MANUAL,
             provenance=sources,

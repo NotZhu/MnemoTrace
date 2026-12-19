@@ -315,7 +315,7 @@ async def list_facts(
         next_cursor = FactPageCursor(
             scope=scope,
             evaluated_at=evaluated_at,
-            recorded_at=last.recorded_at,
+            created_at=last.created_at,
             fact_id=last.id.value,
         ).encode()
     return FactPage(

@@ -439,9 +439,9 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     assert "requestBody" not in profile_refresh
     assert "Location" in profile_refresh["responses"]["202"]["headers"]
     for schema, field in (
-        ("FactResponse", "recorded_at"),
+        ("FactResponse", "created_at"),
         ("SpaceResponse", "created_at"),
-        ("MessageResponse", "recorded_at"),
+        ("MessageResponse", "created_at"),
         ("FactChangeResponse", "changed_at"),
         ("CutoffTriggerResponse", "valid_end"),
     ):
@@ -451,7 +451,7 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         assert field in schemas[schema]["required"]
     for schema, field in (
         ("EvidenceResponse", "valid_at"),
-        ("MessageResponse", "event_time"),
+        ("MessageResponse", "sent_at"),
     ):
         assert {
             item["type"] for item in schemas[schema]["properties"][field]["anyOf"]
@@ -932,7 +932,7 @@ async def test_only_context_endpoints_clip_fact_prefix() -> None:
             text="合成档案".ljust(6000, key),
             valid_at=None,
             invalid_at=None,
-            recorded_at=10.0,
+            created_at=10.0,
             expired_at=None,
             source=Source.MANUAL,
             provenance=(),
@@ -988,7 +988,7 @@ async def test_graph_query_contract() -> None:
         text="甲认识乙",
         valid_at=10.0,
         invalid_at=None,
-        recorded_at=10.0,
+        created_at=10.0,
         expired_at=None,
         provenance=(),
         labels=(),
@@ -1061,14 +1061,14 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
         text="旧档案使用旧格式",
         valid_at=start.timestamp(),
         invalid_at=end.timestamp(),
-        recorded_at=end.timestamp(),
+        created_at=end.timestamp(),
         expired_at=end.timestamp(),
         provenance=(source.id,),
         labels=(),
         sensitive=False,
         source=Source.EXTRACTED,
     )
-    other = replace(fact, id=FactId("e" * 32), recorded_at=start.timestamp())
+    other = replace(fact, id=FactId("e" * 32), created_at=start.timestamp())
     storage = FakeStorage()
     await storage.create_space(space)
     async with storage.session(space.id, write=True) as writer:
@@ -1101,7 +1101,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
         assert item["valid_at"] == "1965-01-01T00:00:00Z"
         assert (
             item["invalid_at"]
-            == item["recorded_at"]
+            == item["created_at"]
             == item["expired_at"]
             == ("1965-01-02T00:00:00Z")
         )
@@ -1119,7 +1119,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
         assert detail.json() == item
         original = await client.get(f"{path}/messages/{item['source_message_ids'][0]}")
         assert original.json()["message_id"] == source.id.value
-        assert original.json()["recorded_at"] == "1965-01-01T00:00:00Z"
+        assert original.json()["created_at"] == "1965-01-01T00:00:00Z"
 
         recalled = await client.post(
             f"{path}/recall",
@@ -1195,7 +1195,7 @@ async def test_list_facts_query_filter_validation_and_cursor_scope() -> None:
     await storage.create_space(space)
     subject = Entity(space.id, "用户")
 
-    def make_fact(fact_id: str, obj: str, text: str, recorded_at: float) -> Fact:
+    def make_fact(fact_id: str, obj: str, text: str, created_at: float) -> Fact:
         return Fact(
             id=FactId(fact_id),
             space_id=space.id,
@@ -1205,7 +1205,7 @@ async def test_list_facts_query_filter_validation_and_cursor_scope() -> None:
             text=text,
             valid_at=None,
             invalid_at=None,
-            recorded_at=recorded_at,
+            created_at=created_at,
             expired_at=None,
             source=Source.MANUAL,
             provenance=(),
@@ -1275,7 +1275,7 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
         *,
         valid_at: float | None,
         invalid_at: float | None = None,
-        recorded_at: float = 100.0,
+        created_at: float = 100.0,
         sensitive: bool = False,
     ) -> Fact:
         return Fact(
@@ -1287,8 +1287,8 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
             text=text,
             valid_at=valid_at,
             invalid_at=invalid_at,
-            recorded_at=recorded_at,
-            expired_at=recorded_at if invalid_at is not None else None,
+            created_at=created_at,
+            expired_at=created_at if invalid_at is not None else None,
             source=Source.MANUAL,
             provenance=(),
             labels=(),
@@ -1296,13 +1296,13 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
         )
 
     old_beijing = make_fact(
-        "1" * 32, "北京", "住在北京", valid_at=1000.0, recorded_at=10.0
+        "1" * 32, "北京", "住在北京", valid_at=1000.0, created_at=10.0
     )
     mid_hangzhou = make_fact(
-        "2" * 32, "杭州", "住在杭州", valid_at=2000.0, recorded_at=20.0
+        "2" * 32, "杭州", "住在杭州", valid_at=2000.0, created_at=20.0
     )
     new_shanghai = make_fact(
-        "3" * 32, "上海", "住在上海", valid_at=3000.0, recorded_at=30.0
+        "3" * 32, "上海", "住在上海", valid_at=3000.0, created_at=30.0
     )
     expired_trip = make_fact(
         "4" * 32,
@@ -1310,21 +1310,21 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
         "国庆川西自驾",
         valid_at=1500.0,
         invalid_at=1600.0,
-        recorded_at=15.0,
+        created_at=15.0,
     )
     undated = make_fact(
-        "5" * 32, "美式", "喜欢喝美式咖啡", valid_at=None, recorded_at=40.0
+        "5" * 32, "美式", "喜欢喝美式咖啡", valid_at=None, created_at=40.0
     )
     secret_old = make_fact(
         "6" * 32,
         "敏感旧",
         "敏感旧记录",
         valid_at=2500.0,
-        recorded_at=25.0,
+        created_at=25.0,
         sensitive=True,
     )
     public_after_secret = make_fact(
-        "7" * 32, "公开新", "公开新记录", valid_at=2600.0, recorded_at=26.0
+        "7" * 32, "公开新", "公开新记录", valid_at=2600.0, created_at=26.0
     )
 
     async with storage.session(space.id, write=True) as writer:

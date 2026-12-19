@@ -31,7 +31,7 @@ class FactPageCursor(PageCursor):
 
     scope: FactListScope
     evaluated_at: UtcDatetime
-    recorded_at: Annotated[float, Field(ge=MIN_EPOCH_SECONDS, lt=EPOCH_SECONDS_LIMIT)]
+    created_at: Annotated[float, Field(ge=MIN_EPOCH_SECONDS, lt=EPOCH_SECONDS_LIMIT)]
     fact_id: NonblankText
 
     @classmethod
@@ -44,7 +44,7 @@ class FactPageCursor(PageCursor):
 
     def position(self) -> FactCursor:
         """返回存储使用的确切排序位置。"""
-        return FactCursor(self.recorded_at, FactId(self.fact_id))
+        return FactCursor(self.created_at, FactId(self.fact_id))
 
 
 class TimelineListScope(BaseModel):

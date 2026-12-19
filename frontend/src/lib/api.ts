@@ -245,7 +245,7 @@ function isFactItem(item: FactItem): boolean {
     && typeof item.text === 'string'
     && isOptionalDateTime(item.valid_at)
     && isOptionalDateTime(item.invalid_at)
-    && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
+    && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
     && isOptionalDateTime(item.expired_at)
     && typeof item.sensitive === 'boolean'
     && Array.isArray(item.source_message_ids) && item.source_message_ids.every(id => isValidResourceId(id))
@@ -257,8 +257,8 @@ function isMessageItem(item: MessageItem): boolean {
     && isSessionId(item.session_id)
     && (item.role === 'user' || item.role === 'assistant')
     && typeof item.content === 'string'
-    && isOptionalDateTime(item.event_time)
-    && typeof item.recorded_at === 'string' && Number.isFinite(Date.parse(item.recorded_at))
+    && isOptionalDateTime(item.sent_at)
+    && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
 }
 
 // 实体标识是非空字符串，保留服务端原值用于匹配关系端点。
@@ -527,7 +527,7 @@ export const api = {
       || page.items.some(item => !isValidResourceId(item?.message_id)
         || item.session_id !== sessionId || (item.role !== 'user' && item.role !== 'assistant')
         || typeof item.content !== 'string'
-        || typeof item.recorded_at !== 'string' || !Number.isFinite(Date.parse(item.recorded_at)))) {
+        || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)))) {
       throw new ApiError(502, t.errors.invalidResponse)
     }
     return page

@@ -31,8 +31,8 @@ def _message(seq: int, content: str, role: Role = Role.USER) -> tuple[int, Messa
         session_id=SessionId("conversation"),
         role=role,
         content=content,
-        event_time=None,
-        recorded_at=100.0,
+        sent_at=None,
+        created_at=100.0,
     )
 
 

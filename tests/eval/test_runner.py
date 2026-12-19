@@ -225,8 +225,8 @@ def test_pack_whole_sources_with_two_budgets(
             turn_id=key,
             role="assistant",
             content=text,
-            event_time=None,
-            recorded_at="2026-01-01T00:00:00Z",
+            sent_at=None,
+            created_at="2026-01-01T00:00:00Z",
         )
         for key, text in (("a", "长" * 700), ("b", "详情"))
     )
@@ -258,8 +258,8 @@ def test_sources_follow_response_not_server_internal_limits(config: Config) -> N
                 "session_id": "c" * 32,
                 "role": "user",
                 "content": "甲" * 8001,
-                "event_time": None,
-                "recorded_at": "2026-01-01T00:00:00Z",
+                "sent_at": None,
+                "created_at": "2026-01-01T00:00:00Z",
             }
         ],
         "source_messages_truncated": True,
@@ -294,8 +294,8 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
         "session_id": "c" * 32,
         "role": "assistant",
         "content": "合成文本",
-        "event_time": None,
-        "recorded_at": "2026-01-01T00:00:00Z",
+        "sent_at": None,
+        "created_at": "2026-01-01T00:00:00Z",
     }
 
     def handle(request: httpx.Request) -> httpx.Response:

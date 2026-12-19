@@ -41,7 +41,7 @@ def _edge(
         text=text,
         valid_at=10.0,
         invalid_at=None,
-        recorded_at=10.0,
+        created_at=10.0,
         expired_at=None,
         provenance=(),
         labels=(),

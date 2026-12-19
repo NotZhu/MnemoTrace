@@ -251,10 +251,10 @@ function SessionMessages({ id, sessionId }: { id: string; sessionId: string }) {
                     <p className="whitespace-pre-wrap break-words text-foreground">{message.content}</p>
                   </div>
                   <time
-                    dateTime={message.recorded_at}
+                    dateTime={message.created_at}
                     className="mt-1.5 px-1.5 text-[11px] tabular-nums text-ghost/65"
                   >
-                    {shortTime(message.recorded_at)}
+                    {shortTime(message.created_at)}
                   </time>
                 </li>
               )

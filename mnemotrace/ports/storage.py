@@ -269,7 +269,7 @@ class SpaceReader(Protocol):
     ) -> Sequence[Message]:
         """按追加顺序读取对话末尾的消息。
 
-        排序使用存储分配的追加位置，recorded_at 记录收录时刻。
+        排序使用存储分配的追加位置，created_at 记录收录时刻。
 
         Args:
             session_id: 要读取的对话标识。
@@ -380,7 +380,7 @@ class SpaceReader(Protocol):
             reference_time: 本次请求共用的 UTC epoch 秒。
 
         Returns:
-            按 recorded_at 倒序、FactId.value 升序排列的事实，严格从游标
+            按 created_at 倒序、FactId.value 升序排列的事实，严格从游标
             之后开始，最多返回 spec.limit 条。
         """
         ...
@@ -623,7 +623,7 @@ class SpaceSession(SpaceReader, Protocol):
         """按输入顺序追加新消息。
 
         调用方为同一消息的重试复用 MessageId。同 ID 的空间、会话、角色、
-        正文和事件时刻一致时，沿用首次收录的 recorded_at 和原追加位置。
+        正文和事件时刻一致时，沿用首次收录的 created_at 和原追加位置。
 
         Args:
             messages: 待追加或重放的消息。
@@ -647,7 +647,7 @@ class SpaceSession(SpaceReader, Protocol):
         同 ID 可更新 labels、sensitive、provenance、profile_groups。首次截止同时设置
         invalid_at 和 expired_at，调整截止保留首次获知的 expired_at。
         其余字段固定，包括 subject、predicate、object、text、valid_at、
-        recorded_at 和 source。主体、实体客体及已提供的来源原文须在
+        created_at 和 source。主体、实体客体及已提供的来源原文须在
         绑定空间的当前写事务内存在。新建手工事实的 provenance 须为空，
         后续可按首次出现顺序追加来源，来源可以属于同一空间内的不同会话。
 
@@ -661,7 +661,7 @@ class SpaceSession(SpaceReader, Protocol):
         Args:
             facts: 待保存的事实快照，同批每个标识一份。
             changed_at: 调用方从 Clock 取得的本次变更时刻，单位为 UTC epoch 秒。
-                在线创建可与 recorded_at 共用一次时钟读取，历史导入可保留原 recorded_at。
+                在线创建可与 created_at 共用一次时钟读取，历史导入可保留原 created_at。
             cutoff_triggers: 按裁决顺序记录实际改变截止的触发项，最后一项匹配最终截止。
                 每项截止点等于触发事实的生效点，来源须取自触发事实写入后的原文。
                 触发事实无原文，或已有触发事实在本批写入前无原文时，来源可为空。

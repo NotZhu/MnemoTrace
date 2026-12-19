@@ -80,7 +80,7 @@ def calculate_fact_writes(
         if fact.id in new_ids:
             snapshot = closed.pop(fact.id, fact)
             updated[fact.id] = (
-                replace(snapshot, expired_at=max(changed_at, snapshot.recorded_at))
+                replace(snapshot, expired_at=max(changed_at, snapshot.created_at))
                 if snapshot.invalid_at is not None
                 else snapshot
             )
@@ -153,7 +153,7 @@ def _select_representatives(
         if old_targets:
             targets[source] = min(
                 old_targets,
-                key=lambda fact_id: (existing[fact_id].recorded_at, fact_id.value),
+                key=lambda fact_id: (existing[fact_id].created_at, fact_id.value),
             )
         elif source not in suspended:
             new_targets = retained.keys() & direct
@@ -309,7 +309,7 @@ def _project_conflicts(
             successors,
             key=lambda cutoff: (
                 cutoff.valid_end,
-                existing[cutoff.later_id].recorded_at,
+                existing[cutoff.later_id].created_at,
                 cutoff.later_id.value,
             ),
         )
@@ -358,7 +358,7 @@ def _apply_cutoffs(
             expired_at=(
                 earlier.expired_at
                 if earlier.expired_at is not None
-                else max(changed_at, earlier.recorded_at)
+                else max(changed_at, earlier.created_at)
             ),
         )
         triggers[earlier_id].append(

@@ -122,8 +122,8 @@ test('replays lost submissions and reads the original message after recall', asy
           session_id: SESSION_ID,
           role: 'user',
           content: '默认导出 CSV。',
-          event_time: TIME,
-          recorded_at: TIME,
+          sent_at: TIME,
+          created_at: TIME,
         })
       default:
         assert.fail('意外的 SDK 请求')
@@ -354,7 +354,7 @@ test('pages operations and follows audit evidence back to a session message', as
   }
   const message = {
     message_id: MESSAGE_ID, session_id: SESSION_ID, content: '以后使用 XLSX。',
-    role: 'user', event_time: TIME, recorded_at: TIME,
+    role: 'user', sent_at: TIME, created_at: TIME,
   }
   const continuation = 'abc_-'
   const requests = []
@@ -448,7 +448,7 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
     rerank_applied: true,
     source_messages: [{
       message_id: MESSAGE_ID, session_id: SESSION_ID, role: 'user',
-      content: '喜欢 TypeScript', recorded_at: TIME, event_time: null,
+      content: '喜欢 TypeScript', created_at: TIME, sent_at: null,
     }],
     source_messages_truncated: false,
     truncated: false,

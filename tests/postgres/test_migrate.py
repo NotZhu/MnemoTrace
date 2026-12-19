@@ -135,7 +135,7 @@ def test_salience_above_baseline_requires_last_access(
                 """
                 INSERT INTO mnemotrace.facts
                     (space_id, fact_id, subject_id, predicate, object_value, text,
-                     recorded_at, labels, sensitive, source)
+                     created_at, labels, sensitive, source)
                 VALUES (%s, %s, %s, '喜欢', '茶', '喜欢茶', 10, '{}', false, 'manual')
                 """,
                 (*fact_key, subject.id.value),

@@ -106,8 +106,8 @@ class MessageResponse(BaseModel):
     session_id: SessionKey
     role: Role
     content: str
-    event_time: datetime | None
-    recorded_at: datetime
+    sent_at: datetime | None
+    created_at: datetime
 
     @classmethod
     def from_message(cls, message: Message) -> Self:
@@ -117,8 +117,8 @@ class MessageResponse(BaseModel):
             session_id=message.session_id.value,
             role=message.role,
             content=message.content,
-            event_time=optional_utc_datetime(message.event_time),
-            recorded_at=utc_datetime(message.recorded_at),
+            sent_at=optional_utc_datetime(message.sent_at),
+            created_at=utc_datetime(message.created_at),
         )
 
 
@@ -177,7 +177,7 @@ class RecallResponse(BaseModel):
 class FactResponse(EvidenceResponse):
     """在证据基础上提供事实的收录、首次获知截止和可见性信息。"""
 
-    recorded_at: datetime
+    created_at: datetime
     expired_at: datetime | None
     sensitive: bool
     source: Source
@@ -188,7 +188,7 @@ class FactResponse(EvidenceResponse):
         """将存储事实转换为公开详情。"""
         return cls(
             **_evidence_fields(RecallEvidence.from_fact(fact)),
-            recorded_at=utc_datetime(fact.recorded_at),
+            created_at=utc_datetime(fact.created_at),
             expired_at=optional_utc_datetime(fact.expired_at),
             sensitive=fact.sensitive,
             source=fact.source,

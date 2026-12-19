@@ -26,7 +26,7 @@ function setup({ empty = false, hideSensitive = false } = {}) {
     text: 'Synthetic fact',
     valid_at: '2026-12-05T08:00:00Z',
     invalid_at: null,
-    recorded_at: '2026-12-05T08:00:00Z',
+    created_at: '2026-12-05T08:00:00Z',
     expired_at: null,
     sensitive: false,
     source: 'extracted',

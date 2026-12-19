@@ -127,14 +127,14 @@ class PostgresSession(PostgresReader):
             first = existing.get(message.id)
             if first is None:
                 first = pending.setdefault(message.id, message)
-            if first != replace(message, recorded_at=first.recorded_at):
+            if first != replace(message, created_at=first.created_at):
                 raise ValueError("同 ID 的原文与首次收录的字段冲突")
         if pending:
             async with conn.transaction(), conn.cursor() as cursor:
                 await cursor.executemany(
                     """
                     INSERT INTO mnemotrace.messages
-                        (space_id, message_id, session_id, role, content, event_time, recorded_at)
+                        (space_id, message_id, session_id, role, content, sent_at, created_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
@@ -144,8 +144,8 @@ class PostgresSession(PostgresReader):
                             message.session_id.value,
                             message.role.value,
                             message.content,
-                            message.event_time,
-                            message.recorded_at,
+                            message.sent_at,
+                            message.created_at,
                         )
                         for message in pending.values()
                     ],

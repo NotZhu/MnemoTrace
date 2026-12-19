@@ -18,7 +18,7 @@ function setup(pageName) {
     text: 'synthetic original',
     valid_at: '2026-10-22T08:00:00Z',
     invalid_at: null,
-    recorded_at: '2026-10-22T08:00:00Z',
+    created_at: '2026-10-22T08:00:00Z',
     expired_at: null,
     sensitive: false,
     source: 'extracted',
@@ -166,8 +166,8 @@ test('会话记录默认展开首条会话，显示预览与计数胶囊并支�
     requests.push(id)
     return id === first ? {
       data: { pages: [{ items: [
-        { message_id: '1', role: 'user', content: '合成第一条', recorded_at: createdAt },
-        { message_id: '2', role: 'assistant', content: '合成第二条', recorded_at: createdAt },
+        { message_id: '1', role: 'user', content: '合成第一条', created_at: createdAt },
+        { message_id: '2', role: 'assistant', content: '合成第二条', created_at: createdAt },
       ] }] },
       hasNextPage: true,
       fetchNextPage: () => requests.push('messages-next'),
@@ -261,7 +261,7 @@ test('会话或原文读取失败时重试对应请求，分页失败保留已�
   let nextRetries = 0
   s.results.useSessionMessages = {
     isError: true, isFetchNextPageError: true,
-    data: { pages: [{ items: [{ message_id: '1', role: 'user', content: '合成已加载原文', recorded_at: created_at }] }] },
+    data: { pages: [{ items: [{ message_id: '1', role: 'user', content: '合成已加载原文', created_at: created_at }] }] },
     fetchNextPage: () => nextRetries++,
   }
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '合成已加载原文'))
@@ -393,7 +393,7 @@ test('Profile 默认隐藏关联事实，点击胶囊弹出气泡展示依据并
     data: {
       facts: [{
         fact_id: factId, text: '用户长期开启深色模式', valid_at: '2026-10-01T00:00:00Z',
-        invalid_at: null, recorded_at: '2026-10-01T00:00:00Z', expired_at: null,
+        invalid_at: null, created_at: '2026-10-01T00:00:00Z', expired_at: null,
         sensitive: false, source: 'extracted', source_message_ids: [], relation: null, labels: [],
       }],
       failedFactIds: [],
@@ -449,7 +449,7 @@ test('来源加载、成功空结果和成功原文分别呈现', () => {
   s.results.useFactSources = { data: { messages: [], failedMessageIds: [] } }
   assert.equal(s.find(n => n.type === 'Spinner'), undefined)
   assert.ok(s.find(n => n.type === 'p' && n.props.children === '来源对话已不在库中(可能被删除了)。'))
-  const message = { message_id: 'b'.repeat(32), session_id: 'c'.repeat(32), role: 'user', content: 'synthetic provenance original', event_time: null, recorded_at: '2026-10-22T08:00:00Z' }
+  const message = { message_id: 'b'.repeat(32), session_id: 'c'.repeat(32), role: 'user', content: 'synthetic provenance original', sent_at: null, created_at: '2026-10-22T08:00:00Z' }
   s.results.useFactSources = { data: { messages: [message], failedMessageIds: [] } }
   assert.ok(s.find(n => n.type === 'p' && n.props.children === 'synthetic provenance original'))
 

@@ -89,7 +89,7 @@ def corpus(database: PgDatabase) -> Corpus:
                     provenance=(source.id,),
                 ),
                 valid_at=20.0,
-                recorded_at=21.0,
+                created_at=21.0,
             ),
             replace(
                 fact(root, resource_id("hidden"), text="dispatchtag 敏感"),
@@ -513,7 +513,7 @@ def test_fact_filter_cursor_canonicalizes_and_requires_filters(
                     "invalid_cursor",
                 )
 
-            payload["recorded_at"] = 253_402_300_800.0
+            payload["created_at"] = 253_402_300_800.0
             invalid = (
                 urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
             )
@@ -917,7 +917,7 @@ def test_http_recall_matches_core_order_and_boundaries(
                 assert ids == [item.fact_id.value for item in expected.evidence]
                 assert resource_id("hidden") not in ids
                 assert all(
-                    "recorded_at" not in item and "expired_at" not in item
+                    "created_at" not in item and "expired_at" not in item
                     for item in evidence
                 )
                 for item, expected_item in zip(
@@ -1166,7 +1166,7 @@ def test_http_fact_pages_and_message_scope(
             assert (
                 old["valid_at"],
                 old["invalid_at"],
-                old["recorded_at"],
+                old["created_at"],
                 old["expired_at"],
             ) == (
                 "1970-01-01T00:00:10Z",
@@ -1194,7 +1194,7 @@ def test_http_fact_pages_and_message_scope(
                 headers=corpus.headers,
             )
             assert source.json()["content"] == "默认配发 XLSX 附件。"
-            assert source.json()["event_time"] == "1970-01-01T00:00:21Z"
+            assert source.json()["sent_at"] == "1970-01-01T00:00:21Z"
             assert source.headers["cache-control"] == "no-store"
             assert (
                 await client.get(
@@ -1223,14 +1223,14 @@ def test_calendar_bounds_round_trip_in_fact_reads(
             fact(subject, resource_id("calendar-bounds"), text="temporalfixture"),
             valid_at=-62_135_596_800.0,
             invalid_at=253_402_300_799.0,
-            recorded_at=253_402_300_799.0,
+            created_at=253_402_300_799.0,
             expired_at=253_402_300_799.0,
         )
         async with pool(database.runtime) as connections:
             storage = PostgresStorage(connections, owner_id=corpus.scope.owner_id)
             async with storage.session(corpus.scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
-                await writer.save_facts((old,), changed_at=old.recorded_at)
+                await writer.save_facts((old,), changed_at=old.created_at)
 
         path = corpus.path + "/facts"
         params = {"state": "all", "limit": "1"}
@@ -1243,7 +1243,7 @@ def test_calendar_bounds_round_trip_in_fact_reads(
             assert item["fact_id"] == old.id.value
             assert item["text"] == old.text
             assert item["valid_at"] == "0001-01-01T00:00:00Z"
-            assert item["invalid_at"] == item["recorded_at"] == item["expired_at"]
+            assert item["invalid_at"] == item["created_at"] == item["expired_at"]
             assert item["expired_at"] == "9999-12-31T23:59:59Z"
             detail = await client.get(f"{path}/{old.id.value}", headers=corpus.headers)
             assert detail.status_code == 200 and detail.json() == item
@@ -1317,7 +1317,7 @@ def test_http_rejects_invalid_resource_ids(
     run(exercise())
 
 
-def test_http_message_keeps_unknown_event_time(
+def test_http_message_keeps_unknown_sent_at(
     database: PgDatabase, corpus: Corpus
 ) -> None:
     """读取原文时保留缺省的事件时间和实际的收录时间。"""
@@ -1327,7 +1327,7 @@ def test_http_message_keeps_unknown_event_time(
             message(
                 corpus.scope, resource_id("unknown-event"), at=22.0, content="合成原文"
             ),
-            event_time=None,
+            sent_at=None,
         )
         async with pool(database.runtime) as connections:
             storage = PostgresStorage(connections, owner_id=corpus.scope.owner_id)
@@ -1340,8 +1340,8 @@ def test_http_message_keeps_unknown_event_time(
             )
             assert read.status_code == 200
             assert read.json()["content"] == original.content
-            assert read.json()["event_time"] is None
-            assert read.json()["recorded_at"] == "1970-01-01T00:00:22Z"
+            assert read.json()["sent_at"] is None
+            assert read.json()["created_at"] == "1970-01-01T00:00:22Z"
 
     run(exercise())
 

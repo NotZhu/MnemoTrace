@@ -94,9 +94,7 @@ def _build_answer_prompt(query: RecallQuery, recall: RecallResult) -> str:
     if messages:
         lines.append("[Original Messages]")
         for m in messages:
-            time = utc_datetime(
-                m.event_time if m.event_time is not None else m.recorded_at
-            )
+            time = utc_datetime(m.sent_at if m.sent_at is not None else m.created_at)
             lines.append(f"{refs[m.id]} | {m.role.value} | {time.isoformat()}")
             lines.append(m.content)
     lines.append("</memory_evidence>")

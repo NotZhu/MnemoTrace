@@ -108,7 +108,7 @@ HTTP 与 MCP 的 `remember` 共用会话和幂等规则。可选的 `session_id`
 - 同一空间内重试必须保持原幂等键和请求内容，首次省略 ID 时重试也要省略。HTTP 的 `Idempotency-Key` 对应 MCP 的 `idempotency_key`。跨入口重放返回同一任务，换会话或消息会返回 `idempotency_conflict`。
 - 擦除会话或清空空间后，原会话 ID 和原写入键均不可复用。读取或删除不存在的会话不会创建会话。
 
-每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `event_time`。对新任务，发言时刻须能转换到部署配置的抽取时区，否则返回 `422 invalid_request` 并指向对应的 `event_time` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
+每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `sent_at`。对新任务，发言时刻须能转换到部署配置的抽取时区，否则返回 `422 invalid_request` 并指向对应的 `sent_at` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
 
 ```bash
 WRITE_KEY=$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')
@@ -214,7 +214,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 }
 ```
 
-`GET /v1/spaces/{space_id}/messages/{message_id}` 返回 `message_id`、`session_id`、`role`、`content`、`event_time` 和 `recorded_at`。若 `evidence` 为空，检查 `fact_change_count`、召回条件和响应中的 `degraded_reason`。演示结束后，可按[数据生命周期指南](../guides/data-lifecycle.md#选择操作)删除本次创建的专用空间。
+`GET /v1/spaces/{space_id}/messages/{message_id}` 返回 `message_id`、`session_id`、`role`、`content`、`sent_at` 和 `created_at`。若 `evidence` 为空，检查 `fact_change_count`、召回条件和响应中的 `degraded_reason`。演示结束后，可按[数据生命周期指南](../guides/data-lifecycle.md#选择操作)删除本次创建的专用空间。
 
 ## 端点索引
 
@@ -270,7 +270,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `historical_fact_count` | 截至请求时点已结束有效期的事实，沿用 `state=history`。 |
 | `session_count` | 已登记的会话，包括尚无原文的会话。 |
 | `message_count` | 已保存的会话原文条数。 |
-| `daily_fact_counts` | 按写入时间 `recorded_at` 的 UTC 自然日统计事实数量，键为 `YYYY-MM-DD`，省略没有记录的日期。 |
+| `daily_fact_counts` | 按写入时间 `created_at` 的 UTC 自然日统计事实数量，键为 `YYYY-MM-DD`，省略没有记录的日期。 |
 | `label_counts` | 按标签名统计事实数量。多标签事实分别计入每个标签，计数之和可能超过事实总数。 |
 
 事实计数沿用事实列表的默认可见范围，排除敏感事实。按日和按标签统计使用 `state=all`，包含尚未生效的事实。删除事实后，相应计数随之减少。空间不存在或不可访问时返回 `404 space_not_found`。
@@ -400,7 +400,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `include_sensitive` | 默认为 `false`，仅在显式开启时包含敏感事实。 |
 | `limit` | 1–500，默认 500，按关系条数限制。 |
 
-先筛选再按 `recorded_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 仅包含返回关系涉及的实体，按 `entity_id` 去重，提供 `name` 和 `kind`（`named` 或 `space_user`）。`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。无匹配时两个数组均为空。
+先筛选再按 `created_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 仅包含返回关系涉及的实体，按 `entity_id` 去重，提供 `name` 和 `kind`（`named` 或 `space_user`）。`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。无匹配时两个数组均为空。
 
 `GET /v1/spaces/{space_id}/facts` 支持以下筛选参数。使用游标续页时保留原搜索词和其他筛选条件。
 
@@ -425,7 +425,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 | 字段 | 含义 |
 | --- | --- |
-| `recorded_at` | 服务记录该事实的时间 |
+| `created_at` | 服务受理该事实对应写入请求的时间 |
 | `expired_at` | 首次记录截止的时间；尚无截止时为空 |
 | `sensitive` | 事实是否带敏感标记 |
 | `source` | `extracted` 或 `manual` |
@@ -439,8 +439,8 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `session_id` | 所属会话 |
 | `role` | `user` 或 `assistant` |
 | `content` | 原文正文 |
-| `event_time` | 发言时间；未知时为空 |
-| `recorded_at` | 服务记录时间 |
+| `sent_at` | 发言时间；未知时为空 |
+| `created_at` | 服务受理该消息对应写入请求的时间 |
 
 召回证据中的 `relation` 非空时，包含 `subject_entity_id`、`predicate` 和 `object_entity_id`。
 

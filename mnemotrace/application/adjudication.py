@@ -203,7 +203,7 @@ async def prepare_facts(
             text=item.text,
             valid_at=valid_at,
             invalid_at=invalid_at,
-            recorded_at=received_at,
+            created_at=received_at,
             expired_at=received_at if invalid_at is not None else None,
             provenance=item.provenance,
             labels=item.labels,

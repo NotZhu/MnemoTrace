@@ -80,8 +80,8 @@ class _SourceMessage(BaseModel):
     session_id: SessionId
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1)
-    event_time: AwareDatetime | None
-    recorded_at: AwareDatetime
+    sent_at: AwareDatetime | None
+    created_at: AwareDatetime
 
 
 class _Recall(BaseModel):
@@ -120,10 +120,8 @@ def _map_sources(
                 turn_id=tid,
                 role=message.role,
                 content=message.content,
-                event_time=message.event_time.isoformat()
-                if message.event_time
-                else None,
-                recorded_at=message.recorded_at.isoformat(),
+                sent_at=message.sent_at.isoformat() if message.sent_at else None,
+                created_at=message.created_at.isoformat(),
             )
         )
     if recall.source_messages_truncated != (
@@ -167,8 +165,8 @@ def _message(turn: Turn) -> dict[str, JsonValue]:
         "role": "assistant" if turn.role == "system" else turn.role,
         "content": text,
     }
-    if turn.event_time:
-        body["event_time"] = turn.event_time
+    if turn.sent_at:
+        body["sent_at"] = turn.sent_at
     return body
 
 

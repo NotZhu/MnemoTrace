@@ -38,11 +38,11 @@ _COMPARISON_RETRIES = 1
 
 @dataclass(frozen=True)
 class MessageInput:
-    """接收批次中的一条原文，event_time 是以 UTC epoch 秒表示的发言时刻。"""
+    """接收批次中的一条原文，sent_at 是以 UTC epoch 秒表示的发言时刻。"""
 
     role: Literal["user", "assistant"]
     content: str
-    event_time: float | None = None
+    sent_at: float | None = None
 
 
 class UnrepresentableMessageTime(InvalidMessage):
@@ -53,14 +53,14 @@ class UnrepresentableMessageTime(InvalidMessage):
         self.message_index = message_index
 
 
-def validate_message_event_times(
-    event_times: Iterable[float | None], *, timezone: tzinfo
+def validate_message_timestamps(
+    timestamps: Iterable[float | None], *, timezone: tzinfo
 ) -> None:
     """检查已验证的 UTC 发言时刻能否用抽取时区表示，允许尚未补齐的时刻。"""
-    for index, event_time in enumerate(event_times):
+    for index, sent_at in enumerate(timestamps):
         if (
-            event_time is not None
-            and message_reference_time(event_time, timezone=timezone) is None
+            sent_at is not None
+            and message_reference_time(sent_at, timezone=timezone) is None
         ):
             raise UnrepresentableMessageTime(index)
 
@@ -391,8 +391,8 @@ async def _prepare_remember_context(
         _prepare_message(item, space_id, session_id, received_at, ids)
         for item in inputs
     )
-    validate_message_event_times(
-        (message.event_time for message in prepared), timezone=timezone
+    validate_message_timestamps(
+        (message.sent_at for message in prepared), timezone=timezone
     )
     async with storage.session(space_id) as reader:
         if not await reader.has_session(session_id):
@@ -422,8 +422,8 @@ def _prepare_message(
         session_id=session_id,
         role=role,
         content=item.content,
-        event_time=received_at if item.event_time is None else item.event_time,
-        recorded_at=received_at,
+        sent_at=received_at if item.sent_at is None else item.sent_at,
+        created_at=received_at,
     )
     try:
         message.content.encode("utf-8")

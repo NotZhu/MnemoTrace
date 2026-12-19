@@ -132,7 +132,7 @@ function ProfileEvidencePopover({
               <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-100">{fact.text}</p>
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-ghost">
                 <span>{fact.source === 'manual' ? '手动添加' : '对话抽取'}</span>
-                <span>{formatFactDate(fact.valid_at ?? fact.recorded_at)}</span>
+                <span>{formatFactDate(fact.valid_at ?? fact.created_at)}</span>
               </div>
             </li>
           ))}

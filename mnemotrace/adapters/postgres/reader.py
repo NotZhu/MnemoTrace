@@ -43,7 +43,7 @@ from .rows import (
 )
 
 _MESSAGE_FIELDS = sql.SQL(
-    "message_id, space_id, session_id, role, content, event_time, recorded_at"
+    "message_id, space_id, session_id, role, content, sent_at, created_at"
 )
 _MESSAGES = sql.SQL("SELECT {} FROM mnemotrace.messages WHERE space_id = %s").format(
     _MESSAGE_FIELDS
@@ -118,7 +118,7 @@ _SESSION_PAGE_AFTER = _SESSION_DETAILS_SELECT.format(
 _SELECT_FACTS = sql.SQL("""
     SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
            f.object_value, f.text, f.valid_at, f.invalid_at,
-           f.recorded_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
+           f.created_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
            ARRAY(
                SELECT p.message_id FROM mnemotrace.fact_provenance AS p
                WHERE p.space_id = f.space_id AND p.fact_id = f.fact_id
@@ -271,7 +271,7 @@ class PostgresReader:
             await cursor.execute(
                 sql.SQL("""
                     SELECT to_char(
-                               to_timestamp(f.recorded_at)
+                               to_timestamp(f.created_at)
                                    AT TIME ZONE 'UTC',
                                'YYYY-MM-DD'
                            ) AS day,
@@ -587,7 +587,7 @@ class PostgresReader:
             JOIN mnemotrace.entities s ON (s.space_id, s.entity_id) = (f.space_id, f.subject_id)
             JOIN mnemotrace.entities o ON (o.space_id, o.entity_id) = (f.space_id, f.object_entity_id)
             WHERE {}
-            ORDER BY f.recorded_at DESC, f.fact_id DESC LIMIT %(limit)s
+            ORDER BY f.created_at DESC, f.fact_id DESC LIMIT %(limit)s
         """).format(conditions.where())
         async with self._conn.cursor(row_factory=args_row(GraphRelation)) as cursor:
             await cursor.execute(query, conditions.params)
@@ -609,16 +609,16 @@ class PostgresReader:
         if spec.after is not None:
             conditions.add(
                 """
-                (f.recorded_at < %(cursor_at)s OR
-                 (f.recorded_at = %(cursor_at)s AND f.fact_id > %(cursor_id)s))
+                (f.created_at < %(cursor_at)s OR
+                 (f.created_at = %(cursor_at)s AND f.fact_id > %(cursor_id)s))
                 """,
-                cursor_at=spec.after.recorded_at,
+                cursor_at=spec.after.created_at,
                 cursor_id=spec.after.fact_id.value,
             )
         conditions.params["limit"] = spec.limit
         facts = await self._read_facts(
             conditions,
-            sql.SQL(" ORDER BY f.recorded_at DESC, f.fact_id ASC LIMIT %(limit)s"),
+            sql.SQL(" ORDER BY f.created_at DESC, f.fact_id ASC LIMIT %(limit)s"),
         )
         return tuple(facts)
 
@@ -703,7 +703,7 @@ class PostgresReader:
                 key=lambda f: (
                     f.valid_at is None,
                     -(f.valid_at if f.valid_at is not None else 0.0),
-                    -f.recorded_at,
+                    -f.created_at,
                     f.id.value,
                 ),
             )

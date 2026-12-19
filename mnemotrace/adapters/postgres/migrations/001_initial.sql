@@ -116,8 +116,8 @@ CREATE TABLE mnemotrace.messages (
     append_seq bigint GENERATED ALWAYS AS IDENTITY,
     role text NOT NULL,
     content text NOT NULL,
-    event_time mnemotrace.epoch_seconds,
-    recorded_at mnemotrace.epoch_seconds NOT NULL,
+    sent_at mnemotrace.epoch_seconds,
+    created_at mnemotrace.epoch_seconds NOT NULL,
     PRIMARY KEY (space_id, message_id),
     FOREIGN KEY (space_id, session_id) REFERENCES mnemotrace.sessions
 );
@@ -151,7 +151,7 @@ CREATE TABLE mnemotrace.facts (
     text text NOT NULL,
     valid_at mnemotrace.epoch_seconds,
     invalid_at mnemotrace.epoch_seconds,
-    recorded_at mnemotrace.epoch_seconds NOT NULL,
+    created_at mnemotrace.epoch_seconds NOT NULL,
     expired_at mnemotrace.epoch_seconds,
     labels text[] NOT NULL,
     sensitive boolean NOT NULL,
@@ -163,18 +163,18 @@ CREATE TABLE mnemotrace.facts (
     CHECK (num_nonnulls(object_entity_id, object_value) = 1),
     CHECK ((invalid_at IS NULL) = (expired_at IS NULL)),
     CHECK (valid_at < invalid_at),
-    CHECK (recorded_at <= expired_at),
+    CHECK (created_at <= expired_at),
     CHECK (cardinality(profile_groups) <= 4 AND array_position(profile_groups, NULL) IS NULL
         AND profile_groups <@ ARRAY['basic', 'communication_preferences', 'preferences', 'constraints']::text[])
 );
 
 CREATE INDEX facts_timeline
-    ON mnemotrace.facts (space_id, recorded_at DESC, fact_id);
+    ON mnemotrace.facts (space_id, created_at DESC, fact_id);
 CREATE INDEX facts_event_timeline
     ON mnemotrace.facts (space_id, valid_at DESC, fact_id)
     WHERE valid_at IS NOT NULL;
 CREATE INDEX facts_slot
-    ON mnemotrace.facts (space_id, subject_id, predicate, recorded_at DESC, fact_id);
+    ON mnemotrace.facts (space_id, subject_id, predicate, created_at DESC, fact_id);
 CREATE INDEX facts_cutoff
     ON mnemotrace.facts (space_id, invalid_at) WHERE invalid_at IS NOT NULL;
 CREATE INDEX facts_edges_out

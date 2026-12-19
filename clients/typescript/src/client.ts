@@ -173,9 +173,9 @@ function isSourceMessage(message: MessageResponse): boolean {
   return isResourceId(message?.message_id) && isSessionId(message.session_id)
     && (message.role === 'user' || message.role === 'assistant')
     && typeof message.content === 'string'
-    && (message.event_time === null || (typeof message.event_time === 'string'
-      && Number.isFinite(Date.parse(message.event_time))))
-    && typeof message.recorded_at === 'string' && Number.isFinite(Date.parse(message.recorded_at))
+    && (message.sent_at === null || (typeof message.sent_at === 'string'
+      && Number.isFinite(Date.parse(message.sent_at))))
+    && typeof message.created_at === 'string' && Number.isFinite(Date.parse(message.created_at))
 }
 
 function isRecallResponse(value: unknown): value is RecallResponse {

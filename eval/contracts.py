@@ -47,7 +47,7 @@ class Turn:
     id: str
     role: Role
     text: str
-    event_time: str | None = None
+    sent_at: str | None = None
     speaker: str | None = None
 
 
@@ -118,8 +118,8 @@ class SourceMessage(Record):
     turn_id: str
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1)
-    event_time: str | None
-    recorded_at: str
+    sent_at: str | None
+    created_at: str
 
 
 class Retrieval(Record):

@@ -19,7 +19,7 @@ class RememberMessage(BaseModel):
 
     role: Role
     content: NonblankText
-    event_time: RFC3339 | None = None
+    sent_at: RFC3339 | None = None
 
     def to_input(self) -> MessageInput:
         """转换为核心写入接受的消息。"""
@@ -29,7 +29,7 @@ class RememberMessage(BaseModel):
         return MessageInput(
             role,
             self.content,
-            self.event_time.timestamp() if self.event_time is not None else None,
+            self.sent_at.timestamp() if self.sent_at is not None else None,
         )
 
 

@@ -246,7 +246,7 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
                     replace(original, object=LiteralValue("咖啡")),
                     replace(original, text="修改原正文"),
                     replace(original, valid_at=21.0),
-                    replace(original, recorded_at=11.0),
+                    replace(original, created_at=11.0),
                 ):
                     with pytest.raises(ValueError):
                         await writer.save_facts((incoming, changed), changed_at=40.0)

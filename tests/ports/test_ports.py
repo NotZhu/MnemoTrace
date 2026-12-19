@@ -64,7 +64,7 @@ _FACT = Fact(
     text="喜欢喝茶",
     valid_at=None,
     invalid_at=None,
-    recorded_at=10.0,
+    created_at=10.0,
     expired_at=None,
     provenance=(),
     labels=(),
@@ -128,7 +128,7 @@ def test_ports_smoke() -> None:
             space_id=space.id,
             subject=EntityRef(subject.id),
             text=completion.text,
-            recorded_at=now,
+            created_at=now,
             provenance=(message.id,),
             source=Source.EXTRACTED,
         )
@@ -378,7 +378,7 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
     asyncio.run(exercise())
 
 
-def test_message_replay_retains_first_recorded_at_and_append_order() -> None:
+def test_message_replay_retains_first_created_at_and_append_order() -> None:
     """同 ID 重试沿用原收录时刻，原文字段冲突时拒绝整批追加。"""
 
     async def exercise() -> None:
@@ -395,9 +395,9 @@ def test_message_replay_retains_first_recorded_at_and_append_order() -> None:
             10.0,
         )
         following = replace(
-            original, id=MessageId("following"), content="记下了", recorded_at=20.0
+            original, id=MessageId("following"), content="记下了", created_at=20.0
         )
-        retry = replace(original, recorded_at=30.0)
+        retry = replace(original, created_at=30.0)
         rejected = replace(following, id=MessageId("rejected"))
         async with storage.session(_SPACE.id, write=True) as session:
             await session.register_session(session_id)
@@ -406,7 +406,7 @@ def test_message_replay_retains_first_recorded_at_and_append_order() -> None:
             await session.append_messages((retry,))
             for conflicting in (
                 replace(retry, content="另一段原文"),
-                replace(retry, event_time=6.0),
+                replace(retry, sent_at=6.0),
             ):
                 with pytest.raises(ValueError, match="冲突"):
                     await session.append_messages((rejected, conflicting))
@@ -484,7 +484,7 @@ def test_fact_query_time_filters_and_cursor() -> None:
             provenance=(message.id,),
             source=Source.EXTRACTED,
         )
-        unknown = replace(_FACT, id=FactId("e"), recorded_at=50.0)
+        unknown = replace(_FACT, id=FactId("e"), created_at=50.0)
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
             await session.register_session(message.session_id)
@@ -519,7 +519,7 @@ def test_fact_query_time_filters_and_cursor() -> None:
                 FactQuery(filters=filters, limit=2), reference_time=100.0
             )
             assert first == (unknown, ended)
-            cursor = FactCursor(first[-1].recorded_at, first[-1].id)
+            cursor = FactCursor(first[-1].created_at, first[-1].id)
             assert await session.query_facts(
                 FactQuery(filters=filters, after=cursor), reference_time=100.0
             ) == (current, unknown_end, future)
@@ -756,7 +756,7 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
             object=LiteralValue("咖啡"),
             text="喜欢喝咖啡",
             valid_at=cutoff,
-            recorded_at=published_at,
+            created_at=published_at,
         )
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)

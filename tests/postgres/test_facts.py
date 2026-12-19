@@ -316,7 +316,7 @@ def test_fact_filters_and_keyset_paging(database: PgDatabase) -> None:
                 expired_at=60.0,
             )
             unknown_end = replace(fact(subject, "c"), invalid_at=35.0, expired_at=60.0)
-            future = replace(fact(subject, "中"), valid_at=100.0, recorded_at=12.0)
+            future = replace(fact(subject, "中"), valid_at=100.0, created_at=12.0)
             unknown = fact(subject, "ä")
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
@@ -353,7 +353,7 @@ def test_fact_filters_and_keyset_paging(database: PgDatabase) -> None:
                     FactQuery(timeline, limit=2), reference_time=50.0
                 )
                 assert first == (future, ended)
-                cursor = FactCursor(first[-1].recorded_at, first[-1].id)
+                cursor = FactCursor(first[-1].created_at, first[-1].id)
                 assert await reader.query_facts(
                     FactQuery(timeline, after=cursor),
                     reference_time=50.0,

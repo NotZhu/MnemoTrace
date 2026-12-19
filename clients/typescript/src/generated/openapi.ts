@@ -715,10 +715,10 @@ export interface components {
             source_message_ids: string[];
             relation: components["schemas"]["RelationResponse"] | null;
             /**
-             * Recorded At
+             * Created At
              * Format: date-time
              */
-            recorded_at: string;
+            created_at: string;
             /** Expired At */
             expired_at: string | null;
             /** Sensitive */
@@ -813,13 +813,13 @@ export interface components {
             role: components["schemas"]["Role"];
             /** Content */
             content: string;
-            /** Event Time */
-            event_time: string | null;
+            /** Sent At */
+            sent_at: string | null;
             /**
-             * Recorded At
+             * Created At
              * Format: date-time
              */
-            recorded_at: string;
+            created_at: string;
         };
         /**
          * OperationError
@@ -1057,8 +1057,8 @@ export interface components {
             role: components["schemas"]["Role"];
             /** Content */
             content: string;
-            /** Event Time */
-            event_time?: string | null;
+            /** Sent At */
+            sent_at?: string | null;
         };
         /**
          * RememberRequest

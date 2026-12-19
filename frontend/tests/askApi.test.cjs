@@ -93,7 +93,7 @@ test('api.recall 与 api.answerStream 遵循 /v1/spaces/{space_id} 契约并校�
     rerank_applied: true,
     source_messages: [{
       message_id: messageId, session_id: 'd'.repeat(32), role: 'user',
-      content: '我喜欢美式咖啡', recorded_at: iso, event_time: null,
+      content: '我喜欢美式咖啡', created_at: iso, sent_at: null,
     }],
     source_messages_truncated: false,
     truncated: false,

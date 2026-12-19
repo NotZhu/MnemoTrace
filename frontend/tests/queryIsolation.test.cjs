@@ -37,7 +37,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve))
 const resourceId = value => value.toString(16).padStart(32, '0')
 const sourceMessage = messageId => response({
   message_id: messageId, session_id: 'e'.repeat(32), role: 'user', content: 'Synthetic source',
-  event_time: null, recorded_at: '2026-12-05T08:00:00Z',
+  sent_at: null, created_at: '2026-12-05T08:00:00Z',
 })
 
 function setup(savedErrors = null, hooks = {}, browser = {}) {
@@ -288,8 +288,8 @@ test('原文溯源查询按账号隔离，切换账号后重新请求且退出�
       session_id: sessionId,
       role: 'user',
       content: request.sessionId,
-      event_time: null,
-      recorded_at: '2026-12-05T08:00:00Z',
+      sent_at: null,
+      created_at: '2026-12-05T08:00:00Z',
     }))
     s.login(validSpaceA)
     const first = s.useFactSources([messageId], true)

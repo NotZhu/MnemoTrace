@@ -252,7 +252,7 @@ class FakeSpaceSession:
             existing = self._messages.get(message.id)
             if existing is None:
                 existing = pending.setdefault(message.id, message)
-            if existing != replace(message, recorded_at=existing.recorded_at):
+            if existing != replace(message, created_at=existing.created_at):
                 raise ValueError("同 ID 的消息字段冲突")
         self._messages.update(pending)
         self._message_positions.update(
@@ -513,7 +513,7 @@ class FakeSpaceSession:
         filters = FactFilter(state=spec.state, exclude_sensitive=spec.exclude_sensitive)
         ordered = sorted(
             self._matching_facts(filters, reference_time),
-            key=lambda f: (f.recorded_at, f.id.value),
+            key=lambda f: (f.created_at, f.id.value),
             reverse=True,
         )
         rows = []
@@ -558,12 +558,12 @@ class FakeSpaceSession:
         """
         ordered = sorted(
             self._matching_facts(spec.filters, reference_time),
-            key=lambda fact: (-fact.recorded_at, fact.id.value),
+            key=lambda fact: (-fact.created_at, fact.id.value),
         )
         if spec.after is not None:
-            cursor = (-spec.after.recorded_at, spec.after.fact_id.value)
+            cursor = (-spec.after.created_at, spec.after.fact_id.value)
             ordered = [
-                fact for fact in ordered if (-fact.recorded_at, fact.id.value) > cursor
+                fact for fact in ordered if (-fact.created_at, fact.id.value) > cursor
             ]
         return tuple(ordered[: spec.limit])
 
@@ -614,7 +614,7 @@ class FakeSpaceSession:
                 key=lambda f: (
                     f.valid_at is None,
                     -(f.valid_at if f.valid_at is not None else 0.0),
-                    -f.recorded_at,
+                    -f.created_at,
                     f.id.value,
                 )
             )

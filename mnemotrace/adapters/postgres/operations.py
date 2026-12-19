@@ -28,7 +28,7 @@ from ...application.remember import (
     MessageInput,
     RememberResult,
     RememberStage,
-    validate_message_event_times,
+    validate_message_timestamps,
 )
 from ...application.sessions import resolve_session
 from ...application.task_policy import (
@@ -118,7 +118,7 @@ class PostgresOperations:
         session_id = command.session_id
         messages = command.messages
         payload = [
-            {"role": item.role, "content": item.content, "event_time": item.event_time}
+            {"role": item.role, "content": item.content, "sent_at": item.sent_at}
             for item in messages
         ]
         # 以提交时的会话标识计算摘要，自动分配的标识不参与重放匹配。
@@ -145,8 +145,8 @@ class PostgresOperations:
                 if existing[0] != request_hash:
                     raise IdempotencyConflict
                 return _operation(existing[1:])
-            validate_message_event_times(
-                (item.event_time for item in messages),
+            validate_message_timestamps(
+                (item.sent_at for item in messages),
                 timezone=settings.extraction_timezone,
             )
             if not settings.configured:

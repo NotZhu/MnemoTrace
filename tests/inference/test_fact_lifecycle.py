@@ -80,10 +80,10 @@ def test_duplicates_choose_one_stable_target_and_merges_sources() -> None:
         candidate("repeat", other_evidence=(MessageId("proposal"),)),
         candidate("proposal", other_evidence=(MessageId("repeat"),)),
     )
-    selected = replace(old.fact, id=FactId("a"), recorded_at=50.0)
+    selected = replace(old.fact, id=FactId("a"), created_at=50.0)
     alternatives = (
         replace(selected, id=FactId("b")),
-        replace(selected, id=FactId("0"), recorded_at=60.0),
+        replace(selected, id=FactId("0"), created_at=60.0),
     )
     conflicting = replace(selected, id=FactId("conflicting"), valid_at=5.0)
     result = _decide(

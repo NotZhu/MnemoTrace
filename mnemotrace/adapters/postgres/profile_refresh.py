@@ -499,12 +499,12 @@ def _group_evidence_query(group: ProfileGroup) -> sql.Composed:
     return sql.SQL("""
         SELECT fact_id, predicate, text, valid_at, invalid_at
         FROM (
-            SELECT fact_id, predicate, text, valid_at, invalid_at, recorded_at
+            SELECT fact_id, predicate, text, valid_at, invalid_at, created_at
             FROM mnemotrace.facts
             WHERE {} AND mnemotrace.epoch_range(valid_at, invalid_at, '[)') @> %(at)s::double precision
             LIMIT %(limit)s
         ) AS evidence
-        ORDER BY valid_at DESC NULLS LAST, recorded_at DESC, fact_id
+        ORDER BY valid_at DESC NULLS LAST, created_at DESC, fact_id
         """).format(profile_fact_scope(group))
 
 

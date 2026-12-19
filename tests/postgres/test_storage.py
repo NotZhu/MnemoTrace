@@ -161,7 +161,7 @@ def test_space_scope_message_replay_and_entity_identity(database: PgDatabase) ->
                         pytest.fail("越权读会话已打开")
 
             first = message(primary, "m", at=20.0)
-            replay = replace(first, recorded_at=90.0)
+            replay = replace(first, created_at=90.0)
             second = message(primary, "second", at=10.0)
             new = message(primary, "uncommitted")
             other_session = message(primary, "elsewhere", session=SessionId("else"))
@@ -178,7 +178,7 @@ def test_space_scope_message_replay_and_entity_identity(database: PgDatabase) ->
                 await writer.append_messages((replay,))
                 for conflict in (
                     replace(replay, content="改写"),
-                    replace(replay, event_time=None),
+                    replace(replay, sent_at=None),
                     replace(replay, role=Role.ASSISTANT),
                     replace(replay, session_id=other_session.session_id),
                     replace(replay, space_id=sibling.id),

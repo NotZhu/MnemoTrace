@@ -29,7 +29,7 @@ interface TimelineMonthGroup {
 }
 
 function factDateOnly(fact: FactItem): string {
-  return splitStamp(formatDateTime(fact.valid_at ?? fact.recorded_at)).date
+  return splitStamp(formatDateTime(fact.valid_at ?? fact.created_at)).date
 }
 
 function parseStamp(iso: string | null | undefined): ParsedStamp {
@@ -57,7 +57,7 @@ function groupByMonth(items: TimelineItem[]): TimelineMonthGroup[] {
   let lastYear: string | null = null
 
   for (const item of items) {
-    const stamp = parseStamp(item.entry.fact.valid_at ?? item.entry.fact.recorded_at)
+    const stamp = parseStamp(item.entry.fact.valid_at ?? item.entry.fact.created_at)
     const key = stamp.year && stamp.month ? `${stamp.year}-${stamp.month}` : 'other'
     let group = groups[groups.length - 1]
     if (!group || group.key !== key) {
@@ -132,7 +132,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
               return (
                 <li key={fact.fact_id} className="relative flex items-start gap-4 py-2">
                   <time
-                    dateTime={fact.valid_at ?? fact.recorded_at ?? undefined}
+                    dateTime={fact.valid_at ?? fact.created_at ?? undefined}
                     data-tooltip={stamp.full || undefined}
                     className="w-[62px] shrink-0 pt-0.5 text-right tabular-nums leading-tight"
                   >

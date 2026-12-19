@@ -127,10 +127,10 @@ export default function Facts() {
               {list.isPlaceholderData && <p role="status" className="px-4 py-2 text-xs text-ghost">{t.facts.updating}</p>}
               <ul className="divide-y divide-line/40">
                 {facts.map(({ fact, validity }) => {
-                  const recordedFull = formatDateTime(fact.recorded_at)
-                  const recordedDate = splitStamp(recordedFull).date
+                  const createdFull = formatDateTime(fact.created_at)
+                  const createdDate = splitStamp(createdFull).date
                   const validDate = fact.valid_at ? splitStamp(formatDateTime(fact.valid_at)).date : ''
-                  const showOccurred = Boolean(validDate && validDate !== recordedDate)
+                  const showOccurred = Boolean(validDate && validDate !== createdDate)
                   const invalidFull = formatDateTime(fact.invalid_at)
                   const invalidDate = splitStamp(invalidFull).date
                   const labels = savedCategories(fact.labels)
@@ -147,7 +147,7 @@ export default function Facts() {
                             {t.facts.validity[validity]}
                           </span>
                         )}
-                        {recordedDate && <time dateTime={fact.recorded_at} className="tabular-nums">{t.facts.recordedAt(recordedDate)}</time>}
+                        {createdDate && <time dateTime={fact.created_at} className="tabular-nums">{t.facts.createdAt(createdDate)}</time>}
                         {showOccurred && (
                           <time dateTime={fact.valid_at ?? undefined} className="tabular-nums text-ghost/70">
                             {t.facts.occurredAt(validDate)}
@@ -257,7 +257,7 @@ export default function Facts() {
               <ol className="flex flex-col gap-3.5 pt-1">
                 {sourceMessages.map((message) => {
                   const isUser = message.role === 'user'
-                  const stamp = formatDateTime(message.event_time ?? message.recorded_at)
+                  const stamp = formatDateTime(message.sent_at ?? message.created_at)
                   const shortStamp = stamp.length >= 16 ? stamp.slice(0, 16) : stamp
                   return (
                     <li
@@ -277,7 +277,7 @@ export default function Facts() {
                       </div>
                       {shortStamp && (
                         <time
-                          dateTime={message.event_time ?? message.recorded_at}
+                          dateTime={message.sent_at ?? message.created_at}
                           className="mt-1.5 px-1.5 text-[11px] tabular-nums text-ghost/75"
                         >
                           {shortStamp}

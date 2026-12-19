@@ -195,7 +195,7 @@ async def _scope(
                     await writer.purge_space()
 
 
-def test_http_rejects_unrepresentable_event_time_before_enqueue(
+def test_http_rejects_unrepresentable_sent_at_before_enqueue(
     database: PgDatabase,
 ) -> None:
     """新批次的发言时刻须能转换到配置的抽取时区。"""
@@ -209,7 +209,7 @@ def test_http_rejects_unrepresentable_event_time_before_enqueue(
                 {
                     "role": "user",
                     "content": "日期边界",
-                    "event_time": "9999-12-31T23:30:00Z",
+                    "sent_at": "9999-12-31T23:30:00Z",
                 },
             ]
             rejected = await scope.client.post(
@@ -222,7 +222,7 @@ def test_http_rejects_unrepresentable_event_time_before_enqueue(
             assert rejected.json()["errors"] == [
                 {
                     "location": "body",
-                    "path": "/messages/1/event_time",
+                    "path": "/messages/1/sent_at",
                     "code": "invalid_value",
                 }
             ]
@@ -230,7 +230,7 @@ def test_http_rejects_unrepresentable_event_time_before_enqueue(
                 "items"
             ] == []
 
-            messages[1]["event_time"] = "2026-11-27T12:00:00Z"
+            messages[1]["sent_at"] = "2026-11-27T12:00:00Z"
             accepted = await scope.client.post(
                 scope.path + "/remember",
                 headers=headers,
@@ -250,7 +250,7 @@ def test_timezone_validation_preserves_admitted_replays(
         zone = ZoneInfo("Asia/Shanghai")
         async with _scope(database, extraction_timezone=zone.key) as scope:
             session = await scope.new_session()
-            event_time = "9999-12-31T23:30:00Z"
+            sent_at = "9999-12-31T23:30:00Z"
             text = "切换时区前受理的消息"
             key = "admitted-before-switch"
             existing = await PostgresOperations(
@@ -263,13 +263,13 @@ def test_timezone_validation_preserves_admitted_replays(
                     idempotency_key=key,
                     messages=(
                         MessageInput(
-                            "user", text, datetime.fromisoformat(event_time).timestamp()
+                            "user", text, datetime.fromisoformat(sent_at).timestamp()
                         ),
                     ),
                 ),
             )
             headers = {**scope.headers, "Idempotency-Key": key}
-            message = {"role": "user", "content": text, "event_time": event_time}
+            message = {"role": "user", "content": text, "sent_at": sent_at}
             replay = await scope.client.post(
                 scope.path + "/remember",
                 headers=headers,
@@ -296,7 +296,7 @@ def test_timezone_validation_preserves_admitted_replays(
             assert failed["error"] == {"code": "invalid_message"}
             assert model.prompts == []
 
-            accepted = await scope.submit(session, "without-event-time", text)
+            accepted = await scope.submit(session, "without-sent-at", text)
             assert accepted.status_code == 202, accepted.text
             assert await scope.runner(model, timezone=zone).run_once()
             published = (await scope.status(accepted.headers["Location"])).json()
@@ -304,7 +304,7 @@ def test_timezone_validation_preserves_admitted_replays(
             (message_id,) = published["message_ids"]
             raw = await scope.status(f"{scope.path}/messages/{message_id}")
             assert raw.status_code == 200, raw.text
-            assert raw.json()["event_time"] == published["created_at"]
+            assert raw.json()["sent_at"] == published["created_at"]
 
     run(exercise())
 
@@ -377,7 +377,7 @@ def test_http_admission_idempotency_capacity_and_publication(
             original = await scope.status(scope.path + "/messages/" + message_id)
             assert original.json()["content"] == _FACT
             assert datetime.fromisoformat(
-                original.json()["event_time"]
+                original.json()["sent_at"]
             ) == datetime.fromisoformat(result["created_at"])
             assert (await scope.submit(session, "first", _FACT)).json() == result
             assert (await scope.status(audit_path)).json() == audit
@@ -388,7 +388,7 @@ def test_http_admission_idempotency_capacity_and_publication(
                     "role": "user",
                     "content": _FACT,
                     "reference_time": datetime.fromisoformat(
-                        original.json()["event_time"]
+                        original.json()["sent_at"]
                     ).isoformat(),
                 }
             ]
@@ -454,7 +454,7 @@ def test_http_write_worker_uses_extraction_timezone(
                         {
                             "role": "user",
                             "content": f"今天起，{_FACT}",
-                            "event_time": "2026-11-22T00:30:00+08:00",
+                            "sent_at": "2026-11-22T00:30:00+08:00",
                         }
                     ],
                 },
@@ -480,7 +480,7 @@ def test_http_write_worker_uses_extraction_timezone(
             (message_id,) = result["message_ids"]
             original = await scope.status(f"{scope.path}/messages/{message_id}")
             assert original.status_code == 200
-            assert original.json()["event_time"] == "2026-11-21T16:30:00Z"
+            assert original.json()["sent_at"] == "2026-11-21T16:30:00Z"
 
     run(exercise())
 
@@ -506,16 +506,16 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                 headers={**scope.headers, "Idempotency-Key": "key"},
                 json={
                     "session_id": session.rsplit("/", 1)[-1],
-                    "messages": [{"role": "system", "content": " ", "event_time": 7}],
+                    "messages": [{"role": "system", "content": " ", "sent_at": 7}],
                 },
             )
             assert invalid.status_code == 422
             assert {error["path"] for error in invalid.json()["errors"]} == {
                 "/messages/0/role",
                 "/messages/0/content",
-                "/messages/0/event_time",
+                "/messages/0/sent_at",
             }
-            for event_time in (
+            for sent_at in (
                 "0001-01-01T00:00:00+01:00",
                 "9999-12-31T23:59:59.999999Z",
             ):
@@ -528,15 +528,13 @@ def test_http_rejects_invalid_batch_or_missing_models(database: PgDatabase) -> N
                             {
                                 "role": "user",
                                 "content": "合成消息",
-                                "event_time": event_time,
+                                "sent_at": sent_at,
                             }
                         ],
                     },
                 )
                 assert invalid_time.status_code == 422
-                assert (
-                    invalid_time.json()["errors"][0]["path"] == "/messages/0/event_time"
-                )
+                assert invalid_time.json()["errors"][0]["path"] == "/messages/0/sent_at"
             invalid_unicode = await scope.client.post(
                 scope.path + "/remember",
                 headers={

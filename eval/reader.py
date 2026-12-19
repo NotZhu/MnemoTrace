@@ -77,7 +77,7 @@ class Reader:
         suffix = ""
         source_tokens = 0
         for message in retrieval.source_messages:
-            stamp = message.event_time or message.recorded_at
+            stamp = message.sent_at or message.created_at
             line = f"[M{len(ids) + 1} | {message.role} | {stamp}] {message.content}"
             candidate = suffix + EVIDENCE_SEPARATOR + line
             count = self.token_count(candidate)

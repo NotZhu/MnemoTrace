@@ -67,7 +67,7 @@ def _fact(identifier: str, text: str) -> Fact:
         text=text,
         valid_at=None,
         invalid_at=None,
-        recorded_at=10.0,
+        created_at=10.0,
         expired_at=None,
         provenance=(),
         labels=(),
@@ -129,7 +129,7 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
     text = "发布规范"
     candidates = tuple(_fact(identifier, text) for identifier in "abcdef")
     unknown, backfill, recent, fourth, fifth, sixth = candidates
-    backfill = replace(backfill, valid_at=old, recorded_at=now)
+    backfill = replace(backfill, valid_at=old, created_at=now)
     recent = replace(recent, valid_at=now)
     salience_before = FactSalience(2.5, now)
     strong = replace(_fact("strong", text), valid_at=old)

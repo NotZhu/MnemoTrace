@@ -105,7 +105,7 @@ class FakeEvalApi:
             assert body == {
                 "session_id": SESSION_ID,
                 "messages": [
-                    {"role": "user", "content": "format XLSX", "event_time": EVENT_TIME}
+                    {"role": "user", "content": "format XLSX", "sent_at": EVENT_TIME}
                 ],
             }
             if len(self.remember_keys) == 1:
@@ -148,8 +148,8 @@ class FakeEvalApi:
                     "session_id": SESSION_ID,
                     "role": "user",
                     "content": "format XLSX",
-                    "event_time": EVENT_TIME,
-                    "recorded_at": EVENT_TIME,
+                    "sent_at": EVENT_TIME,
+                    "created_at": EVENT_TIME,
                 }
             ]
         assert body == {"query": "Which format?", "top_k": 15, "track_usage": False}

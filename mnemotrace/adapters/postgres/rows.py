@@ -82,8 +82,8 @@ def message_from_row(
     session_id: str,
     role: str,
     content: str,
-    event_time: float | None,
-    recorded_at: float,
+    sent_at: float | None,
+    created_at: float,
 ) -> Message:
     """从消息表还原会话原文。
 
@@ -93,8 +93,8 @@ def message_from_row(
         session_id: 原文所属会话的标识。
         role: 持久化的发言角色。
         content: 未经改写的正文。
-        event_time: 消息事件时刻，缺失时为 None。
-        recorded_at: 首次收录时刻，单位为 UTC epoch 秒。
+        sent_at: 消息事件时刻，缺失时为 None。
+        created_at: 首次收录时刻，单位为 UTC epoch 秒。
 
     Returns:
         原文快照。
@@ -105,8 +105,8 @@ def message_from_row(
         SessionId(session_id),
         Role(role),
         content,
-        event_time,
-        recorded_at,
+        sent_at,
+        created_at,
     )
 
 
@@ -152,7 +152,7 @@ class FactRow(TypedDict):
     text: str
     valid_at: float | None
     invalid_at: float | None
-    recorded_at: float
+    created_at: float
     expired_at: float | None
     labels: list[str]
     sensitive: bool
@@ -186,7 +186,7 @@ def fact_from_row(**row: Unpack[FactRow]) -> Fact:
         text=row["text"],
         valid_at=row["valid_at"],
         invalid_at=row["invalid_at"],
-        recorded_at=row["recorded_at"],
+        created_at=row["created_at"],
         expired_at=row["expired_at"],
         provenance=tuple(map(MessageId, row["provenance"])),
         labels=tuple(map(Label, row["labels"])),
@@ -218,7 +218,7 @@ def fact_to_row(fact: Fact) -> FactRow:
         "text": fact.text,
         "valid_at": fact.valid_at,
         "invalid_at": fact.invalid_at,
-        "recorded_at": fact.recorded_at,
+        "created_at": fact.created_at,
         "expired_at": fact.expired_at,
         "labels": [label.value for label in fact.labels],
         "sensitive": fact.sensitive,

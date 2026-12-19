@@ -110,7 +110,7 @@ export function DashboardHighlights({
           <div className="flex flex-col">
             {visibleFacts.map((fact) => {
               const validity = factValidity(fact, evaluatedAt)
-              const dateText = formatFactDate(fact.recorded_at)
+              const dateText = formatFactDate(fact.created_at)
               return (
                 <div
                   key={fact.fact_id}

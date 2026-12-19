@@ -231,7 +231,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                         {
                             "role": "user",
                             "content": _FACT,
-                            "event_time": "2025-01-01T00:00:00Z",
+                            "sent_at": "2025-01-01T00:00:00Z",
                         }
                     ],
                     "session_id": "synthetic-chat",

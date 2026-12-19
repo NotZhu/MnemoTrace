@@ -281,7 +281,7 @@ export const copy = {
     relationLabel: '关系类型',
     sessionLabel: '会话标识',
     sensitive: '敏感',
-    recordedAt: (date: string) => `记录于 ${date}`,
+    createdAt: (date: string) => `记录于 ${date}`,
     occurredAt: (date: string) => `发生于 ${date}`,
     invalidAt: (date: string) => `失效于 ${date}`,
     emptyTitle: '没有匹配的事实',
