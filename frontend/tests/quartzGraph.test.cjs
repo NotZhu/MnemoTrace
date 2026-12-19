@@ -123,8 +123,8 @@ const wrapperSource = esbuild.buildSync({
 
 function wrapperHarness() {
   const states = [], effects = [], calls = []
-  let stateIndex = 0, effectIndex = 0, pending = [], created = 0, resolveGraph, observer
-  const creation = new Promise(resolve => {resolveGraph = resolve})
+  let stateIndex = 0, effectIndex = 0, pending = [], created = 0, resolveGraph, rejectGraph, observer
+  const creation = new Promise((resolve, reject) => {resolveGraph = resolve; rejectGraph = reject})
   const preferenceState = {graph:{...settings},activeScope:'synthetic-wrapper',setGraph(patch) {this.graph={...this.graph,...patch}},resetGraph() {this.graph={...settings}}}
   const usePreferences = selector => selector(preferenceState)
   usePreferences.getState = () => preferenceState
@@ -157,22 +157,23 @@ function wrapperHarness() {
       return require(name)
     },
   })
-  function findHost(tree) {
+  function findNode(tree, predicate) {
     if (!tree || typeof tree !== 'object') return
-    if (tree.props?.className === 'graph-canvas') return tree
-    for (const child of [].concat(tree.props?.children ?? [])) {const found = findHost(child); if (found) return found}
+    if (predicate(tree)) return tree
+    for (const child of [].concat(tree.props?.children ?? [])) {const found = findNode(child, predicate); if (found) return found}
   }
   function render(props = {data: {nodes: [node('a')], edges: []}, selectedId: null}) {
     stateIndex = effectIndex = 0; pending = []
     const tree = moduleData.exports.ForceGraph(props)
-    findHost(tree).ref.current = {clientWidth: 900, clientHeight: 500}
+    findNode(tree, item => item.props?.className === 'graph-canvas').ref.current = {clientWidth: 900, clientHeight: 500}
     pending.forEach(callback => callback())
     return tree
   }
-  return {render, calls, graph,
+  return {render, findNode, calls, graph,
     created: () => created,
     async flush() {for (let i=0;i<8;i++) await Promise.resolve()},
     resolve: () => resolveGraph(graph),
+    reject: error => rejectGraph(error),
     resize: () => observer([{contentRect:{width:700,height:400}}]),
     unmount: () => effects.forEach(effect => effect.cleanup?.()),
   }
@@ -228,6 +229,56 @@ test('数据请求和空结果复用画布，同一范围保留视图，新搜�
   assert.equal(h.created(),1)
   h.unmount()
   assert.equal(h.calls.filter(c=>c.name==='destroy').length,1)
+})
+
+test('关闭加载提示时不在空态后叠加 Spinner，默认有图初始化期间显示且报错浮于顶层', async () => {
+  const hidden = wrapperHarness()
+  let tree = hidden.render({data: {nodes: [], edges: []}, showLoading: false})
+  await hidden.flush()
+  tree = hidden.render({data: {nodes: [], edges: []}, showLoading: false})
+  assert.equal(hidden.findNode(tree, item => item.type?.name === 'Spinner'), undefined)
+  hidden.reject(new Error('synthetic webgl error'))
+  await hidden.flush()
+  tree = hidden.render({data: {nodes: [], edges: []}, showLoading: false})
+  assert.ok(hidden.findNode(tree, item => typeof item.props?.className === 'string' && item.props.className.includes('z-20') && item.props.className.includes('text-center')))
+  assert.equal(hidden.findNode(tree, item => item.type?.name === 'Spinner'), undefined)
+  hidden.unmount()
+
+  const shown = wrapperHarness()
+  let visibleTree = shown.render({data: {nodes: [node('a')], edges: []}})
+  await shown.flush()
+  visibleTree = shown.render({data: {nodes: [node('a')], edges: []}})
+  assert.ok(shown.findNode(visibleTree, item => item.type?.name === 'Spinner'))
+  shown.resolve()
+  await shown.flush()
+  visibleTree = shown.render({data: {nodes: [node('a')], edges: []}})
+  assert.equal(shown.findNode(visibleTree, item => item.type?.name === 'Spinner'), undefined)
+  assert.ok(shown.findNode(visibleTree, item => item.props?.className === 'graph-toolbar graph-glass'))
+  shown.unmount()
+})
+
+test('无可见节点、未就绪或渲染失败时隐藏右下角视图工具条', async () => {
+  const h = wrapperHarness()
+  const liveData = { nodes: [node('a'), node('b')], edges: [edge('a', 'b', true)] }
+  const historyOnlyData = { nodes: [node('a'), node('b')], edges: [edge('a', 'b', false)] }
+
+  // 未就绪时不展示
+  let tree = h.render({ data: liveData, liveOnly: true })
+  await h.flush()
+  assert.equal(h.findNode(tree, item => item.props?.role === 'toolbar'), undefined)
+
+  // 空数据就绪后也不展示
+  h.resolve()
+  await h.flush()
+  tree = h.render({ data: { nodes: [], edges: [] }, liveOnly: true })
+  assert.equal(h.findNode(tree, item => item.props?.role === 'toolbar'), undefined)
+
+  // 有可见节点且就绪时展示，全部被仅当前过滤掉时收起
+  tree = h.render({ data: liveData, liveOnly: true })
+  assert.ok(h.findNode(tree, item => item.props?.role === 'toolbar'))
+  tree = h.render({ data: historyOnlyData, liveOnly: true })
+  assert.equal(h.findNode(tree, item => item.props?.role === 'toolbar'), undefined)
+  h.unmount()
 })
 
 const minimapCompiled = esbuild.buildSync({

@@ -67,12 +67,12 @@ function setup() {
         DEFAULT_SPACE_PREFERENCES: { graph: { liveOnly: true, hideSensitive: true } },
         usePreferences,
         useSpacePreference(_page,field) {
-          return hookReact.useState(field === 'liveOnly')
+          return hookReact.useState(true)
         },
       }
       if (name === '../hooks/queries') return {useGraph(params) {queries.push(params); return typeof result === 'function' ? result(params) : result}}
       if (name === '../components/ui') return Object.fromEntries(
-        ['Card', 'CardTitle', 'EmptyState', 'ErrorState', 'PageHeader', 'Spinner'].map(key => [key, () => null]),
+        ['Card', 'CardTitle', 'EmptyState', 'ErrorState', 'PageHeader', 'Spinner'].map(key => [key, { [key]: () => null }[key]]),
       )
       if (name === '../components/ForceGraph') return {ForceGraph: () => null}
       return require(name)
@@ -321,4 +321,53 @@ test('空空间或仅有历史关系时隐藏左上角 0 计数并显示空态�
   s.toggleCurrent()
   assert.equal(s.graph().props.data,data)
   assert.ok(findNode(s.render(),n=>n.type==='h3' && n.props.children==='2 个实体 · 1 条关系'))
+})
+
+test('首次加载和空态不叠加左上角更新文案与画布 Spinner，仅在有图更新时提示左上角', () => {
+  const s = setup()
+
+  // 首次刷新/加载中（尚未有图）：左上角不显示“正在更新图谱…”，画布也不叠加第二个 Spinner
+  s.setResult({ isLoading: true, isFetching: true, isError: false })
+  let tree = s.render()
+  assert.equal(findNode(tree, n => n.props?.className === 'graph-status'), undefined)
+  assert.equal(s.graph().props.showLoading, false)
+  assert.ok(findNode(tree, n => n.type?.name === 'Spinner'))
+
+  // 空结果就绪：显示居中空态，画布静默完成初始化，不再弹出 Spinner
+  s.setResult({ data: { nodes: [], edges: [], has_more: false }, isLoading: false, isFetching: false, isError: false })
+  tree = s.render()
+  assert.equal(findNode(tree, n => n.props?.className === 'graph-status'), undefined)
+  assert.ok(findNode(tree, n => n.props?.className === 'graph-empty-state'))
+  assert.equal(s.graph().props.showLoading, false)
+  assert.equal(findNode(tree, n => n.type?.name === 'Spinner'), undefined)
+
+  // 请求失败：不叠加左上角状态和画布 Spinner
+  s.setResult({ isLoading: false, isFetching: false, isError: true, error: new Error('synthetic failure') })
+  tree = s.render()
+  assert.equal(findNode(tree, n => n.props?.className === 'graph-status'), undefined)
+  assert.equal(s.graph().props.showLoading, false)
+
+  // 已有图就绪：允许画布在 WebGL 初始化阶段展示加载态，左上角展示计数
+  s.setResult({ data: syntheticGraph, isLoading: false, isFetching: false, isError: false })
+  tree = s.render()
+  assert.equal(s.graph().props.showLoading, true)
+  assert.ok(findNode(tree, n => n.type === 'h3' && n.props.children === '2 个实体 · 1 条关系'))
+
+  // 已有图时后台更新：左上角切换为“正在更新图谱…”，画布不叠加居中 Spinner
+  s.setResult({ data: syntheticGraph, isLoading: false, isFetching: true, isPlaceholderData: true, isError: false })
+  tree = s.render()
+  assert.equal(s.graph().props.showLoading, false)
+  assert.ok(findNode(tree, n => n.type === 'h3' && n.props.children === '正在更新图谱…'))
+  assert.equal(findNode(tree, n => n.type?.name === 'Spinner'), undefined)
+})
+
+test('默认空空间展示暂无图谱数据，主动筛选后展示当前筛选下暂无匹配关系', () => {
+  const s = setup()
+  s.setResult({ data: { nodes: [], edges: [], has_more: false }, isLoading: false, isFetching: false, isError: false })
+  let emptyState = findNode(s.render(), n => n.type?.name === 'EmptyState')
+  assert.equal(emptyState.props.title, '暂无图谱数据')
+
+  s.toggleCurrent()
+  emptyState = findNode(s.render(), n => n.type?.name === 'EmptyState')
+  assert.equal(emptyState.props.title, '当前筛选下暂无匹配关系')
 })

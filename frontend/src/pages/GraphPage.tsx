@@ -77,10 +77,10 @@ export default function GraphPage() {
   const hasGraph = (displayVisible?.nodes.length ?? 0) > 0
   const pending = searching || isLoading || isFetching || isPlaceholderData
   const settled = data && !pending && !isError
-  const filteredEmpty = Boolean(searchQuery.trim() || hideSensitive || liveOnly)
   const hasActiveFilters = Boolean(q.trim())
     || liveOnly !== DEFAULT_SPACE_PREFERENCES.graph.liveOnly
     || hideSensitive !== DEFAULT_SPACE_PREFERENCES.graph.hideSensitive
+  const filteredEmpty = hasActiveFilters
   const related = selected
     ? (visibleData?.edges ?? []).filter((e) => e.source === selected.id || e.target === selected.id)
     : []
@@ -127,29 +127,25 @@ export default function GraphPage() {
       <PageHeader title={t.graph.title} />
 
       <section className="graph-workspace" aria-busy={Boolean(pending)}>
-        {/* 左上角极简状态与实线/虚线图例（空结果仅展示居中空态，不显示 0 计数） */}
-        {(pending || isError || hasGraph) && (
+        {/* 左上角极简状态与实线/虚线图例（仅在画布有图时展示，首次加载由居中 Spinner 统一提示） */}
+        {hasGraph && !isError && (
           <div className="graph-status">
-            <h3 className={isError && !pending ? 'text-sm' : undefined}>
+            <h3>
               {pending
                 ? t.graph.updating
-                : isError
-                  ? t.graph.renderError
-                  : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
+                : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
             </h3>
             {settled && data.has_more && !activeLocal && (
               <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayVisible?.edges.length ?? 0)}</p>
             )}
-            {hasGraph && (
-              <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld} / {t.graph.legendFuture}
-                </span>
+            <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-px w-4 bg-ghost/65" /> {t.graph.legendLive}
               </span>
-            )}
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-px w-4 border-t border-dashed border-ghost/65" /> {t.graph.legendOld} / {t.graph.legendFuture}
+              </span>
+            </span>
           </div>
         )}
 
@@ -157,7 +153,7 @@ export default function GraphPage() {
         <div className="graph-hud-tr">
           <button
             type="button"
-            className="graph-settings-btn graph-glass"
+            className="graph-settings-btn"
             aria-label={t.graph.displaySettings}
             aria-expanded={settingsOpen}
             aria-controls={settingsId}
@@ -178,7 +174,7 @@ export default function GraphPage() {
             <div className="graph-acc-group" data-open={openGroups.filters}>
               <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('filters')}>
                 <span>{t.graph.filters}</span>
-                <ChevronDown size={13} className="graph-acc-chev" />
+                <ChevronDown size={14} className="graph-acc-chev" />
               </button>
               <div className="graph-acc-body">
                 <div className="graph-search-box">
@@ -186,7 +182,7 @@ export default function GraphPage() {
                   <input
                     ref={searchInput}
                     aria-label={t.graph.searchPlaceholder}
-                    className="min-w-0 w-full bg-transparent text-xs text-foreground outline-none placeholder:text-ghost/65"
+                    className="min-w-0 w-full bg-transparent text-[13px] text-foreground outline-none placeholder:text-ghost/65"
                     placeholder={t.graph.searchPlaceholder}
                     value={q}
                     onCompositionStart={() => setComposing(true)}
@@ -208,7 +204,7 @@ export default function GraphPage() {
                         setLocalMode(false)
                         searchInput.current?.focus()
                       }}
-                      className="grid h-4 w-4 shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground"
+                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground"
                     >
                       <X aria-hidden="true" className="h-3 w-3" />
                     </button>
@@ -253,7 +249,7 @@ export default function GraphPage() {
             <div className="graph-acc-group" data-open={openGroups.display}>
               <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('display')}>
                 <span>{t.graph.display}</span>
-                <ChevronDown size={13} className="graph-acc-chev" />
+                <ChevronDown size={14} className="graph-acc-chev" />
               </button>
               <div className="graph-acc-body">
                 <div className="graph-ctrl-row">
@@ -297,7 +293,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.opacityScale, 1, 6)}
                       onChange={(event) => changeSetting('opacityScale', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {settings.opacityScale.toFixed(2).replace(/\.?0+$/, '')}
                     </output>
                   </span>
@@ -316,7 +312,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.nodeScale, 0.6, 1.8)}
                       onChange={(event) => changeSetting('nodeScale', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {`${settings.nodeScale.toFixed(1)}×`}
                     </output>
                   </span>
@@ -335,7 +331,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.lineWidth, 0.4, 1.6)}
                       onChange={(event) => changeSetting('lineWidth', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {`${settings.lineWidth.toFixed(1)}×`}
                     </output>
                   </span>
@@ -347,7 +343,7 @@ export default function GraphPage() {
             <div className="graph-acc-group" data-open={openGroups.forces}>
               <button type="button" className="graph-acc-trigger" onClick={() => toggleGroup('forces')}>
                 <span>{t.graph.forces}</span>
-                <ChevronDown size={13} className="graph-acc-chev" />
+                <ChevronDown size={14} className="graph-acc-chev" />
               </button>
               <div className="graph-acc-body">
                 <label className="graph-ctrl-row">
@@ -363,7 +359,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.centerForce, 0, 1)}
                       onChange={(event) => changeSetting('centerForce', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {settings.centerForce.toFixed(2).replace(/\.?0+$/, '')}
                     </output>
                   </span>
@@ -382,7 +378,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.repelForce, 0.1, 2.5)}
                       onChange={(event) => changeSetting('repelForce', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {settings.repelForce.toFixed(1)}
                     </output>
                   </span>
@@ -401,7 +397,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.linkForce, 0.1, 1)}
                       onChange={(event) => changeSetting('linkForce', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {settings.linkForce.toFixed(2).replace(/\.?0+$/, '')}
                     </output>
                   </span>
@@ -420,7 +416,7 @@ export default function GraphPage() {
                       style={sliderTrackStyle(settings.linkDistance, 10, 160)}
                       onChange={(event) => changeSetting('linkDistance', Number(event.target.value))}
                     />
-                    <output className="w-8 text-right text-[11px] tabular-nums text-foreground/85">
+                    <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
                       {settings.linkDistance}
                     </output>
                   </span>
@@ -440,6 +436,7 @@ export default function GraphPage() {
           dataScope={JSON.stringify([searchQuery, hideSensitive, activeLocal ? selected?.id : 'global'])}
           liveOnly={liveOnly}
           selectedId={selected?.id ?? null}
+          showLoading={Boolean(settled && hasGraph)}
           onSelect={handleSelect}
           actionsRef={actionsRef}
         />

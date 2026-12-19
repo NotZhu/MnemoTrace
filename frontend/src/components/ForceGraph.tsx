@@ -15,11 +15,12 @@ export interface ForceGraphActions {
   reset(): void
 }
 
-export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId = null, onSelect, actionsRef }: {
+export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId = null, showLoading = true, onSelect, actionsRef }: {
   data: GraphData
   dataScope?: string
   liveOnly?: boolean
   selectedId?: string | null
+  showLoading?: boolean
   onSelect?: (id: string | null) => void
   actionsRef?: MutableRefObject<ForceGraphActions | null>
 }) {
@@ -128,11 +129,11 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
         aria-busy={!ready && !error}
         onKeyDown={keyboard}
       />
-      {!ready && !error && (
+      {showLoading && !ready && !error && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner /></div>
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center text-sm">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 p-8 text-center text-sm">
           <p className="text-sm text-foreground">{t.graph.renderError}</p>
           <p className="max-w-lg break-words text-xs text-ghost">{error}</p>
           <button
@@ -151,37 +152,36 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
       >
         <canvas ref={minimapRef} className="graph-minimap-canvas" />
       </div>
-      <div className="graph-toolbar graph-glass" role="toolbar" aria-label={t.graph.viewControls}>
-        <button
-          type="button"
-          className="graph-tool"
-          disabled={!ready || !hasVisibleNodes}
-          aria-label={t.graph.zoomOut}
-          onClick={() => controller.current?.zoomBy(1 / 1.25, { smooth: true })}
-        >
-          <Minus size={15} />
-        </button>
-        <button
-          type="button"
-          className="graph-tool"
-          disabled={!ready || !hasVisibleNodes}
-          aria-label={t.graph.zoomIn}
-          onClick={() => controller.current?.zoomBy(1.25, { smooth: true })}
-        >
-          <Plus size={15} />
-        </button>
-        <button
-          type="button"
-          className="graph-tool"
-          disabled={!ready || !hasVisibleNodes}
-          aria-label={t.graph.fitView}
-          data-tooltip={t.graph.fitView}
-          data-tooltip-align="right"
-          onClick={() => controller.current?.fit()}
-        >
-          <Maximize2 size={14} />
-        </button>
-      </div>
+      {ready && hasVisibleNodes && !error && (
+        <div className="graph-toolbar graph-glass" role="toolbar" aria-label={t.graph.viewControls}>
+          <button
+            type="button"
+            className="graph-tool"
+            aria-label={t.graph.zoomOut}
+            onClick={() => controller.current?.zoomBy(1 / 1.25, { smooth: true })}
+          >
+            <Minus size={15} />
+          </button>
+          <button
+            type="button"
+            className="graph-tool"
+            aria-label={t.graph.zoomIn}
+            onClick={() => controller.current?.zoomBy(1.25, { smooth: true })}
+          >
+            <Plus size={15} />
+          </button>
+          <button
+            type="button"
+            className="graph-tool"
+            aria-label={t.graph.fitView}
+            data-tooltip={t.graph.fitView}
+            data-tooltip-align="right"
+            onClick={() => controller.current?.fit()}
+          >
+            <Maximize2 size={14} />
+          </button>
+        </div>
+      )}
       <ul className="sr-only" aria-label={t.graph.entities}>
         {visibleData.nodes.map((node) => (
           <li key={node.id}>
