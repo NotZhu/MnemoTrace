@@ -435,7 +435,7 @@ function RetrievalSettingsSection() {
         <div className="flex items-center justify-between gap-4 py-4">
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium text-foreground">{t.ask.asOfControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">限定问答检索所依据的历史时间切面。</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">指定问答检索时参考的历史时间点。</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-1">
             <div

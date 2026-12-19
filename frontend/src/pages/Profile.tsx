@@ -140,11 +140,11 @@ function ProfileEvidencePopover({
       )}
 
       {!loading && !factsQuery.isError && facts.length === 0 && failedCount === 0 && (
-        <p className="py-2 text-xs text-ghost">关联事实已不在库中。</p>
+        <p className="py-2 text-xs text-ghost">关联事实已不存在（可能已被删除）。</p>
       )}
 
       {!loading && !factsQuery.isError && missingCount > 0 && facts.length > 0 && (
-        <p className="mt-2 text-[11px] text-ghost">另有 {missingCount} 条事实已不在库中。</p>
+        <p className="mt-2 text-[11px] text-ghost">另有 {missingCount} 条关联事实已不存在（可能已被删除）。</p>
       )}
 
       {!loading && !factsQuery.isError && failedCount > 0 && (

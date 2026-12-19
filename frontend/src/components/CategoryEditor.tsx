@@ -82,14 +82,14 @@ export function CategoryFilter({ value, onChange }: { value: Category[]; onChang
         onClick={() => setOpen(current => !current)}
         className={`inline-flex h-9 items-center gap-1.5 rounded-[14px] border-0 bg-transparent px-3 text-sm font-medium transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan ${value.length ? 'text-foreground' : 'text-ghost'}`}
       >
-        <span>{value.length ? `${value.length} 个标签` : '全部标签'}</span>
+        <span>{value.length ? `${value.length} 个分类` : '全部分类'}</span>
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-ghost transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
         <div id={panelId} className="absolute right-0 top-full z-30 mt-1 w-[294px] max-w-full rounded-[22px] border border-line/40 bg-ink-800/90 p-3 shadow-card backdrop-blur-md sm:max-w-none">
           <CategoryChoices value={value} onChange={onChange} />
           <div className="mt-2 flex h-7 items-center justify-between border-t border-line/40 px-1.5 pt-1.5">
-            <span className="text-xs text-ghost">{value.length ? `已选 ${value.length} 项` : '全部标签'}</span>
+            <span className="text-xs text-ghost">{value.length ? `已选 ${value.length} 项` : '全部分类'}</span>
             {value.length > 0 && (
               <button
                 type="button"

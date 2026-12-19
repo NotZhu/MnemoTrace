@@ -102,19 +102,16 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
       {groups.map((group) => (
         <section key={group.key} aria-label={group.year && group.month ? `${group.year} 年 ${group.month} 月` : undefined}>
           {group.month !== null && (
-            <div className="mb-2 flex items-center gap-4">
-              <span className="w-[62px] shrink-0 text-right text-sm font-medium tabular-nums text-brand-cyan">
+            <div className="mb-2.5 flex items-center gap-3.5">
+              <span className="shrink-0 text-sm font-medium leading-none tabular-nums text-brand-cyan">
                 {group.month}月
               </span>
-              <span aria-hidden="true" className="w-3 shrink-0" />
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                {group.showYear && group.year && (
-                  <span className="shrink-0 text-base font-medium leading-none tracking-tight tabular-nums text-brand-cyan">
-                    {group.year}年
-                  </span>
-                )}
-                <div aria-hidden="true" className="h-px flex-1 border-t border-control-line/70" />
-              </div>
+              <div aria-hidden="true" className="h-px min-w-0 flex-1 bg-control-line/70" />
+              {group.showYear && group.year && (
+                <span className="shrink-0 text-base font-medium leading-none tracking-tight tabular-nums text-brand-cyan">
+                  {group.year}年
+                </span>
+              )}
             </div>
           )}
           <ul>

@@ -1264,27 +1264,16 @@
   }
 
   .profile-refresh-btn {
-    @apply fixed right-4 top-[89px] z-30 grid h-9 w-9 shrink-0 place-items-center rounded-xl;
+    @apply fixed right-4 top-[89px] z-30 grid h-9 w-9 shrink-0 place-items-center rounded-xl border;
     color: rgb(var(--memory-muted));
-    background: rgb(var(--memory-surface) / 76%);
-    border: 1px solid rgb(var(--memory-control-border) / 30%);
-    box-shadow: 0 8px 24px -6px rgb(6 9 14 / 38%), inset 0 1px 0 rgb(255 255 255 / 5%);
-    backdrop-filter: blur(28px) saturate(160%);
-    -webkit-backdrop-filter: blur(28px) saturate(160%);
-    transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
-  }
-
-  [data-theme='light'] .profile-refresh-btn {
-    background: rgb(var(--memory-surface) / 80%);
-    border-color: rgb(var(--memory-field-border) / 40%);
-    box-shadow:
-      0 8px 24px -8px rgb(37 50 69 / 12%),
-      0 1px 3px rgb(37 50 69 / 5%),
-      inset 0 1px 0 rgb(255 255 255 / 80%);
+    background: rgb(var(--memory-surface));
+    border-color: rgb(var(--memory-border) / 85%);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
   }
 
   .profile-refresh-btn:hover:not(:disabled) {
     background: rgb(var(--memory-selected) / 80%);
+    border-color: rgb(var(--memory-control-border) / 65%);
     color: rgb(var(--memory-text));
   }
 

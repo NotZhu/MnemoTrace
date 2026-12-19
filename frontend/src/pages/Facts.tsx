@@ -69,7 +69,7 @@ export default function Facts() {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-2">
-        <div aria-busy={list.isFetching} className="flex h-11 min-w-0 shrink-0 items-center gap-2.5 rounded-[14px] border border-line/70 bg-ink-800 pl-3.5 pr-2.5 shadow-card transition-colors focus-within:border-brand-cyan">
+        <div aria-busy={list.isFetching} className="flex h-[50px] min-w-0 shrink-0 items-center gap-2.5 rounded-[14px] border border-line/70 bg-ink-800 pl-3.5 pr-2.5 shadow-card transition-colors focus-within:border-brand-cyan">
             {list.isFetching
               ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ghost motion-reduce:animate-none" />
               : <Search className="h-4 w-4 shrink-0 text-ghost" />}
@@ -77,7 +77,7 @@ export default function Facts() {
               ref={searchInput}
               aria-label={t.facts.searchPlaceholder}
               placeholder={t.facts.searchPlaceholder}
-              className="h-full min-w-0 w-full bg-transparent py-2 text-sm text-foreground outline-none placeholder:text-ghost/70"
+              className="h-full min-w-0 w-full bg-transparent py-2.5 text-[15px] text-foreground outline-none placeholder:text-ghost/70"
               value={q}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
@@ -102,9 +102,9 @@ export default function Facts() {
           <CategoryFilter value={categories} onChange={setCategories} />
           <FilterSelect label={t.facts.statusFilter} value={state} onChange={(value) => setState(value as FactState)}
             options={[
+              { value: 'all', label: t.facts.allStatuses },
               { value: 'current', label: t.facts.currentOnly },
               { value: 'history', label: t.facts.historyOnly },
-              { value: 'all', label: t.facts.allStatuses },
             ]} />
           <button
             type="button"
@@ -112,7 +112,7 @@ export default function Facts() {
             aria-checked={hideSensitive}
             aria-label={t.facts.hideSensitive}
             onClick={() => setHideSensitive((value) => !value)}
-            className="inline-flex h-8 shrink-0 select-none items-center gap-2 rounded-full px-2 text-[13px] font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+            className="inline-flex h-8 shrink-0 select-none items-center gap-2 rounded-full px-2 text-sm font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
           >
             <span>{t.facts.hideSensitive}</span>
             <span aria-hidden="true" className="switch-track">
@@ -246,7 +246,11 @@ export default function Facts() {
               </div>
             </div>
           ) : listError ? null : list.isPlaceholderData || !list.isSuccess ? <Spinner fullArea /> : (
-            <PageEmptyState title={t.facts.emptyTitle} />
+            <PageEmptyState
+              title={trimmedQuery || categories.length > 0 || state !== 'all' || !hideSensitive
+                ? t.facts.noMatchTitle
+                : t.facts.emptyTitle}
+            />
           )}
         </div>
       </div>

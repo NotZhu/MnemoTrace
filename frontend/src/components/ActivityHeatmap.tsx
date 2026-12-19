@@ -168,7 +168,7 @@ export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
         <div className="mb-3.5 flex items-baseline justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.heatmapTitle}</h2>
           <span className="text-xs tabular-nums text-ghost">
-            {t.dashboard.heatmapYearTotal(effectiveYear, totalCount)}
+            {t.dashboard.heatmapTotal(totalCount)}
           </span>
         </div>
 

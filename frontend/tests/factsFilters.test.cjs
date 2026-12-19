@@ -142,12 +142,16 @@ test('循环游标保留已加载事实并提供重新加载入口', () => {
   assert.equal(s.nextPages(), 0)
 })
 
-test('旧空列表不能被解释成新搜索无结果，成功响应后才显示空状态', () => {
-  const s = setup({ empty: true })
+test('旧空列表不能被解释成新搜索无结果，成功响应后按有无筛选区分空态文案', () => {
+  const s = setup({ empty: true, hideSensitive: true })
   s.setResult({ isPlaceholderData: true, isFetching: true })
   assert.equal(nodes(s.render()).some(n => n.type?.name === 'PageEmptyState'), false)
   s.setResult({ isPlaceholderData: false, isFetching: false })
-  assert.equal(nodes(s.render()).some(n => n.type?.name === 'PageEmptyState'), true)
+  let empty = nodes(s.render()).find(node => node.type?.name === 'PageEmptyState')
+  assert.equal(empty?.props.title, '没有匹配的事实')
+  s.select('事实状态').props.onChange('all')
+  empty = nodes(s.render()).find(node => node.type?.name === 'PageEmptyState')
+  assert.equal(empty?.props.title, '还没有事实记录')
 })
 
 test('问答页保留全局错误提示，其他页面使用局部错误反馈', () => {

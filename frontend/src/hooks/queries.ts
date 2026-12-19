@@ -56,7 +56,7 @@ export interface FactsFilterParams {
 
 function factsScope(params: FactsFilterParams) {
   return hashKey([{
-    state: params.state ?? 'current',
+    state: params.state ?? 'all',
     include_sensitive: params.include_sensitive ?? false,
     labels: params.labels?.length ? [...new Set(params.labels)].sort() : undefined,
   }])

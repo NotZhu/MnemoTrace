@@ -320,7 +320,7 @@ test('来源加载、成功空结果和成功原文分别呈现', () => {
   assert.ok(s.find(n => n.type === 'Spinner'))
   s.results.useFactSources = { data: { messages: [], failedMessageIds: [] } }
   assert.equal(s.find(n => n.type === 'Spinner'), undefined)
-  assert.ok(s.find(n => n.type === 'p' && n.props.children === '来源对话已不在库中(可能被删除了)。'))
+  assert.ok(s.find(n => n.type === 'p' && n.props.children === '来源对话已不存在（可能已被删除）。'))
   const message = { message_id: 'b'.repeat(32), session_id: 'c'.repeat(32), role: 'user', content: 'synthetic provenance original', sent_at: null, created_at: '2026-10-22T08:00:00Z' }
   s.results.useFactSources = { data: { messages: [message], failedMessageIds: [] } }
   assert.ok(s.find(n => n.type === 'p' && n.props.children === 'synthetic provenance original'))
