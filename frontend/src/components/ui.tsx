@@ -85,6 +85,7 @@ const STAT_TONE_CLASSES: Record<'cyan' | 'violet' | 'mint' | 'amber', string> = 
   mint: 'stat-tone-mint',
   amber: 'stat-tone-amber',
 }
+const STAT_CARD_AUTO_RETURN_MS = 3000
 
 /* ---------- StatCard ---------- */
 export function StatCard({
@@ -106,6 +107,14 @@ export function StatCard({
   const flipped = flipTurns % 2 === 1
   const clampedProgress = typeof progress === 'number' ? Math.max(0, Math.min(100, progress)) : null
   const toggleFlip = () => setFlipTurns((prev) => prev + 1)
+
+  useEffect(() => {
+    if (!flipped) return
+    const timer = window.setTimeout(() => {
+      setFlipTurns((current) => current === flipTurns ? current + 1 : current)
+    }, STAT_CARD_AUTO_RETURN_MS)
+    return () => window.clearTimeout(timer)
+  }, [flipped, flipTurns])
 
   return (
     <div

@@ -122,10 +122,10 @@ export default function Facts() {
         </div>
         <div className="mt-1.5 flex min-h-0 flex-1 flex-col" aria-busy={list.isFetching}>
           {!list.data ? (listError ? null : <Spinner fullArea />) : facts.length ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px] border border-line/60 bg-ink-800/85 shadow-card">
-              <div ref={listScrollRef} className="scroll-fade min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px] border border-line/60 bg-ink-800/85 shadow-card">
+              <div ref={listScrollRef} className="scroll-fade min-h-0 flex-1 overflow-y-auto px-3 py-2">
               {list.isPlaceholderData && <p role="status" className="px-4 py-2 text-xs text-ghost">{t.facts.updating}</p>}
-              <ul className="divide-y divide-line/40">
+              <ul className="divide-y divide-line/35">
                 {facts.map(({ fact, validity }) => {
                   const createdFull = formatDateTime(fact.created_at)
                   const createdDate = splitStamp(createdFull).date
@@ -136,32 +136,57 @@ export default function Facts() {
                   const labels = savedCategories(fact.labels)
                   const hasSources = fact.source_message_ids.length > 0
                   const factContent = (
-                    <>
-                      <div className={validity === 'expired' ? 'text-[13.5px] leading-[1.55] text-ghost/70 line-through' : 'text-[13.5px] leading-[1.55] text-foreground'}>
-                        {fact.text}
-                      </div>
-                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ghost/80">
-                        {validity !== 'current' && (
-                          <span className="inline-flex items-center gap-1.5 text-ghost/70">
-                            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-                            {t.facts.validity[validity]}
+                    <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3.5 gap-y-[5px] max-[480px]:gap-2">
+                      <div className="min-w-0 flex-[1_1_14rem]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {validity !== 'current' && (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-ghost/70">
+                              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
+                              {t.facts.validity[validity]}
+                            </span>
+                          )}
+                          <span
+                            className={
+                              validity === 'expired'
+                                ? 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-ghost/70 line-through'
+                                : 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-foreground'
+                            }
+                          >
+                            {fact.text}
                           </span>
+                        </div>
+                        {(fact.sensitive || labels.length > 0) && (
+                          <div className="mt-[5px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+                            {fact.sensitive && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
+                                <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
+                              </span>
+                            )}
+                            <CategoryBadges categories={labels} />
+                          </div>
                         )}
-                        {createdDate && <time dateTime={fact.created_at} className="tabular-nums">{t.facts.createdAt(createdDate)}</time>}
+                      </div>
+                      <div className="ml-auto flex max-w-full shrink-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap pt-0.5 text-[11.5px] text-ghost/80 max-[480px]:gap-[5px] max-[480px]:text-[10px]">
                         {showOccurred && (
-                          <time dateTime={fact.valid_at ?? undefined} className="tabular-nums text-ghost/70">
+                          <time dateTime={fact.valid_at ?? undefined} className="shrink-0 tabular-nums text-ghost/65">
                             {t.facts.occurredAt(validDate)}
                           </time>
                         )}
-                        {fact.sensitive && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
-                            <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
+                        {invalidDate && (
+                          <span className="shrink-0 tabular-nums text-ghost/65">
+                            {t.facts.invalidAt(invalidDate)}
                           </span>
                         )}
-                        <CategoryBadges categories={labels} />
-                        {invalidDate && <span className="tabular-nums">{t.facts.invalidAt(invalidDate)}</span>}
+                        {createdDate && (
+                          <time
+                            dateTime={fact.created_at}
+                            className="shrink-0 tabular-nums text-ghost/75"
+                          >
+                            记录于 {createdDate}
+                          </time>
+                        )}
                       </div>
-                    </>
+                    </div>
                   )
                   const isCollapsing = collapsingIds.includes(fact.fact_id)
                   return (
@@ -172,23 +197,23 @@ export default function Facts() {
                       aria-hidden={isCollapsing || undefined}
                     >
                       <div className="fact-collapse-inner">
-                        <div className="group my-0.5 flex flex-col gap-1.5 rounded-[14px] px-3 py-2 transition-colors hover:bg-selected/40 sm:flex-row sm:items-center sm:gap-4">
+                        <div className="group my-0.5 flex items-center gap-2 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-selected/40">
                           {hasSources ? (
                             <button
                               type="button"
                               disabled={isCollapsing}
                               onClick={() => setSourceOf(fact)}
                               aria-label={t.facts.viewSource}
-                              className="min-w-0 flex-1 cursor-pointer rounded-lg text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan"
+                              className="flex min-w-0 flex-1 cursor-pointer items-center rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan"
                             >
                               {factContent}
                             </button>
                           ) : (
-                            <div className="min-w-0 flex-1 break-words">
+                            <div className="flex min-w-0 flex-1 items-center">
                               {factContent}
                             </div>
                           )}
-                          <div className="flex shrink-0 items-center justify-end gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
+                          <div className="flex shrink-0 items-center justify-end transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
                             <button
                               type="button"
                               disabled={isCollapsing}
