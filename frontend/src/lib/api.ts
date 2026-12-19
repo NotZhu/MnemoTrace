@@ -20,8 +20,6 @@ export type Space = components['schemas']['SpaceResponse']
 export type SpaceStats = components['schemas']['SpaceStatsResponse']
 export type SpacePatch = components['schemas']['SpacePatch']
 type SpacePage = components['schemas']['SpacePage']
-type SessionPage = components['schemas']['SessionPage']
-type MessagePage = components['schemas']['MessagePage']
 type Readiness = operations['ready_readyz_get']['responses'][200]['content']['application/json']
 type OperationStatus = components['schemas']['OperationStatus']
 type OperationSummary = components['schemas']['OperationSummary']
@@ -346,11 +344,6 @@ export function graphView(data: GraphResponse): GraphView {
   }
 }
 
-interface SessionPageQuery {
-  limit?: number
-  cursor?: string | null
-}
-
 export interface RememberOptions {
   body: components['schemas']['RememberRequest']
   idempotencyKey: string
@@ -506,31 +499,6 @@ export const api = {
   async deleteSpace(): Promise<void> {
     const spaceId = requireSelectedSpaceId()
     await request<void>(`/v1/spaces/${spaceId}`, { method: 'DELETE' })
-  },
-  async sessions(params: SessionPageQuery = {}, signal?: AbortSignal): Promise<SessionPage> {
-    const spaceId = requireSelectedSpaceId()
-    const page = await request<SessionPage>(`/v1/spaces/${spaceId}/sessions${qs(params)}`, { signal })
-    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
-      || (page.next_cursor !== null && page.next_cursor === params.cursor)
-      || page.items.some(item => !isSessionId(item?.session_id)
-        || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)))) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
-    return page
-  },
-  async sessionMessages(sessionId: string, params: SessionPageQuery = {}, signal?: AbortSignal): Promise<MessagePage> {
-    const spaceId = requireSelectedSpaceId()
-    if (!isSessionId(sessionId)) throw new ApiError(422, t.errors.invalidResponse)
-    const page = await request<MessagePage>(`/v1/spaces/${spaceId}/sessions/${sessionId}/messages${qs(params)}`, { signal })
-    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
-      || (page.next_cursor !== null && page.next_cursor === params.cursor)
-      || page.items.some(item => !isValidResourceId(item?.message_id)
-        || item.session_id !== sessionId || (item.role !== 'user' && item.role !== 'assistant')
-        || typeof item.content !== 'string'
-        || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at)))) {
-      throw new ApiError(502, t.errors.invalidResponse)
-    }
-    return page
   },
   async facts(params: FactsQuery = {}, signal?: AbortSignal): Promise<FactPage> {
     const spaceId = requireSelectedSpaceId()

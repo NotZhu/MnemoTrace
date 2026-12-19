@@ -29,7 +29,7 @@ function setup(pageName) {
   const results = {
     useFacts: { isSuccess: true, data: { pages: [{ items: [fact], next_cursor: null, evaluated_at: '2026-10-22T08:00:00Z' }] } },
     useSpaceStats: {}, useProfile: {}, useRecall: {},
-    useSessions: {}, useSessionMessages: {}, useFactSources: {}, useProfileFacts: {},
+    useFactSources: {}, useProfileFacts: {},
   }
   let active, hookIndex, nextId = 0, tree
   const instances = new Map(), pendingEffects = [], retries = [], mutations = [], toasts = []
@@ -139,134 +139,6 @@ test('Facts 点击事实块查看来源且仅保留删除按钮，不提供编�
   assert.equal(s.find(n => n.props['aria-label'] === '编辑'), undefined)
   assert.equal(s.find(n => n.props['aria-label'] === '标为敏感'), undefined)
   assert.ok(s.find(n => n.props['aria-label'] === '删除'))
-})
-
-test('会话记录默认展开首条会话，显示预览与计数胶囊并支持切换与分页', () => {
-  const s = setup('Conversations')
-  s.results.useSessions = { data: { pages: [{ items: [] }] } }
-  assert.equal(s.find(n => n.type === 'PageEmptyState').props.title, '这个空间还没有会话')
-  assert.equal(s.find(n => n.type === 'Card' || n.type === 'CardTitle'), undefined)
-
-  const first = 'a'.repeat(32), second = 'b'.repeat(32)
-  const createdAt = '2026-12-05T03:12:00Z'
-  const requests = []
-  s.results.useSessions = {
-    data: {
-      pages: [{
-        items: [
-          { session_id: first, created_at: createdAt, preview: '合成会话摘要', message_count: 6, fact_count: 3 },
-          { session_id: second, created_at: createdAt, preview: null, message_count: 0, fact_count: 0 },
-        ],
-      }],
-    },
-    hasNextPage: true,
-    fetchNextPage: () => requests.push('sessions-next'),
-  }
-  s.results.useSessionMessages = id => {
-    requests.push(id)
-    return id === first ? {
-      data: { pages: [{ items: [
-        { message_id: '1', role: 'user', content: '合成第一条', created_at: createdAt },
-        { message_id: '2', role: 'assistant', content: '合成第二条', created_at: createdAt },
-      ] }] },
-      hasNextPage: true,
-      fetchNextPage: () => requests.push('messages-next'),
-    } : { data: { pages: [{ items: [] }] } }
-  }
-
-  assert.equal(s.find(n => n.type === 'PageHeader').props.title, '会话记录')
-  assert.equal(s.find(n => n.type === 'time').props.dateTime, createdAt)
-  assert.equal(s.find(n => n.type === 'textarea'), undefined)
-
-  const sessionButtons = () => s.nodes().filter(n => n.type === 'button' && 'onClick' in n.props && !('aria-pressed' in n.props))
-  const expandButton = () => s.find(n => n.type === 'button' && 'aria-pressed' in n.props)
-  const spans = () => s.nodes().filter(n => n.type === 'span').map(n => n.props.children)
-  assert.ok(spans().includes('合成会话摘要'))
-  assert.ok(spans().includes('暂无对话内容'))
-  assert.ok(spans().includes('6 条消息'))
-  assert.ok(spans().includes('3 条记忆'))
-  assert.equal(sessionButtons()[0].props['aria-current'], 'true')
-  assert.equal(sessionButtons()[1].props['aria-current'], undefined)
-  assert.equal(expandButton().props['aria-pressed'], false)
-  assert.equal(expandButton().props.title, undefined)
-  expandButton().props.onClick()
-  assert.equal(expandButton().props['aria-pressed'], true)
-  expandButton().props.onClick()
-  assert.equal(expandButton().props['aria-pressed'], false)
-  assert.deepEqual(s.nodes().filter(n => n.type === 'p').map(n => n.props.children), ['合成第一条', '合成第二条'])
-  assert(requests.length > 0 && requests.every(id => id === first))
-
-  // 再次点击当前选中项保持展开，不会关闭右侧对话流。
-  sessionButtons()[0].props.onClick()
-  assert.equal(sessionButtons()[0].props['aria-current'], 'true')
-  assert.deepEqual(s.nodes().filter(n => n.type === 'p').map(n => n.props.children), ['合成第一条', '合成第二条'])
-
-  const loadMoreButtons = s.nodes().filter(n => n.type === 'Button' && n.props.children.includes('加载更多'))
-  assert.equal(loadMoreButtons.length, 2)
-  loadMoreButtons[0].props.onClick()
-  loadMoreButtons[1].props.onClick()
-  assert(requests.includes('sessions-next'))
-  assert(requests.includes('messages-next'))
-
-  sessionButtons()[1].props.onClick()
-  assert.equal(sessionButtons()[0].props['aria-current'], undefined)
-  assert.equal(sessionButtons()[1].props['aria-current'], 'true')
-  assert.equal(s.find(n => n.type === 'p' && n.props.children === '合成第一条'), undefined)
-  assert.ok(s.find(n => n.type === 'p' && n.props.children === '这个会话暂无原文'))
-})
-
-test('搜索会话时只展示匹配的原文，清空搜索后恢复手动选择', () => {
-  const s = setup('Conversations')
-  const first = 'a'.repeat(32), second = 'b'.repeat(32)
-  const created_at = '2026-12-05T03:12:00Z'
-  const items = [
-    { session_id: first, preview: '旅行计划', created_at },
-    { session_id: second, preview: '学习计划', created_at },
-  ]
-  s.results.useSessions = { data: { pages: [{ items }] } }
-  const requests = []
-  s.results.useSessionMessages = id => {
-    requests.push(id)
-    return { data: { pages: [{ items: [] }] } }
-  }
-  const search = value => s.find(n => n.type === 'input').props.onChange({ target: { value } })
-  const buttons = () => s.nodes().filter(n => n.type === 'button' && 'aria-current' in n.props)
-  buttons()[1].props.onClick()
-  search('计划')
-  assert.equal(buttons()[1].props['aria-current'], 'true')
-  assert.equal(requests.at(-1), second)
-  search('旅行')
-  assert.equal(buttons()[0].props['aria-current'], 'true')
-  assert.equal(requests.at(-1), first)
-  search('无匹配')
-  requests.length = 0
-  assert.ok(s.find(n => n.props.role === 'status' && n.props.children === '没有匹配的会话'))
-  assert.deepEqual(requests, [])
-  s.find(n => n.props['aria-label'] === '清空搜索').props.onClick()
-  assert.equal(buttons()[1].props['aria-current'], 'true')
-  assert.equal(requests.at(-1), second)
-})
-
-test('会话或原文读取失败时重试对应请求，分页失败保留已加载的原文', () => {
-  const s = setup('Conversations')
-  s.results.useSessions = { isError: true }
-  s.find(n => n.type === 'ErrorState').props.onRetry()
-  assert.deepEqual(s.retries, ['useSessions'])
-  assert.equal(s.find(n => n.type === 'PageEmptyState'), undefined)
-
-  const created_at = '2026-12-05T03:12:00Z'
-  s.results.useSessions = {
-    data: { pages: [{ items: [{ session_id: 'a'.repeat(32), created_at, preview: '首条消息', message_count: 1, fact_count: 0 }] }] },
-  }
-  let nextRetries = 0
-  s.results.useSessionMessages = {
-    isError: true, isFetchNextPageError: true,
-    data: { pages: [{ items: [{ message_id: '1', role: 'user', content: '合成已加载原文', created_at: created_at }] }] },
-    fetchNextPage: () => nextRetries++,
-  }
-  assert.ok(s.find(n => n.type === 'p' && n.props.children === '合成已加载原文'))
-  s.find(n => n.type === 'ErrorState').props.onRetry()
-  assert.equal(nextRetries, 1)
 })
 
 test('总览读取统计失败时提示并提供重试', () => {

@@ -425,7 +425,7 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
   const appRoutes = nodes(secondTree).filter(node => node.type === Route)
   const childPaths = appRoutes.filter(route => route.props.path && !['/login', '*'].includes(route.props.path)).map(route => route.props.path)
   assert.deepEqual(childPaths, [
-    'dashboard', 'conversations', 'facts', 'timeline', 'ask', 'profile', 'graph', 'settings',
+    'dashboard', 'facts', 'timeline', 'ask', 'profile', 'graph', 'settings',
   ])
   assert(appRoutes.some(route => route.props.path === 'dashboard' && route.props.element.type === Dashboard))
   assert.equal(appRoutes.some(route => route.props.index), false)
@@ -443,7 +443,6 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
   const navButtons = expanded.filter(node => node.type === 'button' && node.props?.['data-nav-to'])
   assert.deepEqual(navButtons.map(btn => [btn.props['data-nav-to'], text(btn)]), [
     ['/dashboard', '总览'],
-    ['/conversations', '会话记录'],
     ['/facts', '事实管理'],
     ['/timeline', '时间线'],
     ['/ask', '记忆问答'],

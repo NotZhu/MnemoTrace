@@ -156,7 +156,7 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
     external: ['react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', '../store/queryErrors', '../store/auth'],
   }).outputFiles[0].text
-  for (const route of ['/dashboard', '/conversations', '/facts', '/timeline', '/ask', '/profile', '/graph', '/settings']) {
+  for (const route of ['/dashboard', '/facts', '/timeline', '/ask', '/profile', '/graph', '/settings']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null
     vm.runInNewContext(layout, { module: moduleData, exports: moduleData.exports, require(name) {
       if (name === 'react') return { ...React, useState: () => [false, () => {}], useRef: current => ({ current }) }

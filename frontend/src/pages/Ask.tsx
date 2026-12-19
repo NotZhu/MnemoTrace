@@ -369,7 +369,7 @@ export default function Ask() {
                                 className="rounded-xl border border-line/45 bg-ink-800/75 px-3.5 py-2.5 text-xs leading-relaxed"
                               >
                                 <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-ghost">
-                                  <span className="font-medium text-foreground">{t.conversations.roles[message.role]}</span>
+                                  <span className="font-medium text-foreground">{t.ask.messageRoles[message.role]}</span>
                                   {stamp && <time className="tabular-nums">{stamp}</time>}
                                 </div>
                                 <p className="ask-ref-text whitespace-pre-wrap break-words">{message.content}</p>
@@ -508,7 +508,7 @@ export default function Ask() {
                   >
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ghost">
                       <span className="font-semibold text-foreground">
-                        {t.conversations.roles[message.role]}
+                        {t.ask.messageRoles[message.role]}
                       </span>
                       <time className="shrink-0 tabular-nums">
                         {formatDateTime(message.sent_at ?? message.created_at)}

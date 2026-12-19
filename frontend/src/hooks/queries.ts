@@ -39,8 +39,6 @@ export const qk = {
   facts: (params: FactsFilterParams = {}) => ['facts', ns(), params] as const,
   factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
   timelineRoot: () => ['timeline', ns()] as const,
-  sessionsRoot: () => ['sessions', ns()] as const,
-  sessionMessages: (sessionId: string) => ['sessions', ns(), sessionId, 'messages'] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
@@ -199,30 +197,6 @@ export function useSpaces() {
   })
 }
 
-export function useSessions() {
-  const spaceId = useAuth((s) => s.spaceId)
-  return useInfiniteQuery({
-    queryKey: qk.sessionsRoot(),
-    enabled: !!spaceId,
-    retry: false,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api.sessions({ cursor: pageParam, limit: 30 }, signal),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  })
-}
-
-export function useSessionMessages(sessionId: string) {
-  const spaceId = useAuth((s) => s.spaceId)
-  return useInfiniteQuery({
-    queryKey: qk.sessionMessages(sessionId),
-    enabled: !!spaceId,
-    retry: false,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api.sessionMessages(sessionId, { cursor: pageParam, limit: 30 }, signal),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  })
-}
-
 function graphScope(params: GraphQuery) {
   const { state: _state, ...scope } = params
   return hashKey([{ ...scope, include_sensitive: params.include_sensitive ?? false }])
@@ -255,7 +229,7 @@ function refreshAfterWrite(client: QueryClient, roots: readonly QueryKey[]) {
 function useInvalidateMemory() {
   const qc = useQueryClient()
   return useCallback(() => refreshAfterWrite(qc, [
-    qk.factsRoot(), qk.timelineRoot(), qk.sessionsRoot(), qk.graphRoot(), qk.profile(), qk.profileFactsRoot(), qk.spaceStats(),
+    qk.factsRoot(), qk.timelineRoot(), qk.graphRoot(), qk.profile(), qk.profileFactsRoot(), qk.spaceStats(),
   ]), [qc])
 }
 

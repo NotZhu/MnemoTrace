@@ -9,7 +9,6 @@ import { useAuth } from './store/auth'
 import { copy as t } from './lib/copy'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
-import Conversations from './pages/Conversations'
 import Facts from './pages/Facts'
 import TimelinePage from './pages/TimelinePage'
 import Ask from './pages/Ask'
@@ -76,7 +75,6 @@ export default function App() {
     <Routes>
       <Route element={<Layout key={consoleSessionId ?? 'session'} />}>
         <Route path="dashboard" element={<Dashboard />} />
-        <Route path="conversations" element={<Conversations />} />
         <Route path="facts" element={<Facts />} />
         <Route path="timeline" element={<TimelinePage />} />
         <Route path="ask" element={<Ask />} />

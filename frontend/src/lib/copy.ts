@@ -39,7 +39,6 @@ export const copy = {
 
   nav: {
     dashboard: '总览',
-    conversations: '会话记录',
     facts: '事实管理',
     timeline: '时间线',
     ask: '记忆问答',
@@ -142,6 +141,7 @@ export const copy = {
     decreaseSourceTopK: '减少附带原文条数',
     increaseSourceTopK: '增加附带原文条数',
     sourceSectionTitle: (n: number) => `${n} 条来源原文`,
+    messageRoles: { user: '用户消息', assistant: 'AI 回复' },
     topKHint: '滚轮调节（1–100）',
     increaseTopK: '增加返回条数',
     decreaseTopK: '减少返回条数',
@@ -219,29 +219,6 @@ export const copy = {
     keyboardHint: '键盘：加减键缩放，方向键平移，Home 适应画布，Tab 浏览实体，Enter 选择，Esc 取消选择。',
     edgeCount: (n: number) => `${n} 条关系`,
     showAllRelations: (remaining: number) => `展开全部（剩余 ${remaining} 条）`,
-  },
-
-  conversations: {
-    sessionsEmptyTitle: '这个空间还没有会话',
-    searchPlaceholder: '搜索会话…',
-    clearSearch: '清空搜索',
-    searchEmptyTitle: '没有匹配的会话',
-    sessionsError: '读取会话列表失败。',
-    moreSessionsError: '加载更多会话失败。',
-    createdAt: '创建于',
-    emptyPreview: '暂无对话内容',
-    messageCount: (n: number) => `${n} 条消息`,
-    factCount: (n: number) => `${n} 条记忆`,
-    expandReader: '放大对话区',
-    restoreReader: '恢复双栏',
-    messagesTitle: '会话原文',
-    messagesEmptyTitle: '这个会话暂无原文',
-    messagesError: '读取会话原文失败。',
-    moreMessagesError: '加载更多原文失败。',
-    roles: { user: '用户消息', assistant: 'AI 回复' },
-    loadMoreSessions: '加载更多',
-    loadMoreMessages: '加载更多',
-    loadingMore: '正在加载…',
   },
 
   profile: {

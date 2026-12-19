@@ -5,7 +5,6 @@ import {
   Clock,
   Database,
   LayoutDashboard,
-  MessagesSquare,
   Search,
   Share2,
   SlidersHorizontal,
@@ -18,7 +17,6 @@ import { cx } from './ui'
 
 const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard }> = [
   { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard },
-  { to: '/conversations', key: 'conversations', icon: MessagesSquare },
   { to: '/facts', key: 'facts', icon: Database },
   { to: '/timeline', key: 'timeline', icon: Clock },
   { to: '/ask', key: 'ask', icon: Search },

@@ -289,67 +289,24 @@ test('退出响应丢失时检查提交结果，仅在会话仍有效时允许�
   }
 })
 
-for (const method of ['timeline', 'sessions']) {
-  for (const outcome of [200, 401, 500, 'network-error']) {
-    test(`${method}: old ${outcome} response after same-key relogin is stale and cannot log out`, async () => {
-      const s = setup(), pendingResponse = deferred()
-      s.login('synthetic-A')
-      s.useAuth.getState().selectSpace('a'.repeat(32))
-      s.respond(() => pendingResponse.promise)
-      const pending = s.api[method]()
-      s.logout()
-      s.login('synthetic-A')
-      const current = s.currentSession()
-      if (outcome === 'network-error') pendingResponse.reject(new TypeError('synthetic network failure'))
-      else pendingResponse.resolve({ ok: outcome === 200, status: outcome,
-        json: async () => ({ detail: 'synthetic old error' }), blob: async () => new Blob(['synthetic']) })
-      await assert.rejects(pending, error => error instanceof s.StaleSessionError && error.status === 409)
-      assert.equal(s.isCurrentSession(current), true)
-      assert.equal(s.calls.clicks.length, 0)
-    })
-  }
+for (const outcome of [200, 401, 500, 'network-error']) {
+  test(`timeline: old ${outcome} response after same-key relogin is stale and cannot log out`, async () => {
+    const s = setup(), pendingResponse = deferred()
+    s.login('synthetic-A')
+    s.useAuth.getState().selectSpace('a'.repeat(32))
+    s.respond(() => pendingResponse.promise)
+    const pending = s.api.timeline()
+    s.logout()
+    s.login('synthetic-A')
+    const current = s.currentSession()
+    if (outcome === 'network-error') pendingResponse.reject(new TypeError('synthetic network failure'))
+    else pendingResponse.resolve({ ok: outcome === 200, status: outcome,
+      json: async () => ({ detail: 'synthetic old error' }), blob: async () => new Blob(['synthetic']) })
+    await assert.rejects(pending, error => error instanceof s.StaleSessionError && error.status === 409)
+    assert.equal(s.isCurrentSession(current), true)
+    assert.equal(s.calls.clicks.length, 0)
+  })
 }
-
-test('会话列表和原文请求使用空间级路径及服务器游标', async () => {
-  const s = setup()
-  const space = 'a'.repeat(32), session = 'b'.repeat(32), message = 'c'.repeat(32)
-  const createdAt = '2026-12-05T03:12:00Z'
-  s.login('synthetic-A')
-  s.useAuth.getState().selectSpace(space)
-  s.respond(async () => Response.json({ items: [{ session_id: session, created_at: createdAt }], next_cursor: 'page_2' }))
-  const list = await s.api.sessions({ limit: 30 })
-  assert.equal(list.items[0].session_id, session)
-  await s.api.sessions({ cursor: list.next_cursor, limit: 30 }).then(
-    () => assert.fail('重复游标应被拒绝'),
-    error => assert.equal(error.status, 502),
-  )
-  s.respond(async () => Response.json({ items: [
-    { message_id: message, session_id: session, role: 'user', content: '合成原文', created_at: createdAt },
-  ], next_cursor: null }))
-  const messages = await s.api.sessionMessages(session, { cursor: 'message_page_2', limit: 30 })
-  assert.equal(messages.items[0].content, '合成原文')
-  assert.deepEqual(s.calls.requests.map(({ url }) => url), [
-    `/v1/spaces/${space}/sessions?limit=30`,
-    `/v1/spaces/${space}/sessions?cursor=page_2&limit=30`,
-    `/v1/spaces/${space}/sessions/${session}/messages?cursor=message_page_2&limit=30`,
-  ])
-  assert.ok(s.calls.requests.every(({ init }) => init.headers.get('X-MnemoTrace-Console-Session') === 'synthetic-A'))
-  await assert.rejects(s.api.sessionMessages('invalid/path'), { status: 422 })
-  assert.equal(s.calls.requests.length, 3)
-  await assert.rejects(s.api.sessionMessages('d'.repeat(32)), { status: 502 })
-})
-
-test('切换空间取消旧会话原文请求，迟到响应无法返回', async () => {
-  const s = setup(), response = deferred()
-  s.login('synthetic-A')
-  s.useAuth.getState().selectSpace('a'.repeat(32))
-  s.respond(() => response.promise)
-  const pending = s.api.sessionMessages('b'.repeat(32))
-  s.useAuth.getState().selectSpace('c'.repeat(32))
-  assert.equal(s.calls.requests[0].init.signal.aborted, true)
-  response.resolve(Response.json({ items: [], next_cursor: null }))
-  await assert.rejects(pending, s.StaleSessionError)
-})
 
 for (const outcome of ['json', 'json-error', 'error-detail', 'error-detail-rejection']) {
   test(`JSON body ${outcome} cannot cross a same-key login`, async () => {

@@ -10,7 +10,6 @@ import { ThemeToggle } from './ThemeToggle'
 
 const ROUTE_TITLES: Record<string, string> = {
   '/dashboard': t.nav.dashboard,
-  '/conversations': t.nav.conversations,
   '/facts': t.nav.facts,
   '/timeline': t.nav.timeline,
   '/ask': t.nav.ask,

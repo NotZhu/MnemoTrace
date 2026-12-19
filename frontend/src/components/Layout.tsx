@@ -13,10 +13,9 @@ export default function Layout() {
   const [navCollapsed, setNavCollapsed] = useState(false)
   const navTrigger = useRef<HTMLButtonElement | null>(null)
   const isGraphPage = Boolean(useMatch('/graph'))
-  const isConversationsPage = Boolean(useMatch('/conversations'))
   const isFactsPage = Boolean(useMatch('/facts'))
   const isAskPage = Boolean(useMatch('/ask'))
-  const isViewportLocked = isGraphPage || isConversationsPage || isFactsPage || isAskPage
+  const isViewportLocked = isGraphPage || isFactsPage || isAskPage
   const showGlobalError = isAskPage
 
   const openNavigation = (event: MouseEvent<HTMLButtonElement>) => {
