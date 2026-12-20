@@ -1,4 +1,4 @@
-"""从固定的会话输入一次抽取事实及其证据。"""
+"""从固定的会话输入抽取事实及其证据。"""
 
 import json
 import logging
@@ -19,6 +19,7 @@ from ..domain.time import optional_utc_datetime
 from ..domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from ..ports.inference import (
     LLM,
+    CompletionTruncated,
     InferenceInputTooLarge,
     InvalidStructuredOutput,
     ValidationIssue,
@@ -42,9 +43,10 @@ messages; never translate them into another language.
 1. Select what to remember
 
 In messages, identify information the user explicitly states, corrects, or adopts in this batch.
-For assistant-only content, keep only conversation-specific outputs (such as
-recommendations, plans, analyses, or creations) that the user may refer back to later.
-Explicitly attribute them to the assistant. For recommendations or comparisons, keep
+For assistant-only content, retain only conversation-specific recommendations, plans,
+analyses, solutions, or creations useful in later interactions. Record the concrete
+output with the key details needed to reuse it. Explicitly attribute it to the assistant.
+For recommendations or comparisons, keep
 each option paired with its distinguishing features, reasons, or conditions in the fact
 text. Omit unrelated background knowledge and standalone explanations.
 Use previous only to resolve references, clarify scope, or supply necessary supporting
@@ -55,7 +57,9 @@ experiences. Also keep attributes, states, outcomes, and quantitative relationsh
 the user, relevant entities, or experiences that could be queried later. Skip greetings,
 thanks, simple restatements, generic advice, and bare completion acknowledgments.
 
-Skip the one-off task itself, but retain any reusable personal information it reveals.
+From questions and requests, retain the reusable facts, goals, preferences, constraints,
+and decisions they reveal. Record a request itself only if it has independent value
+for later interactions.
 Ignore material supplied solely for processing unless the user indicates
 it pertains to them or their ongoing context.
 If the user merely says the current action is an exception and the existing setting still
@@ -71,9 +75,11 @@ if either is missing. If the user only says they are switching to a new setting 
 a certain date, output only the new state. Even if previous messages give the old value
 and its start time, the later comparison step determines when the old state ended.
 
-If the source explicitly retracts a statement or says it was a slip of the tongue, extract
-only the corrected assertion supported by evidence. If the source supports both the
-earlier and later states, keep their respective time ranges and evidence. If two
+When the source explicitly corrects or retracts a statement, identify the specific claim
+affected. Retain the corrected claim if supported by the evidence. Preserve any other claim
+that still independently qualifies for retention, along with any supported timing evidence.
+If the source supports both the earlier and later states, keep their respective time ranges
+and evidence. If two
 statements disagree and it is unclear which one was retracted, keep each assertion that
 is supported by the source along with its evidence for later adjudication.
 
@@ -127,9 +133,12 @@ If the user instead says, "When you help me read English materials, put definiti
 unfamiliar words at the end," cite only that message. Skip the candidate if the reply
 only acknowledges receipt or it is unclear what the user adopted.
 
-Output the same assertion only once for the same scope and validity period. If several
-sets of citations are possible, choose the fewest original messages sufficient to
-support the candidate.
+Consolidate semantically equivalent statements within the same scope and validity
+period, preserving distinct details. Avoid emitting both a complete fact and
+redundant partial versions. Once all selected facts have been extracted, close
+the JSON object and stop.
+If several sets of citations are possible, choose the fewest original messages
+sufficient to support the candidate.
 
 4. Record when the assertion holds
 
@@ -349,7 +358,7 @@ async def extract_facts(
     timezone: tzinfo = UTC,
     session_summary: str | None = None,
 ) -> tuple[ExtractedFact, ...]:
-    """在事务外抽取本批事实，只对领域校验错误发起纠错。
+    """在事务外抽取本批事实并精确去重，截断时按原输入重抽一次。
 
     Args:
         llm: 已装配的结构化补全端口。
@@ -359,10 +368,11 @@ async def extract_facts(
         session_summary: 同会话较早对话的可用摘要，只用于理解背景。
 
     Returns:
-        按模型输出顺序排列的候选事实。
+        按首次出现顺序排列且已精确去重的候选事实。
 
     Raises:
         InvalidStructuredOutput: 模型输出始终无法满足结构或事实约定。
+        CompletionTruncated: 两次抽取均发生输出截断。
     """
     if not new_messages:
         return ()
@@ -415,6 +425,8 @@ async def extract_facts(
                     issues.append(ValidationIssue(issue.rule, path))
         if issues:
             raise InvalidStructuredOutput(issues)
+        unique_facts = tuple(dict.fromkeys(facts))
+        _count_change(changes, "facts", "deduplicated", len(facts) - len(unique_facts))
         for (field, rule), count in sorted(changes.items()):
             _LOG.info(
                 "抽取字段规整 field=%s rule=%s count=%d correlation_id=%s",
@@ -423,16 +435,23 @@ async def extract_facts(
                 count,
                 correlation_id.get(),
             )
-        return tuple(facts)
+        return unique_facts
 
-    return await llm.complete_json(
-        system=system,
-        prompt=prompt,
-        schema=_SCHEMA,
-        parse=parse,
-        enforce_context_budget=True,
-        max_corrections=2,
-    )
+    async def complete() -> tuple[ExtractedFact, ...]:
+        return await llm.complete_json(
+            system=system,
+            prompt=prompt,
+            schema=_SCHEMA,
+            parse=parse,
+            enforce_context_budget=True,
+            max_corrections=2,
+        )
+
+    try:
+        return await complete()
+    except CompletionTruncated:
+        _LOG.info("抽取输出截断，原样重抽 correlation_id=%s", correlation_id.get())
+        return await complete()
 
 
 def _count_change(

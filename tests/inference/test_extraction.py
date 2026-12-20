@@ -863,9 +863,10 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
         messages = json.loads(request.content)["messages"]
         system = " ".join(messages[0]["content"].split())
         assert (
-            "For assistant-only content, keep only conversation-specific outputs (such as "
-            "recommendations, plans, analyses, or creations) that the user may refer back to "
-            "later. Explicitly attribute them to the assistant."
+            "For assistant-only content, retain only conversation-specific recommendations, "
+            "plans, analyses, solutions, or creations useful in later interactions. "
+            "Record the concrete output with the key details needed to reuse it. "
+            "Explicitly attribute it to the assistant."
         ) in system
         assert (
             "keep each option paired with its distinguishing features, reasons, "
@@ -1238,18 +1239,78 @@ def test_remember_publishes_only_after_valid_extraction(
     asyncio.run(exercise())
 
 
-def test_extraction_accepts_no_facts_and_propagates_truncation() -> None:
-    """合法空数组正常返回，截断不可被当成零事实。"""
+def test_extraction_deduplicates_only_equal_facts() -> None:
+    """完整字段相同的事实去重，正文、时间或来源有差异的事实保留。"""
+    original = _fact()
+    different_text = _fact(text="另一条有独立证据支持的合成断言。")
+    different_time = _fact(valid_at_evidence=None)
+    different_source = _fact(source_numbers=[1, 2, 3])
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        return chat_response(
+            json.dumps(
+                {
+                    "facts": [
+                        original,
+                        different_text,
+                        original,
+                        different_time,
+                        different_source,
+                        different_text,
+                    ]
+                }
+            )
+        )
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            first, second, third, fourth = await extract_facts(
+                llm, *_batch(), timezone=_ZONE
+            )
+        assert first.text == original["text"]
+        assert second.text == different_text["text"]
+        assert third.valid_at_evidence is None
+        assert fourth.provenance == (
+            MessageId("proposal"),
+            MessageId("context"),
+            MessageId("confirmation"),
+        )
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("recover", [True, False], ids=["recover", "fail"])
+def test_extraction_retries_truncation_once(recover: bool) -> None:
+    """截断后原样重抽一次，第二次截断仍向调用方报告失败。"""
+    requests: list[bytes] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.content)
+        if len(requests) == 2 and recover:
+            return chat_response(json.dumps({"facts": [_fact()]}))
+        return chat_response('{"facts": [', finish_reason="length")
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            if recover:
+                (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
+                assert fact.text == _fact()["text"]
+            else:
+                with pytest.raises(CompletionTruncated):
+                    await extract_facts(llm, *_batch(), timezone=_ZONE)
+        assert len(requests) == 2
+        assert requests[0] == requests[1]
+
+    asyncio.run(exercise())
+
+
+def test_extraction_accepts_no_facts() -> None:
+    """合法空数组直接正常返回。"""
     messages = (_message("thanks", Role.USER, "谢谢。", _RECEIVED_AT),)
 
     async def exercise() -> None:
         async with configured_chat(lambda _: chat_response('{"facts":[]}')) as llm:
             assert await extract_facts(llm, (), messages) == ()
-        async with configured_chat(
-            lambda _: chat_response('{"facts": [', finish_reason="length")
-        ) as llm:
-            with pytest.raises(CompletionTruncated):
-                await extract_facts(llm, (), messages)
 
     asyncio.run(exercise())
 
