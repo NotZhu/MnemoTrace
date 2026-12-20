@@ -11,6 +11,7 @@ from typing import Literal, TypedDict, cast
 
 from ..diagnostics import correlation_id
 from ..domain._validation import optional_timestamp
+from ..domain.entity import EntityType
 from ..domain.enums import ProfileGroup, Role
 from ..domain.errors import DomainError
 from ..domain.ids import MessageId
@@ -105,12 +106,16 @@ Distinguish intentions, plans, events that have occurred, ongoing states, and en
 Preserve the degree of certainty in the original wording. When the user adopts a
 proposal, record what holds as a result of that adoption.
 
-Choose each endpoint type according to its role in the assertion. For the space user,
-use user and set value to null. For an endpoint that refers to a distinct entity, use
-entity and set value to its concise canonical name, keeping modifiers or event details
-in text instead. Reuse the same name for references confirmed to point to the same entity
-within the batch. For literal objects such as setting values, quantities,
-or descriptions, use literal and set value to a specific, nonempty value. If you cannot
+Choose each endpoint type according to its role in the assertion. Use User with null
+value only when the endpoint refers to the current user.
+For other identifiable entities, set value to a concise canonical name. Use Organization
+for companies, institutions and teams, Location for physical or virtual places, and
+Entity for other people, projects, products or when the specific type is unclear.
+Classify by what the name refers to in context. Use the same type for the same entity.
+For a visit to a named place, use the place as the object entity. Keep the activity, companions, and other details together in the same fact text.
+Reuse the same name for references confirmed to point to the same entity within the batch.
+For literal objects such as setting values, quantities,
+or descriptions, use Literal and set value to a specific, nonempty value. If you cannot
 identify the entity or give a specific value, use a type supported by the source or skip
 the candidate. Use short English snake_case predicates with a clear direction. Reuse the
 same predicate for equivalent relationships within the batch.
@@ -181,7 +186,7 @@ boundary unset if the evidence is insufficient.
 Tag each fact with supported labels that directly match its topic, or use an empty array.
 Set sensitive to true only for private or regulated personal data, not for ordinary everyday
 preferences or routines.
-Assign profile_groups only to long-term facts the space user explicitly states or
+Assign profile_groups only to long-term facts the current user explicitly states or
 confirms. A fact may belong to multiple groups.
 
 - basic covers details such as preferred form of address, time zone, and long-term roles.
@@ -202,15 +207,16 @@ type TimeBasis = Literal["message_time", "absolute", "relative_date"]
 
 
 @dataclass(frozen=True)
-class SpaceUserMention:
+class UserMention:
     """指向当前空间绑定的用户，身份由后续实体绑定确定。"""
 
 
 @dataclass(frozen=True)
 class EntityMention:
-    """保存待绑定的普通实体名称。"""
+    """保存待绑定的普通实体名称和分类。"""
 
     name: str
+    entity_type: EntityType = EntityType.ENTITY
 
 
 @dataclass(frozen=True)
@@ -226,9 +232,9 @@ class TimeEvidence:
 class ExtractedFact:
     """保存尚待比较裁决的事实及其来源原文。"""
 
-    subject: SpaceUserMention | EntityMention
+    subject: UserMention | EntityMention
     predicate: Predicate
-    object: SpaceUserMention | EntityMention | LiteralValue
+    object: UserMention | EntityMention | LiteralValue
     text: str
     valid_at_evidence: TimeEvidence | None
     invalid_at_evidence: TimeEvidence | None
@@ -245,7 +251,7 @@ class _SourceMessage:
 
 
 class _Endpoint(TypedDict):
-    kind: Literal["user", "entity", "literal"]
+    kind: str
     value: str | None
 
 
@@ -305,14 +311,17 @@ _FACT = _object_schema(
     {
         "subject": _object_schema(
             {
-                "kind": {"type": "string", "enum": ["user", "entity"]},
+                "kind": {"type": "string", "enum": [item.value for item in EntityType]},
                 "value": _nullable(_STRING),
             }
         ),
         "predicate": _STRING,
         "object": _object_schema(
             {
-                "kind": {"type": "string", "enum": ["user", "entity", "literal"]},
+                "kind": {
+                    "type": "string",
+                    "enum": [*(item.value for item in EntityType), "Literal"],
+                },
                 "value": _nullable(_STRING),
             }
         ),
@@ -603,7 +612,7 @@ def _parse_fact(
     )
     groups = raw["profile_groups"]
     if groups and (
-        raw["subject"]["kind"] == "entity"
+        not isinstance(subject, UserMention)
         or raw["sensitive"]
         or not has_current_user_evidence
     ):
@@ -611,7 +620,7 @@ def _parse_fact(
         groups = []
     object_value = (
         check(lambda: LiteralValue(_text(obj["value"], path="object.value")))
-        if obj["kind"] == "literal"
+        if obj["kind"] == "Literal"
         else check(lambda: _entity_mention(obj, changes, path="object"))
     )
     predicate = check(lambda: _parse_predicate(raw["predicate"]))
@@ -660,18 +669,18 @@ def _text(value: str | None, *, path: str) -> str:
 
 def _entity_mention(
     raw: _Endpoint, changes: Counter[tuple[str, str]], *, path: str
-) -> SpaceUserMention | EntityMention:
+) -> UserMention | EntityMention:
     value_path = f"{path}.value"
     value = raw["value"]
-    if raw["kind"] == "user":
+    if raw["kind"] == EntityType.USER:
         if value is not None:
             if value.strip():
                 raise InvalidStructuredOutput(
-                    "Set value to null for the space user.", path=value_path
+                    "Set value to null for the current user.", path=value_path
                 )
             changes[value_path, "blank_to_null"] += 1
-        return SpaceUserMention()
-    return EntityMention(_text(value, path=value_path))
+        return UserMention()
+    return EntityMention(_text(value, path=value_path), EntityType(raw["kind"]))
 
 
 def _parse_time(

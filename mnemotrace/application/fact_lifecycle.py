@@ -4,9 +4,10 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from ..domain.entity import Entity
+from ..domain.entity import Entity, EntityType
 from ..domain.fact import Fact, intervals_disjoint
 from ..domain.ids import EntityId, FactId
+from ..domain.values import EntityRef
 from ..ports.storage import CutoffTrigger
 from .fact_decision import FactComparison, Verdict
 from .fact_matching import FactPair
@@ -75,7 +76,7 @@ def calculate_fact_writes(
 
     # 为可写入的新事实组装最终快照及所需的证据、实体和向量。
     updated: dict[FactId, Fact] = {}
-    entities: dict[EntityId, Entity] = {}
+    accepted = set(new_ids)
     vectors: dict[FactId, tuple[float, ...]] = {}
     for item in prepared:
         fact = item.fact
@@ -87,8 +88,6 @@ def calculate_fact_writes(
                 else snapshot
             )
             vectors[fact.id] = item.vector
-            for entity in item.entities:
-                entities.setdefault(entity.id, entity)
 
     # 截止裁决可能缩短代表事实的有效期，重复证据须按最终区间验收。
     updated.update(closed)
@@ -98,6 +97,7 @@ def calculate_fact_writes(
         final_fact = updated.get(target, facts[target])
         if not _covers_interval(incoming[source], final_fact):
             continue
+        accepted.add(source)
         evidence = incoming[source].fact
         merged = replace(
             final_fact,
@@ -109,6 +109,23 @@ def calculate_fact_writes(
         )
         if merged != final_fact:
             updated[target] = merged
+
+    # 重复事实可能有不同端点，只细化最终事实仍引用的节点。
+    entities: dict[EntityId, Entity] = {}
+    for item in prepared:
+        if item.fact.id not in accepted:
+            continue
+        target_id = targets[item.fact.id]
+        final_fact = updated.get(target_id, facts[target_id])
+        for entity in item.entities:
+            if item.fact.id not in new_ids and entity.entity_type in (
+                EntityType.USER,
+                EntityType.ENTITY,
+            ):
+                continue
+            ref = EntityRef(entity.id)
+            if ref == final_fact.subject or ref == final_fact.object:
+                entities[entity.id] = entities.get(entity.id, entity).refine(entity)
 
     return FactWrites(
         tuple(updated.values()),

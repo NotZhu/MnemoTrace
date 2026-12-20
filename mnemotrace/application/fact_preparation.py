@@ -10,7 +10,7 @@ from ..domain.ids import SpaceId
 from ..domain.values import EntityRef, LiteralValue
 from ..ports.inference import Embedder, validate_embedding_batch
 from ..ports.runtime import IdGenerator
-from .extraction import EntityMention, ExtractedFact, SpaceUserMention, TimeEvidence
+from .extraction import EntityMention, ExtractedFact, TimeEvidence, UserMention
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ async def prepare_facts(
     )
 
 
-def _bind_entity(mention: EntityMention | SpaceUserMention, space: SpaceId) -> Entity:
-    if isinstance(mention, SpaceUserMention):
-        return Entity.space_user(space)
-    return Entity(space, mention.name)
+def _bind_entity(mention: EntityMention | UserMention, space: SpaceId) -> Entity:
+    if isinstance(mention, UserMention):
+        return Entity.user(space)
+    return Entity(space, mention.name, entity_type=mention.entity_type)

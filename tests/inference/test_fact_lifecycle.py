@@ -6,10 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from mnemotrace.application.extraction import ExtractedFact
+from mnemotrace.application.extraction import EntityMention, ExtractedFact
 from mnemotrace.application.fact_decision import FactComparison, Verdict
 from mnemotrace.application.fact_lifecycle import FactWrites, calculate_fact_writes
 from mnemotrace.application.fact_preparation import PreparedFact, prepare_facts
+from mnemotrace.domain.entity import EntityType
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId
@@ -43,6 +44,22 @@ def _decide(
         existing_facts={item.id: item for item in old},
         changed_at=110.0,
     )
+
+
+def test_duplicate_endpoint_refines_only_the_accepted_entity() -> None:
+    old, typed, other = _prepare(
+        candidate("old", target=EntityMention("星河")),
+        candidate("typed", target=EntityMention("星河", EntityType.ORGANIZATION)),
+        candidate("other", target=EntityMention("星河大厦", EntityType.LOCATION)),
+    )
+    result = _decide(
+        (typed, other),
+        (old.fact,),
+        FactComparison((typed.fact.id, old.fact.id), "duplicate"),
+        FactComparison((other.fact.id, old.fact.id), "duplicate"),
+    )
+    assert result.entities == (typed.entities[1],)
+    assert result.entities[0].id == old.entities[1].id
 
 
 def test_duplicate_fact_merges_profile_groups_and_keeps_its_identity() -> None:

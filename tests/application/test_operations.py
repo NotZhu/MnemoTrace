@@ -100,9 +100,9 @@ class _ExtractionModel(FakeLLM):
         return {
             "facts": [
                 {
-                    "subject": {"kind": "user", "value": None},
+                    "subject": {"kind": "User", "value": None},
                     "predicate": "preference",
-                    "object": {"kind": "literal", "value": f"选项 {index}"},
+                    "object": {"kind": "Literal", "value": f"选项 {index}"},
                     "text": f"用户偏好选项 {index}",
                     "valid_at_evidence": None,
                     "invalid_at_evidence": None,

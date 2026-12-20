@@ -130,16 +130,22 @@ CREATE TABLE mnemotrace.entities (
     entity_id text COLLATE "C" NOT NULL,
     name_key text COLLATE "C" NOT NULL,
     name text NOT NULL,
-    kind text NOT NULL DEFAULT 'named',
+    entity_type text NOT NULL DEFAULT 'Entity',
+    created_at mnemotrace.epoch_seconds NOT NULL DEFAULT extract(epoch FROM statement_timestamp()),
     PRIMARY KEY (space_id, entity_id),
-    CONSTRAINT entities_space_kind_name_key UNIQUE (space_id, kind, name_key),
-    CONSTRAINT entities_kind_check CHECK (kind IN ('named', 'space_user')),
-    CONSTRAINT entities_space_user_name_check
-        CHECK (kind <> 'space_user' OR (name = '用户' AND name_key = '用户'))
+    CHECK (entity_type IN ('User', 'Entity', 'Location', 'Organization')),
+    CHECK (entity_type <> 'User' OR (name = '用户' AND name_key = '用户'))
 );
 
-CREATE UNIQUE INDEX entities_space_user_unique
-    ON mnemotrace.entities (space_id) WHERE kind = 'space_user';
+CREATE UNIQUE INDEX entities_user_unique
+    ON mnemotrace.entities (space_id) WHERE entity_type = 'User';
+CREATE UNIQUE INDEX entities_name_unique
+    ON mnemotrace.entities (space_id, name_key) WHERE entity_type <> 'User';
+
+-- 首签角色仅可写入刚创建的空间所需的固定用户。
+CREATE VIEW mnemotrace.user_nodes AS
+    SELECT * FROM mnemotrace.entities WHERE entity_type = 'User'
+    WITH CASCADED CHECK OPTION;
 
 CREATE TABLE mnemotrace.facts (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces NOT NULL,

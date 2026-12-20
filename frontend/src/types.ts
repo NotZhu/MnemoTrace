@@ -6,10 +6,13 @@ export interface FactMetadata {
   categories: Category[]
 }
 
+export type EntityType = components['schemas']['EntityType']
+
 export interface GraphNode {
   id: string
   name: string
-  type: string | null
+  type: EntityType
+  createdAt: string
 }
 
 export interface GraphEdge {

@@ -634,11 +634,11 @@ export interface components {
             source_message_ids: string[];
         };
         /**
-         * EntityKind
-         * @description 区分按名称识别的实体和空间绑定的用户。
+         * EntityType
+         * @description 标识当前用户或普通实体的语义类型。
          * @enum {string}
          */
-        EntityKind: "named" | "space_user";
+        EntityType: "User" | "Entity" | "Location" | "Organization";
         /**
          * EvidenceResponse
          * @description 模型可使用的事实证据，不展开原文。
@@ -757,7 +757,12 @@ export interface components {
             entity_id: string;
             /** Name */
             name: string;
-            kind: components["schemas"]["EntityKind"];
+            entity_type: components["schemas"]["EntityType"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /**
          * GraphOptions
@@ -776,7 +781,7 @@ export interface components {
         };
         /**
          * GraphResponse
-         * @description 仅包含返回关系涉及的实体，所有状态按同一时刻计算。
+         * @description 默认包含固定用户和返回关系涉及的实体，所有状态按同一时刻计算。
          */
         GraphResponse: {
             /** Nodes */
@@ -6125,6 +6130,7 @@ export interface operations {
                 state?: components["schemas"]["FactState"];
                 include_sensitive?: boolean;
                 q?: string | null;
+                entity_types?: components["schemas"]["EntityType"][];
                 limit?: number;
             };
             header?: never;

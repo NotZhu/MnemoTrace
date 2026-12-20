@@ -9,6 +9,7 @@ from math import isfinite
 from typing import Literal
 
 from ..domain._validation import optional_timestamp, timestamp
+from ..domain.entity import EntityType
 from ..domain.enums import Source
 from ..domain.errors import DomainError
 from ..domain.ids import FactId, MessageId
@@ -28,6 +29,7 @@ class GraphQuery:
     exclude_sensitive: bool = True
     search: str | None = None
     limit: int = MAX_GRAPH_EDGES
+    entity_types: tuple[EntityType, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -37,11 +39,13 @@ class GraphRelation:
     fact_id: str
     subject_id: str
     subject_name: str
-    subject_kind: str
+    subject_type: str
+    subject_created_at: float
     predicate: str
     object_id: str
     object_name: str
-    object_kind: str
+    object_type: str
+    object_created_at: float
     text: str
     valid_at: float | None
     invalid_at: float | None

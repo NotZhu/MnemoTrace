@@ -565,12 +565,14 @@ test('getGraph 使用空间路径并保留字面搜索和筛选参数', async ()
   const sdk = client(async url => {
     const target = new URL(url)
     assert.equal(target.pathname, '/proxy' + SPACE + '/graph')
+    assert.deepEqual(target.searchParams.getAll('entity_types'), ['Location', 'Organization'])
+    target.searchParams.delete('entity_types')
     assert.deepEqual(Object.fromEntries(target.searchParams), {
       q: '北京%_', state: 'all', include_sensitive: 'false', limit: '12',
     })
     return json(graph)
   })
   assert.deepEqual(await sdk.getGraph(HANDLE.spaceId, {
-    q: '北京%_', state: 'all', include_sensitive: false, limit: 12,
+    q: '北京%_', state: 'all', include_sensitive: false, limit: 12, entity_types: ['Location', 'Organization'],
   }), graph)
 })

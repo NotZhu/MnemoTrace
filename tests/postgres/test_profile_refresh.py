@@ -213,9 +213,9 @@ class _Model(FakeLLM):
             return {
                 "facts": [
                     {
-                        "subject": {"kind": "user", "value": None},
+                        "subject": {"kind": "User", "value": None},
                         "predicate": "language",
-                        "object": {"kind": "literal", "value": "中文"},
+                        "object": {"kind": "Literal", "value": "中文"},
                         "text": origin["content"],
                         "valid_at_evidence": None,
                         "invalid_at_evidence": None,
@@ -262,7 +262,7 @@ async def _write_fact(
     groups: tuple[ProfileGroup, ...] = (ProfileGroup.BASIC,),
 ) -> Fact:
     space = Space(scope.id, scope.owner, "画像测试", 0)
-    subject = Entity.space_user(scope.id)
+    subject = Entity.user(scope.id)
     origin = message(space, identifier, session=session)
     evidence = replace(
         fact(subject, identifier, text=identifier, provenance=(origin.id,)),
@@ -1036,7 +1036,7 @@ def test_auto_refresh_ignores_ineligible_evidence_and_rolled_back_writes(
                     await writer.append_messages((origin,))
                     evidence = replace(
                         fact(
-                            Entity.space_user(scope.id),
+                            Entity.user(scope.id),
                             "rollback",
                             provenance=(origin.id,),
                         ),
@@ -1980,7 +1980,7 @@ def test_profile_evidence_matches_indexed_sql(database: PgDatabase) -> None:
 
     async def exercise() -> None:
         scope = space()
-        subject = Entity.space_user(scope.id)
+        subject = Entity.user(scope.id)
         other = Entity(scope.id, "星河项目")
         source = message(scope, "profile-source")
         group = ProfileGroup.BASIC

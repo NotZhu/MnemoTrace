@@ -10,7 +10,7 @@ from typing import cast
 import pytest
 
 from mnemotrace.adapters.postgres import PostgresStorage
-from mnemotrace.domain.entity import Entity
+from mnemotrace.domain.entity import Entity, EntityType
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.space import Space
@@ -45,6 +45,40 @@ async def _storage(scope: Space, database: PgDatabase | None) -> AsyncIterator[S
         postgres = PostgresStorage(connections, owner_id=scope.owner_id)
         await postgres.create_space(scope)
         yield postgres
+
+
+def test_entity_lifecycle(storage_database: PgDatabase | None) -> None:
+    """建空间即有用户，普通实体保留首次具体分类和创建时间。"""
+
+    async def exercise() -> None:
+        scope = space()
+        user = Entity.user(scope.id)
+        generic = Entity(scope.id, "星河")
+        place = replace(generic, entity_type=EntityType.LOCATION)
+        organization = replace(generic, entity_type=EntityType.ORGANIZATION)
+        async with (
+            _storage(scope, storage_database) as storage,
+            storage.session(scope.id, write=True) as writer,
+        ):
+            initial = (await writer.get_entities((user.id,)))[user.id]
+            assert initial.created_at == scope.created_at
+            first = await writer.upsert_entity(generic)
+            assert first.created_at is not None
+            for candidate in (organization, generic, place):
+                saved = await writer.upsert_entity(candidate)
+                assert saved == organization
+                assert saved.created_at == first.created_at
+            relation = replace(fact(user, "public"), object=EntityRef(first.id))
+            private = replace(fact(first, "private"), sensitive=True)
+            await writer.save_facts((relation, private), changed_at=10.0)
+            await writer.delete_facts((private.id,))
+            assert (await writer.get_entities((first.id,)))[first.id] == organization
+            await writer.delete_facts((relation.id,))
+            assert await writer.get_entities((user.id, first.id)) == {user.id: user}
+            await writer.purge_space()
+            assert await writer.get_entities((user.id,)) == {user.id: user}
+
+    run(exercise())
 
 
 def test_queries_validate_only_the_effective_time(
@@ -189,7 +223,7 @@ def test_save_facts_records_profile_group_updates(
 
     async def exercise() -> None:
         scope = space()
-        subject = Entity.space_user(scope.id)
+        subject = Entity.user(scope.id)
         source = message(scope, "profile-source")
         original = replace(
             fact(subject, "profile-fact", provenance=(source.id,)),

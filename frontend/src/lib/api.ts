@@ -321,7 +321,8 @@ export function graphView(data: GraphResponse): GraphView {
   if (!Array.isArray(data?.nodes) || !Array.isArray(data.edges) || typeof data.has_more !== 'boolean'
     || typeof data.evaluated_at !== 'string' || !isOptionalDateTime(data.evaluated_at)
     || data.nodes.some(node => !isEntityId(node?.entity_id) || typeof node.name !== 'string'
-      || !node.name.trim() || !['space_user', 'named'].includes(node.kind))) {
+      || !node.name.trim() || typeof node.entity_type !== 'string' || !Object.keys(t.graph.entityTypes).includes(node.entity_type)
+      || typeof node.created_at !== 'string' || !isOptionalDateTime(node.created_at))) {
     throw new ApiError(502, t.errors.invalidResponse)
   }
   const ids = new Set(data.nodes.map(node => node.entity_id))
@@ -334,7 +335,7 @@ export function graphView(data: GraphResponse): GraphView {
   }
   return {
     has_more: data.has_more,
-    nodes: data.nodes.map(node => ({ id: node.entity_id, name: node.name, type: node.kind === 'space_user' ? '空间用户' : '实体' })),
+    nodes: data.nodes.map(node => ({ id: node.entity_id, name: node.name, type: node.entity_type, createdAt: node.created_at })),
     edges: data.edges.map(edge => ({
       source: edge.subject_entity_id, target: edge.object_entity_id, predicate: edge.predicate,
       fact_id: edge.fact_id, fact_text: edge.text, status: edge.status, live: edge.status === 'current',

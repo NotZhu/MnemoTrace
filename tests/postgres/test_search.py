@@ -35,7 +35,7 @@ def test_comparison_search_matches_individual_queries(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             for target in (scope, foreign):
                 await storage.create_space(target)
-                user = Entity.space_user(target.id)
+                user = Entity.user(target.id)
                 texts = ("green tea", "tea coffee tea", "coffee", "乌龙茶")
                 rows = tuple(
                     replace(

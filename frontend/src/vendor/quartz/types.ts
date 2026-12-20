@@ -32,7 +32,7 @@ export interface QuartzGraphViewCache {
 
 export interface QuartzGraphController {
   setData(data: GraphData, options?: { preserveView: boolean }): void
-  setLiveOnly(liveOnly: boolean): void
+  setLiveOnly(liveOnly: boolean, keepIsolatedUser?: boolean): void
   setSelected(id: string | null): void
   setFocus(id: string | null): void
   configure(settings: QuartzGraphSettings): void

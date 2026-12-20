@@ -10,7 +10,7 @@ import pytest
 
 from mnemotrace.adapters.inference import InferenceRequestError, open_inference
 from mnemotrace.application.adjudication import compare_facts, resolve_known_comparisons
-from mnemotrace.application.extraction import EntityMention, SpaceUserMention
+from mnemotrace.application.extraction import EntityMention, UserMention
 from mnemotrace.application.fact_decision import (
     ComparisonScores,
     FactComparison,
@@ -86,13 +86,13 @@ class _Vectors(FakeEmbedder):
         return self.vectors
 
 
-def test_prepare_facts_binds_space_user_and_embeds_text_once() -> None:
+def test_prepare_facts_binds_user_and_embeds_text_once() -> None:
     """绑定角色使用同一个空间用户，普通同名实体保持独立。"""
     inputs = (
-        candidate("first", subject=EntityMention("用户"), target=SpaceUserMention()),
+        candidate("first", subject=EntityMention("用户"), target=UserMention()),
         candidate(
             "second",
-            subject=SpaceUserMention(),
+            subject=UserMention(),
             target=EntityMention("用户"),
             text="用户认识同名实体",
         ),
@@ -105,11 +105,15 @@ def test_prepare_facts_binds_space_user_and_embeds_text_once() -> None:
             inputs, space_id=SPACE, embedder=embedder, ids=ids, received_at=100.0
         )
         assert embedder.calls == [tuple(item.text for item in inputs)]
-        user = Entity.space_user(SPACE)
-        named = Entity(SPACE, "用户")
-        assert user.id != named.id
-        assert user.id != Entity.space_user(SpaceId("other")).id
-        assert first.fact.subject == second.fact.object == EntityRef(named.id)
+        assert (
+            Entity.user(SpaceId("demo")).id.value
+            == "1cd68833-0636-5bcd-b601-9367104c6078"
+        )
+        user = Entity.user(SPACE)
+        same_name = Entity(SPACE, "用户")
+        assert user.id != same_name.id
+        assert user.id != Entity.user(SpaceId("other")).id
+        assert first.fact.subject == second.fact.object == EntityRef(same_name.id)
         assert first.fact.object == second.fact.subject == EntityRef(user.id)
         assert second.vector == (0.0, 1.0)
         assert (

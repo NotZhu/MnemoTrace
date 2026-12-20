@@ -14,8 +14,8 @@ from mnemotrace.adapters.inference._http import InferenceRequestError
 from mnemotrace.application.adjudication import compare_facts
 from mnemotrace.application.extraction import (
     EntityMention,
-    SpaceUserMention,
     TimeEvidence,
+    UserMention,
     extract_facts,
 )
 from mnemotrace.application.fact_lifecycle import calculate_fact_writes
@@ -28,6 +28,7 @@ from mnemotrace.application.operations import (
 )
 from mnemotrace.application.remember import MessageInput, Remember
 from mnemotrace.application.sessions import create_session
+from mnemotrace.domain.entity import EntityType
 from mnemotrace.domain.enums import ProfileGroup, Role
 from mnemotrace.domain.ids import MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
@@ -87,9 +88,9 @@ def _batch(
 
 def _fact(**overrides: object) -> dict[str, object]:
     return {
-        "subject": {"kind": "user", "value": None},
+        "subject": {"kind": "User", "value": None},
         "predicate": "default_reply_language",
-        "object": {"kind": "literal", "value": "英文"},
+        "object": {"kind": "Literal", "value": "英文"},
         "text": "用户从 2026 年 11 月 23 日开始默认用英文回复。",
         "valid_at_evidence": {
             "kind": "relative_date",
@@ -343,7 +344,7 @@ def test_extraction_anchors_relative_date_to_evidence(
             (fact,) = await extract_facts(
                 llm, *_batch(suggestion_time=suggestion_time), timezone=_ZONE
             )
-        assert fact.subject == SpaceUserMention()
+        assert fact.subject == UserMention()
         assert fact.predicate == Predicate("default_reply_language")
         assert fact.object == LiteralValue("英文")
         assert fact.text == fact_text
@@ -375,7 +376,7 @@ def test_extraction_anchors_relative_date_to_evidence(
 def test_extraction_separates_message_time_and_calendar_end() -> None:
     """事实起点可取发言时刻，日期截止点按配置时区解释。"""
     response = _fact(
-        object={"kind": "entity", "value": "星河项目"},
+        object={"kind": "Entity", "value": "星河项目"},
         text="用户从现在起负责星河项目，直到 12 月 1 日。",
         valid_at_evidence={
             "kind": "message_time",
@@ -438,7 +439,7 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
             _fact(
                 predicate=predicate,
                 text="用户从 11 月 1 日 9 点到 11 月 10 日 9 点值班。",
-                object={"kind": "literal", "value": "值班"},
+                object={"kind": "Literal", "value": "值班"},
                 valid_at_evidence=absolute(1, first),
                 invalid_at_evidence=absolute(1, last),
                 source_numbers=[1],
@@ -447,7 +448,7 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
             _fact(
                 predicate=predicate,
                 text="用户从 11 月 10 日 9 点起不再值班。",
-                object={"kind": "literal", "value": "不值班"},
+                object={"kind": "Literal", "value": "不值班"},
                 valid_at_evidence=absolute(2, last),
                 source_numbers=[2],
                 labels=[],
@@ -538,7 +539,7 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
         "facts": [
             _fact(
                 predicate="plans_to_visit",
-                object={"kind": "entity", "value": "上海"},
+                object={"kind": "Location", "value": "上海"},
                 text=plan_text,
                 valid_at_evidence={
                     "kind": "message_time",
@@ -549,7 +550,7 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
                 source_numbers=[1],
             ),
             _fact(
-                object={"kind": "literal", "value": "中文"},
+                object={"kind": "Literal", "value": "中文"},
                 text="用户以前默认用中文，起始时间未知。",
                 valid_at_evidence=None,
                 source_numbers=[2],
@@ -563,6 +564,7 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
         ) as llm:
             plan, historical = await extract_facts(llm, (), messages)
         assert plan.text == plan_text
+        assert plan.object == EntityMention("上海", EntityType.LOCATION)
         assert plan.valid_at_evidence == TimeEvidence(
             "message_time", MessageId("plan"), _CONFIRMED_AT
         )
@@ -761,13 +763,13 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         (
             {
                 "profile_groups": ["fabricated"],
-                "subject": {"kind": "entity", "value": "合成实体"},
+                "subject": {"kind": "Entity", "value": "合成实体"},
             },
             "JSON Schema enum rule",
         ),
         ({"profile_groups": [42], "sensitive": True}, "JSON Schema"),
-        ({"subject": {"kind": "user", "value": "其他人"}}, "Set value to null"),
-        ({"object": {"kind": "literal", "value": "  "}}, "nonempty text"),
+        ({"subject": {"kind": "User", "value": "其他人"}}, "Set value to null"),
+        ({"object": {"kind": "Literal", "value": "  "}}, "nonempty text"),
         ({"sensitive": "false"}, "JSON Schema type rule"),
         (
             {
@@ -849,7 +851,7 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
     )
     assistant_only = _fact(
         predicate="received_release_checklist",
-        object={"kind": "literal", "value": "发布清单的第一步是运行单元测试"},
+        object={"kind": "Literal", "value": "发布清单的第一步是运行单元测试"},
         text="助手给出的发布清单将运行单元测试列为第一步。",
         source_numbers=[4],
         profile_groups=["preferences", "basic"],
@@ -910,7 +912,7 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
 @pytest.mark.parametrize(
     ("mode", "overrides", "feedback"),
     [
-        ("json_object", {"object": {"kind": "literal", "value": None}}, "object.value"),
+        ("json_object", {"object": {"kind": "Literal", "value": None}}, "object.value"),
         ("prompt", {"source_numbers": [1, 99]}, "source_numbers"),
         ("json_schema", {"source_numbers": [3]}, "valid_at_evidence.source_number"),
         ("json_schema", {"text": " "}, "text"),
@@ -991,7 +993,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
             "facts": [
                 _fact(labels=["sports", "sports"]),
                 _fact(
-                    subject={"kind": "user", "value": private_endpoint},
+                    subject={"kind": "User", "value": private_endpoint},
                     text=" ",
                 ),
             ]
@@ -1001,7 +1003,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
         {
             "facts": [
                 _fact(source_numbers=[99], text=" "),
-                _fact(object={"kind": "literal", "value": None}),
+                _fact(object={"kind": "Literal", "value": None}),
             ]
         }
     )
@@ -1040,7 +1042,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
         assert retry_one[2]["content"] == first_answer
         assert retry_two[2]["content"] == second_answer
         assert retry_one[3]["content"].splitlines()[1:] == [
-            "- Field path facts[1].subject.value: Set value to null for the space user.",
+            "- Field path facts[1].subject.value: Set value to null for the current user.",
             "- Field path facts[1].text: Provide valid, nonempty text.",
         ]
         assert retry_two[3]["content"].splitlines()[1:] == [
@@ -1080,8 +1082,8 @@ def test_extraction_http_retry_limit_is_shared_between_rounds() -> None:
 def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
     """字段规整保留原始正文、身份、实际证据集合以及区间。"""
     user = _fact(
-        subject={"kind": "user", "value": " \t"},
-        object={"kind": "user", "value": ""},
+        subject={"kind": "User", "value": " \t"},
+        object={"kind": "User", "value": ""},
         text=" 合成用户事实。 ",
         labels=["user_preferences", "sports", "sports"],
         profile_groups=["preferences", "basic", "basic"],
@@ -1100,8 +1102,8 @@ def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
         },
     )
     entity = _fact(
-        subject={"kind": "entity", "value": " 合成实体 "},
-        object={"kind": "literal", "value": " 合成值 "},
+        subject={"kind": "Entity", "value": " 合成实体 "},
+        object={"kind": "Literal", "value": " 合成值 "},
         profile_groups=["basic"],
         valid_at_evidence={
             "kind": "relative_date",
@@ -1122,7 +1124,7 @@ def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
         async with configured_chat(respond) as llm:
             first, second, third = await extract_facts(llm, *_batch(), timezone=_ZONE)
         assert calls == 1
-        assert first.subject == first.object == SpaceUserMention()
+        assert first.subject == first.object == UserMention()
         assert first.text == user["text"]
         assert first.labels == (Label("sports"), Label("user_preferences"))
         assert first.profile_groups == (ProfileGroup.BASIC, ProfileGroup.PREFERENCES)
@@ -1157,7 +1159,7 @@ def test_remember_publishes_only_after_valid_extraction(
     private_output = "合成的无效端点名称"
     valid = _fact(source_numbers=[1], valid_at_evidence=None)
     second = _fact(
-        subject={"kind": "entity", "value": "合成实体"},
+        subject={"kind": "Entity", "value": "合成实体"},
         predicate="fictional_preference",
         text="合成实体偏好第二种选项。",
         source_numbers=[1],
@@ -1165,7 +1167,7 @@ def test_remember_publishes_only_after_valid_extraction(
     )
     invalid = {
         **second,
-        "subject": {"kind": "user", "value": private_output},
+        "subject": {"kind": "User", "value": private_output},
         "text": " ",
     }
     outputs = iter(
@@ -1368,7 +1370,7 @@ def test_assistant_only_batch_extracts_deliverable() -> None:
     )
     delivered = _fact(
         predicate="received_meeting_agenda",
-        object={"kind": "literal", "value": "复核上周待办"},
+        object={"kind": "Literal", "value": "复核上周待办"},
         text="助手给出的例会议程第一项是复核上周待办。",
         source_numbers=[2],
         valid_at_evidence=None,

@@ -484,7 +484,7 @@ async def _read_group_evidence(
         _group_evidence_query(group),
         {
             "space": space.value,
-            "subject": Entity.space_user(space).id.value,
+            "subject": Entity.user(space).id.value,
             "at": at,
             "limit": MAX_PROFILE_EVIDENCE_PER_GROUP + 1,
         },

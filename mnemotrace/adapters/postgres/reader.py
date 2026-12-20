@@ -569,6 +569,11 @@ class PostgresReader:
         """按收录时间、事实 ID 倒序读取至多 limit + 1 条关系，用于判断截断。"""
         filters = FactFilter(state=spec.state, exclude_sensitive=spec.exclude_sensitive)
         conditions = fact_conditions(self.space_id, filters, reference_time)
+        if spec.entity_types:
+            conditions.add(
+                "(s.entity_type = ANY(%(types)s::text[]) OR o.entity_type = ANY(%(types)s::text[]))",
+                types=[item.value for item in spec.entity_types],
+            )
         if spec.search is not None:
             conditions.add(
                 """
@@ -583,8 +588,8 @@ class PostgresReader:
             )
         conditions.params["limit"] = spec.limit + 1
         query = sql.SQL("""
-            SELECT f.fact_id, s.entity_id, s.name, s.kind, f.predicate,
-                   o.entity_id, o.name, o.kind, f.text, f.valid_at, f.invalid_at
+            SELECT f.fact_id, s.entity_id, s.name, s.entity_type, s.created_at, f.predicate,
+                   o.entity_id, o.name, o.entity_type, o.created_at, f.text, f.valid_at, f.invalid_at
             FROM mnemotrace.facts f
             JOIN mnemotrace.entities s ON (s.space_id, s.entity_id) = (f.space_id, f.subject_id)
             JOIN mnemotrace.entities o ON (o.space_id, o.entity_id) = (f.space_id, f.object_entity_id)
@@ -808,7 +813,7 @@ class PostgresReader:
         async with self._conn.cursor(row_factory=args_row(entity_from_row)) as cursor:
             await cursor.execute(
                 """
-                SELECT space_id, name, kind FROM mnemotrace.entities
+                SELECT space_id, name, entity_type, created_at FROM mnemotrace.entities
                 WHERE space_id = %s AND entity_id = ANY(%s::text[])
                 """,
                 (self.space_id.value, [entity_id.value for entity_id in entity_ids]),

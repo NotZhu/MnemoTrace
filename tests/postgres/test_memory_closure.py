@@ -15,9 +15,11 @@ from mnemotrace import (
     RecallRelation,
 )
 from mnemotrace.adapters.postgres import PostgresStorage
+from mnemotrace.domain.entity import EntityType
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.values import EntityRef
+from mnemotrace.ports.queries import GraphQuery
 
 from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
@@ -43,15 +45,17 @@ class _Assertion:
 
 
 _ASSERTIONS = {
-    _OLD: _Assertion("星河项目", "default_language", "literal", "中文"),
-    _NEW: _Assertion("星河项目", "default_language", "literal", "英文"),
-    _BRIDGE: _Assertion("Atlas-71", "maintained_by", "entity", "林北"),
-    _TARGET: _Assertion("林北", "belongs_to", "entity", "潮汐运维组"),
-    _SHARED: _Assertion("潮汐运维组", "uses", "entity", "海鸥"),
+    _OLD: _Assertion("星河项目", "default_language", "Literal", "中文"),
+    _NEW: _Assertion("星河项目", "default_language", "Literal", "英文"),
+    _BRIDGE: _Assertion("Atlas-71", "maintained_by", "Entity", "林北"),
+    _TARGET: _Assertion("林北", "belongs_to", "Organization", "潮汐运维组"),
+    _SHARED: _Assertion("潮汐运维组", "uses", "Entity", "海鸥"),
 }
 
 
 class _Model(FakeLLM):
+    sensitive_text: str | None = None
+
     async def _structured_response(
         self, *, system: str, prompt: str, schema: Mapping[str, object]
     ) -> Mapping[str, object]:
@@ -63,7 +67,7 @@ class _Model(FakeLLM):
         return {
             "facts": [
                 {
-                    "subject": {"kind": "entity", "value": item.subject},
+                    "subject": {"kind": "Entity", "value": item.subject},
                     "predicate": item.predicate,
                     "object": {
                         "kind": item.target_kind,
@@ -80,7 +84,7 @@ class _Model(FakeLLM):
                     "source_numbers": [source],
                     "profile_groups": [],
                     "labels": [],
-                    "sensitive": False,
+                    "sensitive": text == self.sensitive_text,
                 }
             ]
         }
@@ -240,5 +244,49 @@ def test_written_graph_and_session_erasure_close_through_recall(
                     _matching(result.evidence, shared)[shared.id].source_message_ids
                     == support.message_ids
                 )
+
+    run(exercise())
+
+
+def test_shared_entity_keeps_type_after_sensitive_source_erasure(
+    database: PgDatabase,
+) -> None:
+    """隐藏和擦除敏感关系时保留共享端点已细化的分类。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            scope = space()
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            model = _Model()
+            model.sensitive_text = _TARGET
+            memory = Memory(
+                decision=FakeDecision(_verdict),
+                space_id=scope.id,
+                storage=storage,
+                llm=model,
+                embedder=_Embedder(),
+                clock=FakeClock(),
+                ids=FakeIdGenerator(),
+            )
+            kept, erased = await memory.create_session(), await memory.create_session()
+            spec = GraphQuery(entity_types=(EntityType.ORGANIZATION,))
+
+            async def visible() -> list[str]:
+                async with storage.session(scope.id) as reader:
+                    rows = await reader.query_graph(spec, reference_time=100.0)
+                    return [row.text for row in rows]
+
+            await memory.remember(
+                (MessageInput("user", _SHARED, 10.0),), session_id=kept
+            )
+            assert await visible() == []
+            await memory.remember(
+                (MessageInput("user", _TARGET, 20.0),), session_id=erased
+            )
+            assert await visible() == [_SHARED]
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.delete_session_data(erased)
+            assert await visible() == [_SHARED]
 
     run(exercise())

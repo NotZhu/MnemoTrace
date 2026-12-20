@@ -9,7 +9,7 @@ from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres.operations import PostgresOperationQueue
 from mnemotrace.application.operations import ClaimedOperation
 from mnemotrace.application.remember import RememberResult
-from mnemotrace.domain.entity import Entity
+from mnemotrace.domain.entity import Entity, EntityType
 from mnemotrace.domain.ids import SessionId
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.ports.storage import CutoffTrigger, FactChange
@@ -28,13 +28,24 @@ def test_space_graph(database: PgDatabase) -> None:
     async def exercise() -> None:
         async with _scope(database, configured=False) as scope:
             path = scope.path + "/graph"
-            assert (await scope.status(path)).json()["nodes"] == []
+            initial = (await scope.status(path)).json()
+            assert initial["edges"] == []
+            assert [node["entity_type"] for node in initial["nodes"]] == ["User"]
+            assert (
+                initial["nodes"][0]["entity_id"] == Entity.user(scope.space_id).id.value
+            )
+            assert initial["nodes"][0]["created_at"].endswith("Z")
+            assert (await scope.status(path + "?entity_types=User")).json()[
+                "nodes"
+            ] == []
             assert (
                 await scope.client.get(path, headers=scope.foreign_headers)
             ).status_code == 404
             storage = PostgresStorage(scope.connections, owner_id=scope.owner)
             async with storage.session(scope.space_id, write=True) as writer:
-                user = await writer.upsert_entity(Entity(scope.space_id, "北京"))
+                user = await writer.upsert_entity(
+                    Entity(scope.space_id, "北京", entity_type=EntityType.LOCATION)
+                )
                 tea = await writer.upsert_entity(Entity(scope.space_id, "Tea%_"))
                 hidden = await writer.upsert_entity(Entity(scope.space_id, "隐藏"))
                 current = replace(fact(user, "a" * 32), object=EntityRef(tea.id))
@@ -61,6 +72,18 @@ def test_space_graph(database: PgDatabase) -> None:
                     (current, old, future, private, fact(user, "e" * 32)),
                     changed_at=10.0,
                 )
+            filtered = (
+                await scope.status(
+                    path + "?entity_types=Location&entity_types=Organization"
+                )
+            ).json()
+            assert [n["entity_type"] for n in filtered["nodes"]] == [
+                "Location",
+                "Entity",
+            ]
+            assert (await scope.status(path + "?entity_types=Organization")).json()[
+                "nodes"
+            ] == []
             for term in ("北京", " tea%_ ", "喜欢", "%_"):
                 result = await scope.client.get(
                     path, headers=scope.headers, params={"q": term}
@@ -71,10 +94,10 @@ def test_space_graph(database: PgDatabase) -> None:
                 assert [e["fact_id"] for e in graph["edges"]] == [current.id.value]
             assert (await scope.status(path + "?q=Tea_")).json()["edges"] == []
             page = (await scope.status(path + "?state=all&limit=1")).json()
-            assert page["has_more"] and len(page["nodes"]) == 2
+            assert page["has_more"] and len(page["nodes"]) == 3
             assert page["edges"][0]["status"] == "future"
             all_rows = (await scope.status(path + "?state=all")).json()
-            assert len(all_rows["nodes"]) == 3 and not all_rows["has_more"]
+            assert len(all_rows["nodes"]) == 4 and not all_rows["has_more"]
             assert [e["status"] for e in all_rows["edges"]] == [
                 "future",
                 "history",

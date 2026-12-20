@@ -38,7 +38,7 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             await storage.create_space(sibling)
-            user, project = Entity.space_user(scope.id), Entity(scope.id, "星河项目")
+            user, project = Entity.user(scope.id), Entity(scope.id, "星河项目")
             predicate = Predicate("project_owner")
             shared = replace(
                 fact(user, f"terms-{lexical_position:02}", text="星河项目归属用户"),
@@ -57,7 +57,7 @@ def test_write_candidates_fuse_both_routes_and_limit_total(
                 fact(project, f"semantic-{index:02}", text="语义近邻")
                 for index in range(11)
             )
-            foreign_entity = Entity.space_user(sibling.id)
+            foreign_entity = Entity.user(sibling.id)
             foreign = fact(foreign_entity, "foreign", text=shared.text)
             embedding = FakeEmbedder()
             async with storage.session(sibling.id, write=True) as writer:
@@ -117,7 +117,7 @@ def test_lexical_cosine_filters_after_limit_before_fusion(database: PgDatabase) 
             scope = space()
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
-            user = Entity.space_user(scope.id)
+            user = Entity.user(scope.id)
             embedder = FakeEmbedder()
             text = "星河项目用英文"
             terms = tuple(fact(user, f"term-{i}", text=text) for i in range(1, 8))
@@ -170,7 +170,7 @@ def test_write_candidates_match_each_interval_and_vector_threshold(
             scope = space()
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
-            user = Entity.space_user(scope.id)
+            user = Entity.user(scope.id)
             predicate = Predicate("reply_language")
             fixture = replace(
                 fact(user, "fixture", text="回复使用英语"), predicate=predicate
@@ -274,7 +274,7 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
             scope = space()
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
-            user, embedder = Entity.space_user(scope.id), FakeEmbedder()
+            user, embedder = Entity.user(scope.id), FakeEmbedder()
             source = replace(
                 message(scope, "backfill", at=30.0, content="星河项目使用英文"),
                 created_at=100.0,
@@ -452,7 +452,7 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
             scope = space()
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
-            user = Entity.space_user(scope.id)
+            user = Entity.user(scope.id)
             old = replace(
                 fact(user, "manual", text="从 20 秒起默认用英文"),
                 valid_at=20.0,

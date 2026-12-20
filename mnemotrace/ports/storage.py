@@ -761,6 +761,10 @@ class SpaceSession(SpaceReader, Protocol):
         """
         ...
 
+    async def upsert_entities(self, entities: Sequence[Entity]) -> tuple[Entity, ...]:
+        """批量写入已按身份去重的实体，返回持久化快照。"""
+        ...
+
     async def upsert_entity(self, entity: Entity) -> Entity:
         """保存实体快照。
 

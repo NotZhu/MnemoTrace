@@ -91,7 +91,7 @@ if (sourceId) {
 `answer(spaceId, request, { signal })` 返回异步迭代器。通过 `for await` 读取 `evidence`、`delta` 和 `done`，用 `done` 中的 `answer_status` 判断结果。若读到流末尾仍缺少完整终态，SDK 会抛出 `invalid_response`。需要停止时可退出迭代或取消 `signal`。 [流式问答契约](../../docs/reference/http-api.md#流式问答)
 
 - `listOperations` 查看空间下的写入任务，`listOperationFactChanges` 查看某个任务产生的事实变更。
-- `getGraph(spaceId, { q: "茶", state: "current" })` 查询实体关系，返回节点、关系和截断标记。参数见 [HTTP API](../../docs/reference/http-api.md)。
+- `getGraph(spaceId, { entity_types: ["Location", "Organization"], state: "current" })` 查询实体关系，返回节点、关系和截断标记。参数见 [HTTP API](../../docs/reference/http-api.md)。
 - `listFacts` 查看空间事实，`listFactChanges` 查看单条事实的有效期变化及其依据。
 - `listSessionMessages` 按追加顺序列出会话消息，`getMessage` 使用证据里的 `source_message_ids` 取回原文。
 

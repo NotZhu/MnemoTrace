@@ -158,38 +158,37 @@ class PostgresSession(PostgresReader):
                     )
 
     async def upsert_entity(self, entity: Entity) -> Entity:
-        """按空间内的身份类型和规范名称创建或更新实体。
+        """写入一个实体并返回持久化快照。"""
+        return (await self.upsert_entities((entity,)))[0]
 
-        Args:
-            entity: 待保存的实体。
-
-        Returns:
-            写入后的实体快照。
-
-        Raises:
-            ValueError: 实体超出绑定空间。
-        """
-        self._check_scope(entity.space_id)
+    async def upsert_entities(self, entities: Sequence[Entity]) -> tuple[Entity, ...]:
+        """批量保存按 ID 去重的节点，只允许通用类型细化。"""
+        if not entities:
+            return ()
+        for entity in entities:
+            self._check_scope(entity.space_id)
         async with self._conn.cursor(row_factory=args_row(entity_from_row)) as cursor:
             await cursor.execute(
                 """
-                INSERT INTO mnemotrace.entities (space_id, entity_id, name_key, name, kind)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (space_id, kind, name_key) DO UPDATE
-                SET name = EXCLUDED.name
-                RETURNING space_id, name, kind
+                INSERT INTO mnemotrace.entities AS stored
+                    (space_id, entity_id, name_key, name, entity_type)
+                SELECT %s, incoming.* FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[])
+                    AS incoming(entity_id, name_key, name, entity_type)
+                ON CONFLICT (space_id, entity_id) DO UPDATE
+                SET name = EXCLUDED.name,
+                    entity_type = CASE WHEN stored.entity_type = 'Entity'
+                        THEN EXCLUDED.entity_type ELSE stored.entity_type END
+                RETURNING space_id, name, entity_type, created_at
                 """,
                 (
                     self.space_id.value,
-                    entity.id.value,
-                    entity.name_key,
-                    entity.name,
-                    entity.kind.value,
+                    [entity.id.value for entity in entities],
+                    [entity.name_key for entity in entities],
+                    [entity.name for entity in entities],
+                    [entity.entity_type.value for entity in entities],
                 ),
             )
-            saved = await cursor.fetchone()
-            assert saved is not None
-            return saved
+            return tuple(await cursor.fetchall())
 
     async def _require_facts(self, ids: Collection[FactId]) -> None:
         if not ids:
@@ -449,9 +448,7 @@ class PostgresSession(PostgresReader):
     async def _track_profile_changes(
         self, changes: Iterable[ProfileFactChange]
     ) -> None:
-        evidence = changed_profile_evidence(
-            changes, Entity.space_user(self.space_id).id
-        )
+        evidence = changed_profile_evidence(changes, Entity.user(self.space_id).id)
         if not evidence:
             return
         impact = profile_evidence_impact(evidence, await self._profile_reference_time())
@@ -494,13 +491,31 @@ class PostgresSession(PostgresReader):
                 """
                 DELETE FROM mnemotrace.facts
                 WHERE space_id = %s AND fact_id = ANY(%s::text[])
-                RETURNING fact_id, subject_id, source, sensitive, profile_groups, valid_at, invalid_at
+                RETURNING fact_id, subject_id, source, sensitive, profile_groups, valid_at, invalid_at, object_entity_id
                 """,
                 params,
             )
             rows = await cursor.fetchall()
         deleted = frozenset(FactId(fact_id) for fact_id, *_ in rows)
         if deleted:
+            affected = {
+                endpoint
+                for _, subject_id, _, _, _, _, _, object_entity_id in rows
+                for endpoint in (subject_id, object_entity_id)
+                if endpoint is not None
+            }
+            await self._conn.execute(
+                """
+                DELETE FROM mnemotrace.entities e
+                WHERE e.space_id = %s AND e.entity_id = ANY(%s::text[])
+                  AND e.entity_type <> 'User'
+                  AND NOT EXISTS (SELECT 1 FROM mnemotrace.facts f
+                      WHERE f.space_id = e.space_id AND f.subject_id = e.entity_id)
+                  AND NOT EXISTS (SELECT 1 FROM mnemotrace.facts f
+                      WHERE f.space_id = e.space_id AND f.object_entity_id = e.entity_id)
+                """,
+                (self.space_id.value, list(affected)),
+            )
             await self._advance_fact_revision()
         await self._prune_profile(deleted)
         await self._track_profile_changes(
@@ -515,7 +530,7 @@ class PostgresSession(PostgresReader):
                 ),
                 None,
             )
-            for _, subject_id, source, sensitive, groups, valid_at, invalid_at in rows
+            for _, subject_id, source, sensitive, groups, valid_at, invalid_at, _ in rows
         )
         return deleted
 
@@ -633,6 +648,7 @@ class PostgresSession(PostgresReader):
                 (self.space_id.value,),
             )
             await self._clear_space_contents()
+            await self.upsert_entity(Entity.user(self.space_id))
             await self._advance_erasure_generation()
 
     async def delete_space(self) -> None:

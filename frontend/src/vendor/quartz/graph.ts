@@ -38,13 +38,15 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
   onSelect(id: string | null): void
   signal: AbortSignal
   liveOnly?: boolean
+  keepIsolatedUser?: boolean
   viewCache?: QuartzGraphViewCache
   minimapCanvas?: HTMLCanvasElement | null
 }): Promise<QuartzGraphController> {
   let size = { width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) }
   let settings = { ...options.settings }, currentData = data
   let liveOnly = options.liveOnly ?? false
-  let visibleNodeIds = new Set(visibleGraph(data, liveOnly).nodes.map(node => node.id))
+  let keepIsolatedUser = options.keepIsolatedUser ?? true
+  let visibleNodeIds = new Set(visibleGraph(data, liveOnly, keepIsolatedUser).nodes.map(node => node.id))
   let liveNodeIds = new Set<string>()
   let selectedId = options.selectedId, hoveredId: string | null = null, focusId: string | null = null
   let disposed = false, dragging = false
@@ -456,7 +458,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
         }
       }
     }
-    visibleNodeIds = new Set(visibleGraph(next, liveOnly).nodes.map(node => node.id))
+    visibleNodeIds = new Set(visibleGraph(next, liveOnly, keepIsolatedUser).nodes.map(node => node.id))
     liveNodeIds = new Set<string>()
     for (const edge of next.edges) {
       if (edge.live) { liveNodeIds.add(edge.source); liveNodeIds.add(edge.target) }
@@ -717,10 +719,11 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       saveView(update?.preserveView); currentData = next
       mountModel(next, { preserveView: update?.preserveView ?? false })
     },
-    setLiveOnly(next) {
-      if (next === liveOnly) return
+    setLiveOnly(next, nextKeepIsolatedUser = keepIsolatedUser) {
+      if (next === liveOnly && nextKeepIsolatedUser === keepIsolatedUser) return
       liveOnly = next
-      visibleNodeIds = new Set(visibleGraph(currentData, liveOnly).nodes.map(node => node.id))
+      keepIsolatedUser = nextKeepIsolatedUser
+      visibleNodeIds = new Set(visibleGraph(currentData, liveOnly, keepIsolatedUser).nodes.map(node => node.id))
       hoveredId = null; focusId = null; canvas.title = ''
       updateAppearance()
     },

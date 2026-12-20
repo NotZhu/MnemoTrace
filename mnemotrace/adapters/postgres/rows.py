@@ -2,7 +2,7 @@
 
 from typing import TypedDict, Unpack
 
-from ...domain.entity import Entity, EntityKind
+from ...domain.entity import Entity, EntityType
 from ...domain.enums import ProfileGroup, Role, Source
 from ...domain.fact import Fact
 from ...domain.ids import EntityId, FactId, MessageId, SessionId, SpaceId
@@ -14,17 +14,22 @@ from ...domain.values import EntityRef, Label, LiteralValue, Predicate
 from ...ports.storage import CutoffTrigger, FactChange, GraphEdge
 
 INSERT_SPACE = """
-    INSERT INTO mnemotrace.spaces
-        (space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-         session_summary_enabled)
-    VALUES (%s, %s, %s, %s, %s, %s, %s)
+    WITH created AS (
+        INSERT INTO mnemotrace.spaces
+            (space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
+             session_summary_enabled)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        RETURNING 1
+    )
+    INSERT INTO mnemotrace.user_nodes
+        (space_id, entity_id, name_key, name, entity_type, created_at)
+    SELECT %s, %s, %s, %s, 'User', %s FROM created
     """
 
 
-def space_insert_values(
-    space: Space,
-) -> tuple[str, str, str, float, bool, bool, bool]:
-    """按空间写入语句的列顺序取出领域值。"""
+def space_insert_values(space: Space) -> tuple[str | float | bool, ...]:
+    """在建空间的同一条语句中初始化唯一用户。"""
+    user = Entity.user(space.id)
     return (
         space.id.value,
         space.owner_id,
@@ -33,6 +38,11 @@ def space_insert_values(
         space.memory_decay,
         space.profile_auto_refresh,
         space.session_summary_enabled,
+        space.id.value,
+        user.id.value,
+        user.name_key,
+        user.name,
+        space.created_at,
     )
 
 
@@ -110,18 +120,26 @@ def message_from_row(
     )
 
 
-def entity_from_row(space_id: str, name: str, kind: str) -> Entity:
+def entity_from_row(
+    space_id: str, name: str, entity_type: str, created_at: float
+) -> Entity:
     """从名称和身份类型还原实体及其确定性标识。
 
     Args:
         space_id: 实体所属空间的标识。
         name: 实体原名称。
-        kind: 持久化的实体身份类型。
+        entity_type: 节点类型。
+        created_at: 节点创建时间。
 
     Returns:
         含派生标识和规范化名称的实体。
     """
-    return Entity(SpaceId(space_id), name, kind=EntityKind(kind))
+    return Entity(
+        SpaceId(space_id),
+        name,
+        entity_type=EntityType(entity_type),
+        created_at=created_at,
+    )
 
 
 def graph_edge_from_row(

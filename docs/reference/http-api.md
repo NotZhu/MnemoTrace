@@ -398,9 +398,14 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `q` | 可省略。去除首尾空白后为 1–256 个字符，按两端实体名称或谓词匹配不区分大小写的字面子串。 |
 | `state` | 与事实列表相同，默认 `current`。可选 `history` 或 `all`。 |
 | `include_sensitive` | 默认为 `false`，仅在显式开启时包含敏感事实。 |
+| `entity_types` | 可重复，取值为 `User`、`Entity`、`Location`、`Organization`。任一端点命中任一指定类型即返回整条关系及两端。`Entity` 仅匹配通用实体。 |
 | `limit` | 1–500，默认 500，按关系条数限制。 |
 
-先筛选再按 `created_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 仅包含返回关系涉及的实体，按 `entity_id` 去重，提供 `name` 和 `kind`（`named` 或 `space_user`）。`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。无匹配时两个数组均为空。
+先筛选再按 `created_at`、`fact_id` 降序截断。`has_more` 为真时可缩小搜索范围。结果不提供分页游标。`nodes` 按 `entity_id` 去重，提供 `name`、`entity_type` 和 UTC 创建时间 `created_at`。省略 `q` 和 `entity_types` 时始终包含固定用户，独立用户节点不占关系额度。指定其中任一参数时只返回匹配关系涉及的节点，无匹配时两个数组均为空。
+
+例如 `?entity_types=Location&entity_types=Organization` 查询涉及地点或组织的关系。节点类型为当前分类，隐藏敏感关系或擦除分类来源后仍可能显示该分类。详见[实体分类](../architecture/memory.md#实体分类)。
+
+`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。
 
 `GET /v1/spaces/{space_id}/facts` 支持以下筛选参数。使用游标续页时保留原搜索词和其他筛选条件。
 

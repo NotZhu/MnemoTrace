@@ -72,7 +72,7 @@ def test_only_sensitivity_and_erasure_prune_the_stored_profile(
 ) -> None:
     async def exercise() -> None:
         scope = space()
-        subject = Entity.space_user(scope.id)
+        subject = Entity.user(scope.id)
         first = fact(subject, "changed")
         second = fact(subject, "erased")
         third = fact(subject, "kept")
@@ -384,6 +384,8 @@ def test_session_erasure_rejects_late_reinforcement_after_new_session(
                 fresh_source = replace(source, session_id=SessionId("new-session"))
                 await writer.register_session(fresh_source.session_id)
                 await writer.append_messages((fresh_source,))
+                assert await writer.get_entities((subject.id,)) == {}
+                await writer.upsert_entity(subject)
                 await writer.save_facts((item,), changed_at=25.0)
 
             await reinforce_context_facts(

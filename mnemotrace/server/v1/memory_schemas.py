@@ -14,7 +14,7 @@ from ...application.graph_recall import (
     GraphRecallOptions,
 )
 from ...application.recall import DEFAULT_TOP_K, MAX_QUERY_CHARS, MAX_TOP_K
-from ...domain.entity import EntityKind
+from ...domain.entity import EntityType
 from ...domain.enums import Source
 from ...domain.ids import EntityId
 from ...domain.values import Predicate
@@ -110,13 +110,15 @@ class GraphParams(BaseModel):
     state: FactState = "current"
     include_sensitive: bool = False
     q: SearchTerm | None = None
+    entity_types: list[EntityType] = Field(default_factory=list)
     limit: int = Field(default=MAX_GRAPH_EDGES, ge=1, le=MAX_GRAPH_EDGES)
 
 
 class GraphNode(BaseModel):
     entity_id: str
     name: str
-    kind: EntityKind
+    entity_type: EntityType
+    created_at: datetime
 
 
 class GraphEdge(BaseModel):
@@ -131,7 +133,7 @@ class GraphEdge(BaseModel):
 
 
 class GraphResponse(BaseModel):
-    """仅包含返回关系涉及的实体，所有状态按同一时刻计算。"""
+    """默认包含固定用户和返回关系涉及的实体，所有状态按同一时刻计算。"""
 
     nodes: list[GraphNode]
     edges: list[GraphEdge]

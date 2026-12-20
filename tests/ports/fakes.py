@@ -148,7 +148,8 @@ class FakeSpaceSession:
         self._next_message_position = count(1)
         self._facts: dict[FactId, Fact] = {}
         self._fact_salience: dict[FactId, FactSalience] = {}
-        self._entities: dict[EntityId, Entity] = {}
+        user = replace(Entity.user(space.id), created_at=space.created_at)
+        self._entities: dict[EntityId, Entity] = {user.id: user}
         self._profile: Profile | None = None
         self._changes: list[tuple[FactChange, frozenset[MessageId]]] = []
         self._current_cutoffs: dict[FactId, FactChange] = {}
@@ -540,6 +541,13 @@ class FakeSpaceSession:
                 continue
             source = self._entities[fact.subject.entity_id]
             target = self._entities[fact.object.entity_id]
+            assert source.created_at is not None and target.created_at is not None
+            if (
+                spec.entity_types
+                and source.entity_type not in spec.entity_types
+                and target.entity_type not in spec.entity_types
+            ):
+                continue
             if spec.search and not any(
                 spec.search.casefold() in value.casefold()
                 for value in (source.name, target.name, fact.predicate.value)
@@ -550,11 +558,13 @@ class FakeSpaceSession:
                     fact.id.value,
                     source.id.value,
                     source.name,
-                    source.kind,
+                    source.entity_type,
+                    source.created_at,
                     fact.predicate.value,
                     target.id.value,
                     target.name,
-                    target.kind,
+                    target.entity_type,
+                    target.created_at,
                     fact.text,
                     fact.valid_at,
                     fact.invalid_at,
@@ -690,9 +700,22 @@ class FakeSpaceSession:
         deleted = set(fact_ids).intersection(self._facts)
         if deleted:
             self._fact_revision += 1
+        affected = {
+            ref.entity_id
+            for fid in deleted
+            for ref in (self._facts[fid].subject, self._facts[fid].object)
+            if isinstance(ref, EntityRef)
+        }
         for fact_id in deleted:
             del self._facts[fact_id]
             self._fact_salience.pop(fact_id, None)
+        affected.discard(Entity.user(self.space_id).id)
+        for fact in self._facts.values():
+            affected.discard(fact.subject.entity_id)
+            if isinstance(fact.object, EntityRef):
+                affected.discard(fact.object.entity_id)
+        for entity_id in affected:
+            self._entities.pop(entity_id, None)
         for vectors in self._vectors.values():
             for fact_id in deleted:
                 vectors.pop(fact_id, None)
@@ -765,6 +788,7 @@ class FakeSpaceSession:
         self._facts.clear()
         self._fact_salience.clear()
         self._entities.clear()
+        await self.upsert_entity(Entity.user(self.space_id))
         self._profile = None
         self._changes.clear()
         self._current_cutoffs.clear()
@@ -780,8 +804,19 @@ class FakeSpaceSession:
         Returns:
             写入的实体快照。
         """
-        self._entities[entity.id] = entity
-        return entity
+        if entity.space_id != self.space_id:
+            raise ValueError("记录不属于会话绑定的空间")
+        existing = self._entities.get(entity.id)
+        saved = (
+            replace(existing.refine(entity), name=entity.name)
+            if existing
+            else replace(entity, created_at=self._clock.now())
+        )
+        self._entities[entity.id] = saved
+        return saved
+
+    async def upsert_entities(self, entities: Sequence[Entity]) -> tuple[Entity, ...]:
+        return tuple([await self.upsert_entity(entity) for entity in entities])
 
     async def get_entities(
         self, entity_ids: Sequence[EntityId]

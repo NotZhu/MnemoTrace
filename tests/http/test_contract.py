@@ -1022,6 +1022,7 @@ async def test_graph_query_contract() -> None:
         for invalid in (
             "limit=0",
             "limit=501",
+            "entity_types=unknown",
             "state=other",
             "other=1",
             "q=%20",

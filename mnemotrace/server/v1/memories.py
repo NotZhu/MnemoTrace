@@ -13,7 +13,7 @@ from starlette.types import Send
 from ...application import facts
 from ...application.answer import Answer, AnswerDeltaEvent
 from ...application.recall import Recall, RecallQuery, resolve_recall_models
-from ...domain.entity import EntityKind
+from ...domain.entity import Entity, EntityType
 from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import optional_utc_datetime, utc_datetime
 from ...domain.values import Label
@@ -225,6 +225,7 @@ async def get_graph(
 ) -> GraphResponse:
     """读取空间内可见的实体关系，按关系条数截断。"""
     spec = GraphQuery(
+        entity_types=tuple(dict.fromkeys(query.entity_types)),
         state=query.state,
         exclude_sensitive=not query.include_sensitive,
         search=query.q,
@@ -233,16 +234,34 @@ async def get_graph(
     at = clock.now()
     async with storage.session(SpaceId(space_id)) as reader:
         rows = await reader.query_graph(spec, reference_time=at)
-    nodes: dict[str, GraphNode] = {}
+        nodes: dict[str, GraphNode] = {}
+        if not spec.search and not spec.entity_types:
+            user_id = Entity.user(reader.space_id).id
+            user = (await reader.get_entities((user_id,)))[user_id]
+            assert user.created_at is not None
+            nodes[user.id.value] = GraphNode(
+                entity_id=user.id.value,
+                name=user.name,
+                entity_type=user.entity_type,
+                created_at=utc_datetime(user.created_at),
+            )
     edges = []
     for row in rows[: query.limit]:
-        for entity_id, name, kind in (
-            (row.subject_id, row.subject_name, row.subject_kind),
-            (row.object_id, row.object_name, row.object_kind),
+        for entity_id, name, entity_type, created_at in (
+            (
+                row.subject_id,
+                row.subject_name,
+                row.subject_type,
+                row.subject_created_at,
+            ),
+            (row.object_id, row.object_name, row.object_type, row.object_created_at),
         ):
             if entity_id not in nodes:
                 nodes[entity_id] = GraphNode(
-                    entity_id=entity_id, name=name, kind=EntityKind(kind)
+                    entity_id=entity_id,
+                    name=name,
+                    entity_type=EntityType(entity_type),
+                    created_at=utc_datetime(created_at),
                 )
         edges.append(
             GraphEdge(

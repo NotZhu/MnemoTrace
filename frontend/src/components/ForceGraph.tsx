@@ -15,10 +15,11 @@ export interface ForceGraphActions {
   reset(): void
 }
 
-export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId = null, showLoading = true, onSelect, actionsRef }: {
+export function ForceGraph({ data, dataScope = '', liveOnly = false, keepIsolatedUser = true, selectedId = null, showLoading = true, onSelect, actionsRef }: {
   data: GraphData
   dataScope?: string
   liveOnly?: boolean
+  keepIsolatedUser?: boolean
   selectedId?: string | null
   showLoading?: boolean
   onSelect?: (id: string | null) => void
@@ -32,11 +33,11 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const visibleData = visibleGraph(data, liveOnly)
+  const visibleData = visibleGraph(data, liveOnly, keepIsolatedUser)
   const hasVisibleNodes = visibleData.nodes.length > 0
   const appliedScope = useRef(dataScope)
-  const current = useRef({ data, dataScope, liveOnly, selectedId, onSelect, settings })
-  current.current = { data, dataScope, liveOnly, selectedId, onSelect, settings }
+  const current = useRef({ data, dataScope, liveOnly, keepIsolatedUser, selectedId, onSelect, settings })
+  current.current = { data, dataScope, liveOnly, keepIsolatedUser, selectedId, onSelect, settings }
   const helpId = useId()
 
   useEffect(() => {
@@ -50,7 +51,8 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
       if (abort.signal.aborted) return
       const initial = current.current
       instance = await createQuartzGraph(container, initial.data, {
-        settings: initial.settings, selectedId: initial.selectedId, liveOnly: initial.liveOnly, signal: abort.signal,
+        settings: initial.settings, selectedId: initial.selectedId, liveOnly: initial.liveOnly,
+        keepIsolatedUser: initial.keepIsolatedUser, signal: abort.signal,
         viewCache: graphViewCache(viewScope),
         minimapCanvas: minimapRef.current,
         onSelect: (id) => current.current.onSelect?.(id),
@@ -70,7 +72,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
         instance.setData(current.current.data, { preserveView: initial.dataScope === current.current.dataScope })
         appliedScope.current = current.current.dataScope
       }
-      instance.setLiveOnly(current.current.liveOnly)
+      instance.setLiveOnly(current.current.liveOnly, current.current.keepIsolatedUser)
       instance.setSelected(current.current.selectedId)
       instance.configure(current.current.settings)
       setReady(true)
@@ -97,7 +99,7 @@ export function ForceGraph({ data, dataScope = '', liveOnly = false, selectedId 
     controller.current.setData(data, { preserveView: appliedScope.current === dataScope })
     appliedScope.current = dataScope
   }, [data, dataScope])
-  useEffect(() => { controller.current?.setLiveOnly(liveOnly) }, [liveOnly])
+  useEffect(() => { controller.current?.setLiveOnly(liveOnly, keepIsolatedUser) }, [liveOnly, keepIsolatedUser])
   useEffect(() => { controller.current?.setSelected(selectedId) }, [selectedId])
   useEffect(() => { controller.current?.configure(settings) }, [settings])
 

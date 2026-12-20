@@ -115,9 +115,9 @@ class _Model(FakeLLM):
         return {
             "facts": [
                 {
-                    "subject": {"kind": "entity", "value": "星河项目"},
+                    "subject": {"kind": "Entity", "value": "星河项目"},
                     "predicate": _PREDICATE.value,
-                    "object": {"kind": "literal", "value": "英文"},
+                    "object": {"kind": "Literal", "value": "英文"},
                     "text": _CURRENT,
                     "valid_at_evidence": {
                         "kind": "message_time",
@@ -768,7 +768,7 @@ def test_remember_writes_disjoint_facts_without_comparison(
                 "facts": [
                     {
                         **template,
-                        "object": {"kind": "literal", "value": language},
+                        "object": {"kind": "Literal", "value": language},
                         "text": f"星河项目在第 {start} 至 {end} 秒使用{language}",
                         "valid_at_evidence": time_evidence(start),
                         "invalid_at_evidence": time_evidence(end),

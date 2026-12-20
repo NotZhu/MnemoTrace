@@ -545,7 +545,7 @@ def test_profile_retains_valid_entries_after_fact_updates() -> None:
     async def exercise() -> None:
         storage: Storage = FakeStorage()
         await storage.create_space(_SPACE)
-        subject = Entity.space_user(_SPACE.id)
+        subject = Entity.user(_SPACE.id)
         message = Message(
             MessageId("profile-source"),
             _SPACE.id,

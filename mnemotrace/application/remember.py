@@ -326,9 +326,15 @@ class Remember:
             existing_entities = await writer.get_entities(
                 tuple(entity.id for entity in writes.entities)
             )
+            pending = []
             for entity in writes.entities:
-                if entity.id not in existing_entities:
-                    await writer.upsert_entity(entity)
+                existing = existing_entities.get(entity.id)
+                if existing is None:
+                    pending.append(entity)
+                elif (refined := existing.refine(entity)) != existing:
+                    pending.append(refined)
+            if pending:
+                await writer.upsert_entities(pending)
         changes = await writer.save_facts(
             writes.facts,
             changed_at=changed_at,

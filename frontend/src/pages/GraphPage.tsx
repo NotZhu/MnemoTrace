@@ -10,7 +10,7 @@ import { DEFAULT_SPACE_PREFERENCES, usePreferences, useSpacePreference } from '.
 import { copy as t } from '../lib/copy'
 import { visibleGraph } from '../lib/graphVisibility'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
-import type { GraphData } from '../types'
+import type { EntityType, GraphData } from '../types'
 
 const emptyGraph: GraphData = { nodes: [], edges: [] }
 const INSPECTOR_INITIAL_RELATIONS = 24
@@ -36,6 +36,7 @@ function localSubgraph(data: GraphData, centerId: string): GraphData {
 }
 
 export default function GraphPage() {
+  const [entityTypes, setEntityTypes] = useState<EntityType[]>([])
   const [q, setQ] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   const actionsRef = useRef<ForceGraphActions | null>(null)
@@ -53,6 +54,7 @@ export default function GraphPage() {
 
   const { data: result, isLoading, isFetching, isPlaceholderData, isError, error, refetch } = useGraph({
     q: searchQuery.trim(),
+    entity_types: entityTypes.length ? entityTypes : undefined,
     state: liveOnly ? 'current' : 'all',
     include_sensitive: !hideSensitive,
     limit: 500,
@@ -61,9 +63,11 @@ export default function GraphPage() {
   const searching = q.trim() !== searchQuery.trim()
   const data = searching ? undefined : result
   const names = new Map(data?.nodes.map((node) => [node.id, node.name]))
-  const visibleData = data ? visibleGraph(data, liveOnly) : undefined
+  const keepIsolatedUser = !searchQuery.trim() && entityTypes.length === 0
+  const visibleData = data ? visibleGraph(data, liveOnly, keepIsolatedUser) : undefined
   const selected = visibleData?.nodes.find((n) => n.id === selectedId) ?? null
   const activeLocal = localMode && Boolean(selected)
+  const keepDisplayIsolatedUser = keepIsolatedUser && (!activeLocal || selected?.type === 'User')
 
   const displayData = useMemo(() => {
     if (!data) return emptyGraph
@@ -71,13 +75,13 @@ export default function GraphPage() {
   }, [data, activeLocal, selected])
 
   const displayVisible = useMemo(
-    () => (data ? visibleGraph(displayData, liveOnly) : undefined),
-    [data, displayData, liveOnly],
+    () => (data ? visibleGraph(displayData, liveOnly, keepDisplayIsolatedUser) : undefined),
+    [data, displayData, liveOnly, keepDisplayIsolatedUser],
   )
   const hasGraph = (displayVisible?.nodes.length ?? 0) > 0
   const pending = searching || isLoading || isFetching || isPlaceholderData
   const settled = data && !pending && !isError
-  const hasActiveFilters = Boolean(q.trim())
+  const hasActiveFilters = Boolean(q.trim()) || entityTypes.length > 0
     || liveOnly !== DEFAULT_SPACE_PREFERENCES.graph.liveOnly
     || hideSensitive !== DEFAULT_SPACE_PREFERENCES.graph.hideSensitive
   const filteredEmpty = hasActiveFilters
@@ -210,6 +214,25 @@ export default function GraphPage() {
                     </button>
                   )}
                 </div>
+
+                <fieldset className="grid grid-cols-2 gap-2 text-xs text-muted">
+                  <legend className="mb-2">{t.graph.entityType}</legend>
+                  {(Object.keys(t.graph.entityTypes) as EntityType[]).map(type => (
+                    <label key={type} className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={entityTypes.includes(type)}
+                        onChange={event => {
+                          setEntityTypes(event.target.checked
+                            ? [...entityTypes, type]
+                            : entityTypes.filter(value => value !== type))
+                          handleSelect(null)
+                        }}
+                      />
+                      {t.graph.entityTypes[type]}
+                    </label>
+                  ))}
+                </fieldset>
 
                 <div className="graph-ctrl-row">
                   <span>{t.graph.currentOnly}</span>
@@ -433,8 +456,9 @@ export default function GraphPage() {
         {/* WebGL 力导向画布 */}
         <ForceGraph
           data={displayData}
-          dataScope={JSON.stringify([searchQuery, hideSensitive, activeLocal ? selected?.id : 'global'])}
+          dataScope={JSON.stringify([searchQuery, [...entityTypes].sort(), hideSensitive, activeLocal ? selected?.id : 'global'])}
           liveOnly={liveOnly}
+          keepIsolatedUser={keepDisplayIsolatedUser}
           selectedId={selected?.id ?? null}
           showLoading={Boolean(settled && hasGraph)}
           onSelect={handleSelect}
@@ -470,7 +494,10 @@ export default function GraphPage() {
                     {selected.name}
                   </div>
                   <div className="mt-1 text-[11.5px] font-medium tabular-nums text-ghost">
-                    {t.graph.edgeCount(related.length)}
+                    {t.graph.entityTypes[selected.type]} · {t.graph.edgeCount(related.length)}
+                  </div>
+                  <div className="mt-1 text-[11.5px] tabular-nums text-ghost">
+                    {t.graph.createdAt} {new Date(selected.createdAt).toLocaleString()}
                   </div>
                 </div>
                 <button

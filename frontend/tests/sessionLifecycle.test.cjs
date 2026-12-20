@@ -409,12 +409,12 @@ test('switching space with the same key aborts the old scoped request', async ()
 test('图谱转换端点、状态和空查询，拒绝悬空边及无效画像', async () => {
   const s = setup()
   s.login('synthetic')
-  // 由 Entity.space_user 和 Entity 在合成空间中生成，实体 ID 与事实 ID 格式不同。
+  // 由 Entity.user 和 Entity 在合成空间中生成，实体 ID 与事实 ID 格式不同。
   const spaceId = 'a'.repeat(32)
   const a = '42e956df-edcc-5290-bc43-434099b36850'
   const b = '31efa7ca-8551-5059-87b2-5245bdb0b622'
   const graph = {
-    nodes: [{entity_id:a, name:'用户', kind:'space_user'}, {entity_id:b, name:'茶', kind:'named'}],
+    nodes: [{entity_id:a, name:'用户', entity_type:'User', created_at:'2026-01-01T00:00:00Z'}, {entity_id:b, name:'茶', entity_type:'Entity', created_at:'2026-01-01T00:00:00Z'}],
     edges: [{fact_id:'c'.repeat(32), subject_entity_id:a, object_entity_id:b, predicate:'喜欢', text:'喜欢茶',
       valid_at:'2030-01-01T00:00:00Z', invalid_at:null, status:'future'}],
     has_more:false, evaluated_at:'2026-01-01T00:00:00Z',
@@ -422,6 +422,9 @@ test('图谱转换端点、状态和空查询，拒绝悬空边及无效画像',
   s.respond(async () => ({ok:true, status:200, json:async () => graph}))
   const view = await s.api.graph({q:'  ',state:'all',include_sensitive:false})
   assert.equal(s.calls.requests[0].url, '/v1/spaces/' + spaceId + '/graph?state=all&include_sensitive=false')
+  assert.equal(view.nodes[0].type, 'User')
+  await s.api.graph({entity_types:['Location', 'Organization']})
+  assert.match(s.calls.requests[1].url, /entity_types=Location&entity_types=Organization/)
   assert.equal(view.edges[0].source, a)
   assert.equal(view.edges[0].target, b)
   assert.equal(view.edges[0].live, false)

@@ -3,14 +3,14 @@
 from mnemotrace.application.extraction import (
     EntityMention,
     ExtractedFact,
-    SpaceUserMention,
     TimeEvidence,
+    UserMention,
 )
 from mnemotrace.domain.ids import MessageId, SpaceId
 from mnemotrace.domain.values import LiteralValue, Predicate
 
 SPACE = SpaceId("adjudication")
-_USER = SpaceUserMention()
+_USER = UserMention()
 _LANGUAGE = LiteralValue("英文")
 
 
@@ -19,8 +19,8 @@ def candidate(
     *,
     text: str = "用户默认使用英文",
     predicate: str = "default_language",
-    subject: EntityMention | SpaceUserMention = _USER,
-    target: EntityMention | SpaceUserMention | LiteralValue = _LANGUAGE,
+    subject: EntityMention | UserMention = _USER,
+    target: EntityMention | UserMention | LiteralValue = _LANGUAGE,
     start: float | None = 10.0,
     end: float | None = None,
     other_evidence: tuple[MessageId, ...] = (),

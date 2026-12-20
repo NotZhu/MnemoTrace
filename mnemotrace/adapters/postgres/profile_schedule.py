@@ -138,7 +138,7 @@ async def next_profile_transition(
             """).format(scope=scope),
         {
             "space": space.value,
-            "subject": Entity.space_user(space).id.value,
+            "subject": Entity.user(space).id.value,
             "after": after,
         },
     )
@@ -197,7 +197,7 @@ async def _due_groups(
                 """).format(scope=profile_fact_scope(group)),
             {
                 "space": space.value,
-                "subject": Entity.space_user(space).id.value,
+                "subject": Entity.user(space).id.value,
                 "since": since,
                 "at": at,
             },

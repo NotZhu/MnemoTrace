@@ -161,14 +161,14 @@ test('加载和出错时搜索框仍可继续输入', () => {
 })
 
 const syntheticGraph = {
-  nodes: [{id: 'synthetic-project', name: '演示项目', type: 'project'}, {id: 'synthetic-tool', name: '演示工具', type: 'entity'}],
+  nodes: [{id: 'synthetic-project', name: '演示项目', type: 'Entity'}, {id: 'synthetic-tool', name: '演示工具', type: 'Entity'}],
   edges: [{source: 'synthetic-project', target: 'synthetic-tool', predicate: 'uses', live: true, fact_id: 'synthetic-fact', fact_text: '演示项目使用演示工具。', valid_at_h: '2026-10-15'}],
 }
 
 test('选中关系任一端都保持原始方向和英文关系词，仅加粗当前实体并去除重复正文', () => {
   const s = setup()
   const data = {
-    nodes: [{id:'friend',name:'演示朋友',type:'entity'},{id:'fruit',name:'演示水果',type:'entity'}],
+    nodes: [{id:'friend',name:'演示朋友',type:'Entity'},{id:'fruit',name:'演示水果',type:'Entity'}],
     edges: [{source:'friend',target:'fruit',predicate:'likes',live:true,fact_text:'演示朋友 likes 演示水果'}],
   }
   const original = JSON.stringify(data)
@@ -239,7 +239,7 @@ test('筛选移除实体或图谱为空时清空详情，加载和失败仍保�
 
 test('仅当前同步查询条件、可见统计与详情，过滤后不恢复隐藏选择', () => {
   const s = setup()
-  const data = {nodes:[...syntheticGraph.nodes,{id:'old',name:'合成历史实体',type:'entity'}],
+  const data = {nodes:[...syntheticGraph.nodes,{id:'old',name:'合成历史实体',type:'Entity'}],
     edges:[...syntheticGraph.edges,{source:'synthetic-project',target:'old',predicate:'used_to',live:false}]}
   s.setResult({data,isLoading:false,isError:false})
   assert.equal(s.graph().props.data,data,'布局始终接收完整关系')
@@ -294,7 +294,7 @@ test('截断提示仅描述当前成功结果，过渡和错误不显示确定�
 test('截断旧图的过渡空结果不清除最终当前图中仍存在的选择',()=>{
   const s=setup()
   s.toggleCurrent()
-  const broad={nodes:[syntheticGraph.nodes[0],{id:'old',name:'合成历史目标',type:'entity'}],
+  const broad={nodes:[syntheticGraph.nodes[0],{id:'old',name:'合成历史目标',type:'Entity'}],
     edges:[{source:'synthetic-project',target:'old',predicate:'used',live:false}],has_more:true}
   s.setResult({data:broad,isLoading:false,isError:false})
   s.graph().props.onSelect('synthetic-project')
@@ -370,4 +370,79 @@ test('默认空空间展示暂无图谱数据，主动筛选后展示当前筛�
   s.toggleCurrent()
   emptyState = findNode(s.render(), n => n.type?.name === 'EmptyState')
   assert.equal(emptyState.props.title, '当前筛选下暂无匹配关系')
+})
+
+test('无关系时可查看固定用户，实体类型可多选和取消', () => {
+  const s = setup()
+  const user = {id: 'fixed', name: '用户', type: 'User', created_at: '2026-01-01T00:00:00Z'}
+  s.setResult({data: {nodes: [user], edges: [], has_more: false}, isLoading: false, isError: false})
+  s.graph().props.onSelect(user.id)
+  assert.equal(s.inspector().props['data-open'], true)
+  function toggle(name, checked) {
+    const fieldset = findNode(s.render(), node => node.type === 'fieldset')
+    const label = fieldset.props.children.flat().find(node => node.props.children[1] === name)
+    label.props.children[0].props.onChange({target: {checked}})
+    s.render()
+    return s.queries.at(-1).entity_types
+  }
+  assert.deepEqual([...toggle('地点', true)], ['Location'])
+  assert.equal(s.inspector().props['data-open'], false)
+  assert.deepEqual([...toggle('组织', true)], ['Location', 'Organization'])
+  assert.deepEqual([...toggle('地点', false)], ['Organization'])
+  assert.equal(toggle('组织', false), undefined)
+})
+
+test('实体类型筛选同步更新画布 dataScope，且显式筛选或非用户局部图不保留孤立用户', () => {
+  const s = setup()
+  const user = {id: 'fixed-user', name: '用户', type: 'User', createdAt: '2026-01-01T00:00:00Z'}
+  const city = {id: 'city', name: '杭州', type: 'Location', createdAt: '2026-01-02T00:00:00Z'}
+  const historyOnly = {
+    nodes: [user, city],
+    edges: [{source: user.id, target: city.id, predicate: 'lived_in', live: false}],
+    has_more: false,
+  }
+  s.setResult({data: historyOnly, isLoading: false, isError: false})
+
+  // 无筛选时仅当前视图仍保留孤立用户。
+  assert.equal(s.graph().props.keepIsolatedUser, true)
+  assert.ok(findNode(s.render(), n => n.type === 'h3' && n.props.children === '1 个实体 · 0 条关系'))
+
+  // 勾选类型筛选后，dataScope 随之变化，且过渡态不再保留孤立用户。
+  const beforeScope = s.graph().props.dataScope
+  function toggleType(name, checked) {
+    const fieldset = findNode(s.render(), node => node.type === 'fieldset')
+    const label = fieldset.props.children.flat().find(node => node.props.children[1] === name)
+    label.props.children[0].props.onChange({target: {checked}})
+    s.render()
+  }
+  toggleType('地点', true)
+  assert.notEqual(s.graph().props.dataScope, beforeScope)
+  assert.equal(s.graph().props.keepIsolatedUser, false)
+  assert.equal(findNode(s.render(), n => n.props?.className === 'graph-status'), undefined)
+  toggleType('地点', false)
+
+  // 非用户节点的局部图切到仅当前时，不保留失去当前边的孤立用户。
+  const province = {id: 'province', name: '浙江', type: 'Location', createdAt: '2026-01-03T00:00:00Z'}
+  s.setResult({
+    data: {
+      nodes: [user, city, province],
+      edges: [
+        {source: user.id, target: city.id, predicate: 'lived_in', live: false},
+        {source: city.id, target: province.id, predicate: 'part_of', live: true},
+      ],
+      has_more: false,
+    },
+    isLoading: false,
+    isError: false,
+  })
+  s.toggleCurrent()
+  s.graph().props.onSelect(city.id)
+  const localBtn = findNode(s.inspector(), node => node.type === 'button' && node.props?.children === '局部图谱')
+  localBtn.props.onClick()
+  s.render()
+  assert.equal(s.graph().props.keepIsolatedUser, false)
+  assert.ok(findNode(s.render(), n => n.type === 'h3' && n.props.children === '3 个实体 · 2 条关系'))
+  s.toggleCurrent()
+  assert.equal(s.graph().props.keepIsolatedUser, false)
+  assert.ok(findNode(s.render(), n => n.type === 'h3' && n.props.children === '2 个实体 · 1 条关系'))
 })

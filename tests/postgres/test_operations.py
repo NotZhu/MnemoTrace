@@ -75,9 +75,9 @@ class _Model(FakeLLM):
         return {
             "facts": [
                 {
-                    "subject": {"kind": "entity", "value": "Atlas-903"},
+                    "subject": {"kind": "Entity", "value": "Atlas-903"},
                     "predicate": "export_format",
-                    "object": {"kind": "literal", "value": "XLSX"},
+                    "object": {"kind": "Literal", "value": "XLSX"},
                     "text": _FACT,
                     "valid_at_evidence": {
                         "kind": "message_time"
