@@ -63,6 +63,7 @@ from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.app import create_app
 from mnemotrace.server.settings import Settings
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeLLM
 from .conftest import PgDatabase
 from .sample import SESSION, fact, message, pool, run, space
@@ -133,7 +134,11 @@ class _HttpSpace:
 
 @asynccontextmanager
 async def _http_space(
-    database: PgDatabase, *, configured: bool = True, clock: Clock | None = None
+    database: PgDatabase,
+    *,
+    configured: bool = True,
+    decision: bool = False,
+    clock: Clock | None = None,
 ) -> AsyncIterator[_HttpSpace]:
     owner = uuid4().hex
     with psycopg.connect(database.key_admin) as conn:
@@ -149,6 +154,11 @@ async def _http_space(
         "MNEMOTRACE_EMBED_REVISION": "r1",
         "MNEMOTRACE_EMBED_DIM": "2",
     }
+    if decision:
+        models.update(
+            MNEMOTRACE_DECISION_BASE_URL="http://127.0.0.1:1/v1",
+            MNEMOTRACE_DECISION_MODEL="fixture",
+        )
     app = create_app(
         Settings.from_env(
             {
@@ -686,7 +696,7 @@ def test_auto_refresh_starts_on_first_qualifying_commit(database: PgDatabase) ->
 def test_http_remember_queues_the_first_automatic_profile(database: PgDatabase) -> None:
     async def exercise() -> None:
         async with (
-            _http_space(database) as scope,
+            _http_space(database, decision=True) as scope,
             pool(database.runtime) as connections,
         ):
             base = scope.path.removesuffix("/profile")
@@ -703,6 +713,7 @@ def test_http_remember_queues_the_first_automatic_profile(database: PgDatabase) 
             operation_runner = OperationRunner(
                 PostgresOperationQueue(connections),
                 lambda job: Remember(
+                    decision=FakeDecision(),
                     space_id=job.space_id,
                     storage=PostgresStorage(connections, owner_id=job.owner_id),
                     llm=model,
@@ -1216,12 +1227,14 @@ def test_worker_resumes_refresh_and_publishes_the_http_profile(
     async def inference(
         *args: object, **kwargs: object
     ) -> AsyncIterator[InferenceClients]:
-        yield InferenceClients(llm=model, embedder=FakeEmbedder())
+        yield InferenceClients(
+            decision=FakeDecision(), llm=model, embedder=FakeEmbedder()
+        )
 
     monkeypatch.setattr(worker, "open_inference", inference)
 
     async def exercise() -> None:
-        async with _http_space(database) as scope:
+        async with _http_space(database, decision=True) as scope:
             base = scope.path.removesuffix("/profile")
             session = await scope.client.post(base + "/sessions", headers=scope.headers)
             assert session.status_code == 201
@@ -1309,7 +1322,9 @@ def test_worker_refreshes_different_profiles_concurrently(
             await release.wait()
 
         model = _Model(before_response=hold_inference)
-        clients = InferenceClients(llm=model, embedder=FakeEmbedder())
+        clients = InferenceClients(
+            decision=FakeDecision(), llm=model, embedder=FakeEmbedder()
+        )
         monkeypatch.setattr(
             worker, "open_inference", lambda *args, **kwargs: nullcontext(clients)
         )
@@ -1837,7 +1852,6 @@ def test_profile_failure_keeps_all_published_groups_until_recovery(
             system: str,
             prompt: str,
             schema: Mapping[str, object],
-            expected_output: Mapping[str, object] | None = None,
         ) -> bool:
             # 各组单独都能放入预算，合并后需要减少一条证据。
             return len(json.loads(prompt)["facts"]) <= 3

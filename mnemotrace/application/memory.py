@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, tzinfo
 
 from ..domain.ids import SessionId, SpaceId
-from ..ports.inference import LLM, Embedder
+from ..ports.inference import LLM, DecisionModel, Embedder
 from ..ports.reranker import Reranker
 from ..ports.runtime import Clock, IdGenerator
 from ..ports.storage import Storage
@@ -19,6 +19,7 @@ class Memory:
     Args:
         space_id: 服务端选定的目标空间，存储会话仍会校验访问权。
         storage: 已绑定认证账号的存储端口。
+        decision: 用于事实裁决的决策模型。
         llm: 装配时已校验配置的结构化补全端口。
         embedder: 装配时已校验配置的嵌入端口。
         clock: 提供 UTC epoch 秒的时钟。
@@ -38,6 +39,7 @@ class Memory:
         space_id: SpaceId,
         storage: Storage,
         llm: LLM,
+        decision: DecisionModel,
         embedder: Embedder,
         clock: Clock,
         ids: IdGenerator,
@@ -61,6 +63,7 @@ class Memory:
             space_id=space_id,
             storage=storage,
             llm=llm,
+            decision=decision,
             embedder=embedder,
             clock=clock,
             ids=ids,

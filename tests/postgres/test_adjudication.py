@@ -1,27 +1,23 @@
 """验证真库候选和事实计算结果的原子保存与擦除。"""
 
-import json
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 
 from mnemotrace.adapters.postgres import PostgresStorage
-from mnemotrace.application.adjudication import (
-    FactComparison,
-    compare_facts,
-    find_comparison_candidates,
-    prepare_facts,
-)
+from mnemotrace.application.adjudication import compare_facts
+from mnemotrace.application.fact_decision import FactComparison
 from mnemotrace.application.fact_lifecycle import calculate_fact_writes
+from mnemotrace.application.fact_matching import find_comparison_candidates
+from mnemotrace.application.fact_preparation import prepare_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.storage import CutoffTrigger
 
 from ..inference.adjudication_samples import candidate
-from ..inference.sample import chat_response, configured_chat
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder, FakeIdGenerator
 from .conftest import PgDatabase
 from .sample import fact, message, pool, run, space
@@ -345,34 +341,17 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 vector_only.id,
             }
 
-            def respond(request: httpx.Request) -> httpx.Response:
-                payload = json.loads(
-                    json.loads(request.content)["messages"][-1]["content"]
+            decision = FakeDecision(
+                lambda left, right: (
+                    "conflict" if right == overlapping.text else "coexists"
                 )
-                texts = {row["id"]: row["text"] for row in payload["facts"]}
-                assert {texts[pair["right"]] for pair in payload["pairs"]} == {
-                    overlapping.text,
-                    lexical_only.text,
-                    vector_only.text,
-                }
-                return chat_response(
-                    json.dumps(
-                        {
-                            "decisions": [
-                                {
-                                    "id": pair["id"],
-                                    "verdict": "conflict"
-                                    if texts[pair["right"]] == overlapping.text
-                                    else "coexists",
-                                }
-                                for pair in payload["pairs"]
-                            ]
-                        }
-                    )
-                )
-
-            async with configured_chat(respond) as llm:
-                comparisons = await compare_facts(llm, new, candidates)
+            )
+            comparisons = await compare_facts(decision, new, candidates)
+            assert {right for _, right in decision.batches[0]} == {
+                overlapping.text,
+                lexical_only.text,
+                vector_only.text,
+            }
             result = calculate_fact_writes(
                 new,
                 comparisons,
@@ -616,25 +595,14 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                     embedding_space=embedder.embedding_space,
                 )
 
-            def respond(request: httpx.Request) -> httpx.Response:
-                payload = json.loads(
-                    json.loads(request.content)["messages"][-1]["content"]
-                )
-                text = {row["id"]: row["text"] for row in payload["facts"]}
-                decisions = []
-                for pair in payload["pairs"]:
-                    left, right = text[pair["left"]], text[pair["right"]]
-                    if original.content in (left, right):
-                        verdict = "conflict"
-                    elif {left, right} == {sooner.content, corroboration.content}:
-                        verdict = "duplicate"
-                    else:
-                        verdict = "coexists"
-                    decisions.append({"id": pair["id"], "verdict": verdict})
-                return chat_response(json.dumps({"decisions": decisions}))
+            def verdict(left: str, right: str) -> str:
+                if original.content in (left, right):
+                    return "conflict"
+                if {left, right} == {sooner.content, corroboration.content}:
+                    return "duplicate"
+                return "coexists"
 
-            async with configured_chat(respond) as llm:
-                comparisons = await compare_facts(llm, new, candidates)
+            comparisons = await compare_facts(FakeDecision(verdict), new, candidates)
             async with storage.session(scope.id, write=True) as writer:
                 result = calculate_fact_writes(
                     new,

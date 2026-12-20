@@ -85,7 +85,7 @@ def test_worker_starts_configured_consumers_with_matching_pool_limit(
     pool = MagicMock()
     pool.connection.return_value = nullcontext(connection)
     make_pool = Mock(return_value=pool)
-    clients = InferenceClients(llm=Mock(), embedder=Mock())
+    clients = InferenceClients(decision=Mock(), llm=Mock(), embedder=Mock())
     monkeypatch.setattr(worker, "runtime_pool", make_pool)
     monkeypatch.setattr(
         worker, "open_inference", Mock(return_value=nullcontext(clients))

@@ -19,6 +19,7 @@ from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.values import EntityRef
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
 from .conftest import PgDatabase
 from .sample import pool, run, space
@@ -55,43 +56,32 @@ class _Model(FakeLLM):
         self, *, system: str, prompt: str, schema: Mapping[str, object]
     ) -> Mapping[str, object]:
         payload = json.loads(prompt)
-        if "messages" in payload:
-            (message,) = payload["messages"]
-            text = message["content"]
-            source = message["number"]
-            item = _ASSERTIONS[text]
-            return {
-                "facts": [
-                    {
-                        "subject": {"kind": "entity", "value": item.subject},
-                        "predicate": item.predicate,
-                        "object": {
-                            "kind": item.target_kind,
-                            "value": item.object_value,
-                        },
-                        "text": text,
-                        "valid_at_evidence": {
-                            "kind": "message_time",
-                            "source_number": source,
-                            "value": None,
-                            "days": None,
-                        },
-                        "invalid_at_evidence": None,
-                        "source_numbers": [source],
-                        "profile_groups": [],
-                        "labels": [],
-                        "sensitive": False,
-                    }
-                ]
-            }
-        facts = {row["id"]: row["text"] for row in payload["facts"]}
+        (message,) = payload["messages"]
+        text = message["content"]
+        source = message["number"]
+        item = _ASSERTIONS[text]
         return {
-            "decisions": [
+            "facts": [
                 {
-                    "id": pair["id"],
-                    "verdict": _verdict(facts[pair["left"]], facts[pair["right"]]),
+                    "subject": {"kind": "entity", "value": item.subject},
+                    "predicate": item.predicate,
+                    "object": {
+                        "kind": item.target_kind,
+                        "value": item.object_value,
+                    },
+                    "text": text,
+                    "valid_at_evidence": {
+                        "kind": "message_time",
+                        "source_number": source,
+                        "value": None,
+                        "days": None,
+                    },
+                    "invalid_at_evidence": None,
+                    "source_numbers": [source],
+                    "profile_groups": [],
+                    "labels": [],
+                    "sensitive": False,
                 }
-                for pair in payload["pairs"]
             ]
         }
 
@@ -128,6 +118,7 @@ def test_cross_session_change_is_visible_at_the_effective_boundary(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             memory = Memory(
+                decision=FakeDecision(_verdict),
                 space_id=scope.id,
                 storage=storage,
                 llm=_Model(),
@@ -181,6 +172,7 @@ def test_written_graph_and_session_erasure_close_through_recall(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             memory = Memory(
+                decision=FakeDecision(_verdict),
                 space_id=scope.id,
                 storage=storage,
                 llm=_Model(),

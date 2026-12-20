@@ -6,14 +6,10 @@ from dataclasses import replace
 
 import pytest
 
-from mnemotrace.application.adjudication import (
-    FactComparison,
-    PreparedFact,
-    Verdict,
-    prepare_facts,
-)
 from mnemotrace.application.extraction import ExtractedFact
+from mnemotrace.application.fact_decision import FactComparison, Verdict
 from mnemotrace.application.fact_lifecycle import FactWrites, calculate_fact_writes
+from mnemotrace.application.fact_preparation import PreparedFact, prepare_facts
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId

@@ -54,13 +54,13 @@ MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader.context_tokens` 记录回答模型上下文窗口。 |
 | `reader.tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据截断、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
 | `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
-| `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及写入模型和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
+| `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及抽取、决策（`decision_model`）和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
 | `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
 | `answer_score_queue_capacity` | 等待答评的题数，默认 10。每份历史先提交已返回的召回结果，队列满时等待空位再派发答评。 |
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判模型的 `input_usd_per_million` 和 `output_usd_per_million` 须同时填写或同时省略。价格单位为美元/百万 token，省略时费用未知，零表示免费。 |
-| 写入价格 | `[mnemotrace]` 的 `write_input_usd_per_million` 和 `write_output_usd_per_million` 成对填写或省略。`embedding_input_usd_per_million` 单独设置。价格须为有限非负数，随运行清单冻结。 |
+| 写入价格 | `[mnemotrace]` 的 `write_input_usd_per_million` 和 `write_output_usd_per_million` 成对填写或省略。`decision_input_usd_per_million` 与 `embedding_input_usd_per_million` 各自独立设置。仅在确认免费时填 0。价格须为有限非负数，随运行清单冻结。 |
 
 ### 可选的来源原文
 
@@ -119,10 +119,11 @@ uv run --locked python -m eval import-usage --run-dir ".artifacts/eval/<run_id>"
 
 命令离线更新 SQLite 和 `report.json`，输出新增请求数、重复数、未匹配数、新增请求中缺失用量的数量及不完整文件数。按本次已受理任务的 `operation_id` 关联写入，以 `attempt_id` 去重。重复导入不会重计，同一请求内容冲突或记录格式无效会回滚整批。续跑后导入新增文件，再运行 `report` 或 `export` 刷新快照。Worker 文件只包含计量字段和文件尾统计，核对导入结果后可清理，公开包从 `events.jsonl` 重算。
 
-- `write_usage` 和 `embedding_usage` 分别汇总写入模型和嵌入请求。计入失败、纠错、传输重试以及重新写入产生的实际请求，排除召回、画像和摘要。嵌入只计输入。请求耗时有并发重叠，端到端写入时延仍取整段历史的 `ingest` 耗时。
+- [请求模式与计费角色](usage.py)决定每次请求需要哪些用量字段。抽取使用 `json_schema`、`json_object` 或 `prompt`，裁决使用 `noul`，嵌入使用 `embedding`。[费用汇总](results/write_usage.py)按角色匹配清单中的模型和价格。事件保留原始请求模式。
+- `write_usage`、`decision_usage` 和 `embedding_usage` 分别汇总抽取、Jev Noul 裁决和嵌入请求。计入失败、纠错、传输重试以及重新写入产生的实际请求，排除召回、画像和摘要。裁决与嵌入只计输入。Noul 的 `usage.input_tokens` 记为 `prompt_tokens`。无待判配对时裁决可为零次。请求耗时有并发重叠，端到端写入时延仍取整段历史的 `ingest` 耗时。
 - `write_coverage` 列出受理、成功、失败、未确认和已匹配任务数及缺失用量请求数。回执有事实变更却没有对应嵌入记录的任务计入 `missing_embedding_operations`，补齐文件后重算。仅保存原文的任务可以没有嵌入请求。
-- `write_and_embedding_cost_usd` 为两类费用之和。`write_cost_per_1000_messages_usd` 用总费用乘以 1000 再除以成功写入的消息数。幂等重放按任务去重，共享历史不按题目重复计数。分母为零时单位费用留空。
-- 缺少必要用量、价格或任务关联，任务终态未确认，模型名与清单不符，或采集文件不完整时，总费用留空。`measured_write_and_embedding_cost_usd` 保留可估算部分。仅对已采集的请求和可观测的计费项估价，不能识别完全未提供的 Worker 文件中的全部漏记，也不代表服务商账单。费用缺失不影响问答评分。
+- `total_write_cost_usd` 为抽取、决策与嵌入三类费用之和。`write_cost_per_1000_messages_usd` 用总费用乘以 1000 再除以成功写入的消息数。幂等重放按任务去重，共享历史不按题目重复计数。分母为零时单位费用留空。
+- 缺少必要用量、价格或任务关联，任务终态未确认，模型名与清单不符，或采集文件不完整时，总费用留空。`measured_write_cost_usd` 保留可估算部分。仅对已采集的请求和可观测的计费项估价，不能识别完全未提供的 Worker 文件中的全部漏记，也不代表服务商账单。费用缺失不影响问答评分。
 
 ## 产物与发布校验
 
@@ -166,6 +167,8 @@ uv run --locked python -m eval validate --for-publication "<bundle_dir>"
 ## 续跑与空间清理
 
 `resume` 先核对配置、源码指纹、锁定数据和题目清单，并重新预检输入预算，再补跑缺失阶段。指定 `--from-stage answer` 可重跑回答和评分，指定 `--from-stage score` 可使用已保存的回答重新评分。已有召回结果可直接用于回答和评分。
+
+即使评测协议和字段相同，修改评测源码也会改变指纹。续跑旧任务时请使用该运行对应的源码和依赖版本。公开包可通过 `validate` 离线复算。
 
 按 Ctrl+C 后停止派发历史和答评任务。正在写入的历史在会话或批次边界停止，已受理的批次继续轮询至结束或超时。已启动的答评完成或超时后，评测回收待清理空间并更新报告。续跑时，已落盘但未评分的题与缺失历史并行调度，已保存的答案用于补评分。
 

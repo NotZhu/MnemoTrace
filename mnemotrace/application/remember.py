@@ -9,7 +9,7 @@ from ..domain.enums import Role
 from ..domain.errors import InvalidMessage
 from ..domain.ids import MessageId, SessionId, SpaceId
 from ..domain.message import Message
-from ..ports.inference import LLM, Embedder
+from ..ports.inference import LLM, DecisionModel, Embedder
 from ..ports.runtime import Clock, IdGenerator
 from ..ports.storage import (
     FactChange,
@@ -18,19 +18,17 @@ from ..ports.storage import (
     SpaceSession,
     Storage,
 )
-from .adjudication import (
+from .adjudication import compare_facts, resolve_known_comparisons
+from .extraction import extract_facts, message_reference_time
+from .fact_decision import FactComparison
+from .fact_lifecycle import calculate_fact_writes
+from .fact_matching import (
     BatchPairs,
     ComparisonCandidates,
-    FactComparison,
-    PreparedFact,
     build_batch_pairs,
-    compare_facts,
     find_comparison_candidates,
-    prepare_facts,
-    resolve_known_comparisons,
 )
-from .extraction import extract_facts, message_reference_time
-from .fact_lifecycle import calculate_fact_writes
+from .fact_preparation import PreparedFact, prepare_facts
 from .session_summary import RECENT_MESSAGE_WINDOW
 
 _COMPARISON_RETRIES = 1
@@ -115,6 +113,7 @@ class Remember:
     Args:
         space_id: 服务端选定的目标空间，存储会话仍会校验访问权。
         storage: 已绑定认证账号的存储端口。
+        decision: 用于事实裁决的决策模型。
         llm: 装配时已校验配置的结构化补全端口。
         embedder: 装配时已校验配置的嵌入端口。
         clock: 提供 UTC epoch 秒的时钟。
@@ -128,6 +127,7 @@ class Remember:
         space_id: SpaceId,
         storage: Storage,
         llm: LLM,
+        decision: DecisionModel,
         embedder: Embedder,
         clock: Clock,
         ids: IdGenerator,
@@ -136,6 +136,9 @@ class Remember:
         self._space_id = space_id
         self._storage = storage
         self._llm = llm
+        if decision is None:
+            raise ValueError("Remember 需要配置决策模型")
+        self._decision = decision
         self._embedder = embedder
         self._clock = clock
         self._ids = ids
@@ -211,7 +214,7 @@ class Remember:
             candidate_revision, candidates = await self._candidate_snapshot(
                 session_id, context, prepared, batch_pairs
             )
-        comparisons = await compare_facts(self._llm, prepared, candidates)
+        comparisons = await compare_facts(self._decision, prepared, candidates)
 
         for attempt in range(_COMPARISON_RETRIES + 1):
             result = await self._try_publish(
@@ -238,7 +241,7 @@ class Remember:
                 comparisons = tuple(resolved[pair] for pair in current.pairs)
             else:
                 comparisons = await compare_facts(
-                    self._llm, prepared, current, reusable=resolved
+                    self._decision, prepared, current, reusable=resolved
                 )
             candidates = current
 

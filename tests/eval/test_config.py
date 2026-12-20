@@ -27,6 +27,7 @@ def test_requires_both_prices(config: Config, section: str, price: str) -> None:
     [
         "write_input_usd_per_million",
         "write_output_usd_per_million",
+        "decision_input_usd_per_million",
         "embedding_input_usd_per_million",
     ],
 )

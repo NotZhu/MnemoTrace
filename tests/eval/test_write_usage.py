@@ -21,6 +21,7 @@ from eval.results.report import build_report
 from eval.runner import reader_for
 from eval.usage import CaptureEnd, WriteCall
 from mnemotrace.adapters.inference._http import InferenceHTTP, RequestBudget
+from mnemotrace.adapters.inference.system_one import SystemOneDecisionModel
 from mnemotrace.diagnostics import correlate
 from tests.eval.support import OPERATION_ID, FakeEvalApi, execute, make_manifest
 
@@ -59,17 +60,24 @@ def test_eval_worker_uses_transport_attempts_only(
     path = tmp_path / "worker.jsonl"
     logger = logging.getLogger("mnemotrace.adapters.inference._http")
     original = logger.level, logger.propagate, logger.handlers.copy()
-    statuses = iter([200, 503, 200, 200])
+    statuses = iter([200, 503, 200, 200, 429, 200])
 
     def respond(request: httpx.Request) -> httpx.Response:
         status = next(statuses)
         usage = {"prompt_tokens": 6}
+        if request.url.path.endswith("/systemone"):
+            usage = {"input_tokens": 42 if status == 200 else 7}
         if request.url.path.endswith("/chat"):
             usage["completion_tokens"] = 2
         return httpx.Response(
             status,
             headers={"retry-after": "0"},
-            json={"usage": usage, "result": "PRIVATE-RESPONSE"},
+            json={
+                "model": "decision",
+                "usage": usage,
+                "result": "PRIVATE-RESPONSE",
+                "answers": {"q": {"type": "noul", "noul": 0}},
+            },
         )
 
     async def run() -> None:
@@ -97,6 +105,10 @@ def test_eval_worker_uses_transport_attempts_only(
                     mode="embedding",
                     budget=RequestBudget(deadline),
                 )
+                decision = SystemOneDecisionModel(api, "decision", 10, 64000, 32000)
+                await decision.decide(
+                    state={"text": "PRIVATE-STATE"}, questions={"q": "PRIVATE-QUESTION"}
+                )
 
     def main() -> int:
         assert sys.argv[1:] == ["--concurrency", "2"]
@@ -113,11 +125,13 @@ def test_eval_worker_uses_transport_attempts_only(
     assert b"PRIVATE" not in data
     *lines, end = data.splitlines()
     calls = [WriteCall.model_validate_json(line) for line in lines]
-    assert [c.outcome for c in calls] == ["upstream", "ok", "ok"]
-    assert len({c.attempt_id for c in calls}) == 3
+    assert [c.outcome for c in calls] == ["upstream", "ok", "ok", "rate_limit", "ok"]
+    assert calls[-2].prompt_tokens == 7
+    assert calls[-1].prompt_tokens == 42
+    assert len({c.attempt_id for c in calls}) == 5
     assert {c.operation_id for c in calls} == {OPERATION_ID}
     assert calls[-1].completion_tokens is None and not calls[-1].missing_usage
-    assert CaptureEnd.model_validate_json(end) == CaptureEnd(requests=3, errors=0)
+    assert CaptureEnd.model_validate_json(end) == CaptureEnd(requests=5, errors=0)
     with pytest.raises(SystemExit):
         worker.main()
     assert path.read_bytes() == data
@@ -275,7 +289,8 @@ def test_import_multiple_workers_and_replays(
         assert group["write_coverage"]["matched_operations"] == 2
         assert group["write_usage"]["requests"] == 3
         assert group["embedding_usage"]["requests"] == 1
-        assert group["write_and_embedding_cost_usd"] == pytest.approx(43 / 1_000_000)
+        assert group["decision_usage"]["requests"] == 0
+        assert group["total_write_cost_usd"] == pytest.approx(43 / 1_000_000)
         assert group["write_cost_per_1000_messages_usd"] == pytest.approx(0.0215)
 
 
@@ -293,7 +308,7 @@ def test_only_require_embedding_for_known_changes(
         assert isinstance(result["backends"], dict)
         group = result["backends"]["mnemotrace"]
         assert group["write_coverage"]["missing_embedding_operations"] == changes
-        assert group["write_and_embedding_cost_usd"] == (
+        assert group["total_write_cost_usd"] == (
             None if changes else pytest.approx(14e-6)
         )
         if changes:
@@ -303,7 +318,7 @@ def test_only_require_embedding_for_known_changes(
             result = build_report(store)
             assert isinstance(result["backends"], dict)
             assert result["backends"]["mnemotrace"][
-                "write_and_embedding_cost_usd"
+                "total_write_cost_usd"
             ] == pytest.approx(15e-6)
 
 
@@ -423,13 +438,62 @@ def test_cost_coverage(
         group = json.loads((store.directory / "report.json").read_bytes())["backends"][
             "mnemotrace"
         ]
-        assert group["write_and_embedding_cost_usd"] == (
+        assert group["total_write_cost_usd"] == (
             pytest.approx(total / 1e6) if total is not None else None
         )
-        assert group["measured_write_and_embedding_cost_usd"] == (
+        assert group["measured_write_cost_usd"] == (
             pytest.approx(known / 1e6) if known is not None else None
         )
         assert group["write_coverage"]["cost_complete"] == (total is not None)
         assert group["write_cost_per_1000_messages_usd"] == (
             0 if scenario == "zero" else None
         )
+
+
+@pytest.mark.parametrize(
+    ("price", "model", "tokens", "cost"),
+    [
+        (0, "decision", 10, 14),
+        (0.5, "decision", 10, 19),
+        (None, "decision", 10, None),
+        (0.5, "other", 10, None),
+        (0.5, "decision", None, None),
+    ],
+)
+def test_decision_cost(
+    tmp_path: Path,
+    priced: Config,
+    dataset: Dataset,
+    price: float | None,
+    model: str,
+    tokens: int | None,
+    cost: int | None,
+) -> None:
+    settings = priced.model_dump()
+    settings["mnemotrace"]["decision_input_usd_per_million"] = price
+    manifest = make_manifest(Config.model_validate(settings), dataset, dataset.cases)
+    with Store.create(tmp_path, manifest, dataset.cases) as store:
+        _batch(store, OPERATION_ID)
+        decision = _call(2).model_copy(
+            update={
+                "mode": "noul",
+                "model": model,
+                "prompt_tokens": tokens,
+                "completion_tokens": None,
+            }
+        )
+        path = _capture(tmp_path / "calls", _call(1), decision)
+        import_usage(store, [path])
+        import_usage(store, [path])
+        store.write_json("report.json", build_report(store))
+        group = json.loads((store.directory / "report.json").read_bytes())["backends"][
+            "mnemotrace"
+        ]
+        assert (
+            group["decision_usage"]["requests"] == group["write_usage"]["requests"] == 1
+        )
+        assert group["decision_usage"]["missing_usage"] == int(tokens is None)
+        assert group["total_write_cost_usd"] == (
+            None if cost is None else pytest.approx(cost / 1e6)
+        )
+        assert group["measured_write_cost_usd"] == pytest.approx((cost or 14) / 1e6)

@@ -118,6 +118,7 @@ class RuntimeSettings:
             if key.startswith(
                 (
                     "MNEMOTRACE_LLM_",
+                    "MNEMOTRACE_DECISION_",
                     "MNEMOTRACE_EMBED_",
                     "MNEMOTRACE_RERANK_",
                     "MNEMOTRACE_INFERENCE_",

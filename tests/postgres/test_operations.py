@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
@@ -19,7 +20,11 @@ from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 
 from mnemotrace import worker
-from mnemotrace.adapters.inference import InferenceClients, InferenceRequestError
+from mnemotrace.adapters.inference import (
+    InferenceClients,
+    InferenceRequestError,
+    open_inference,
+)
 from mnemotrace.adapters.postgres.identity import issue_key
 from mnemotrace.adapters.postgres.operations import (
     PostgresOperationQueue,
@@ -38,12 +43,13 @@ from mnemotrace.application.profile_refresh import ProfileRefreshRunner
 from mnemotrace.application.remember import MessageInput, Remember, RememberResult
 from mnemotrace.application.task_policy import MAX_ATTEMPTS, ClaimOutcome
 from mnemotrace.domain.ids import SessionId, SpaceId
-from mnemotrace.ports.inference import LLM, InvalidStructuredOutput
+from mnemotrace.ports.inference import LLM, DecisionModel, InvalidStructuredOutput
 from mnemotrace.ports.storage import SpaceSession, SpaceUnavailable
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.app import create_app
 from mnemotrace.server.settings import Settings
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder, FakeLLM
 from .conftest import PgDatabase
 from .sample import pool, run
@@ -122,10 +128,17 @@ class _Scope:
     async def status(self, path: str) -> Response:
         return await self.client.get(path, headers=self.headers)
 
-    def runner(self, model: LLM, *, timezone: tzinfo = UTC) -> OperationRunner:
+    def runner(
+        self,
+        model: LLM,
+        *,
+        timezone: tzinfo = UTC,
+        decision: DecisionModel | None = None,
+    ) -> OperationRunner:
         return OperationRunner(
             PostgresOperationQueue(self.connections),
             lambda job: Remember(
+                decision=decision if decision is not None else FakeDecision(),
                 space_id=job.space_id,
                 storage=PostgresStorage(self.connections, owner_id=job.owner_id),
                 llm=model,
@@ -151,6 +164,8 @@ async def _scope(
         key = issue_key(connection, owner)
         foreign = issue_key(connection, uuid4().hex)
     config = {
+        "MNEMOTRACE_DECISION_BASE_URL": "http://127.0.0.1:1/v1",
+        "MNEMOTRACE_DECISION_MODEL": "synthetic-decision",
         "MNEMOTRACE_LLM_BASE_URL": "http://127.0.0.1:1/v1",
         "MNEMOTRACE_LLM_MODEL": "synthetic",
         "MNEMOTRACE_LLM_JSON_MODE": "json_schema",
@@ -426,9 +441,11 @@ def test_http_write_worker_uses_extraction_timezone(
 
     @asynccontextmanager
     async def inference(
-        _env: Mapping[str, str], *, llm: bool, embed: bool
+        _env: Mapping[str, str], *, decision: bool, llm: bool, embed: bool
     ) -> AsyncIterator[InferenceClients]:
-        yield InferenceClients(_Model(relative_day=0), FakeEmbedder())
+        yield InferenceClients(
+            decision=FakeDecision(), llm=_Model(relative_day=0), embedder=FakeEmbedder()
+        )
 
     async def consume_one(
         runner: OperationRunner | ProfileRefreshRunner, stopping: asyncio.Event
@@ -686,6 +703,12 @@ def test_erasing_another_session_preserves_only_work_without_an_old_snapshot(
     [
         {"MNEMOTRACE_LLM_API_KEY": "fixture-key"},
         {
+            "MNEMOTRACE_LLM_BASE_URL": "http://127.0.0.1:1/v1",
+            "MNEMOTRACE_LLM_MODEL": "fixture",
+            "MNEMOTRACE_LLM_JSON_MODE": "json_schema",
+            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "32768",
+        },
+        {
             "MNEMOTRACE_LLM_BASE_URL": "https://models.example.invalid/v1",
             "MNEMOTRACE_LLM_MODEL": "fixture",
             "MNEMOTRACE_LLM_JSON_MODE": "json_schema",
@@ -693,10 +716,10 @@ def test_erasing_another_session_preserves_only_work_without_an_old_snapshot(
         },
     ],
 )
-def test_incomplete_llm_config_keeps_recall_and_existing_operations_available(
+def test_incomplete_write_config_keeps_recall_and_existing_operations_available(
     database: PgDatabase, chat_config: dict[str, str]
 ) -> None:
-    """HTTP 缺少补全必填项时可召回、查询和重放已接收任务。"""
+    """HTTP 缺少补全或决策配置时可召回、查询和重放已接收任务。"""
 
     async def exercise() -> None:
         async with _scope(database) as scope:
@@ -747,6 +770,56 @@ def test_incomplete_llm_config_keeps_recall_and_existing_operations_available(
                         assert response.json() == result.json()
                     else:
                         assert response.json()["code"] == "write_models_unavailable"
+
+    run(exercise())
+
+
+def test_decision_rate_limit_exhausts_task_retries(database: PgDatabase) -> None:
+    """长限流沿用队列退避，耗尽后放行同会话下一批。"""
+    calls = []
+
+    def respond(request: httpx.Request) -> Response:
+        calls.append(request)
+        return Response(429, headers={"Retry-After": "4005"}, json={})
+
+    async def exercise() -> None:
+        env = {
+            "MNEMOTRACE_DECISION_BASE_URL": "http://127.0.0.1:1/v1",
+            "MNEMOTRACE_DECISION_MODEL": "test",
+        }
+        async with (
+            _scope(database) as scope,
+            open_inference(
+                env,
+                decision=True,
+                transport_factory=lambda: httpx.MockTransport(respond),
+            ) as clients,
+        ):
+            session = await scope.new_session()
+            await scope.submit(session, "seed", _FACT)
+            assert await scope.runner(_Model()).run_once()
+            first = await scope.submit(session, "limited", _FACT)
+            tail = await scope.submit(session, "tail", "同会话后批")
+            runner = scope.runner(_Model(), decision=clients.decision)
+            for attempt, delay in enumerate((5, 10, None), 1):
+                assert await runner.run_once()
+                state = (await scope.status(first.headers["Location"])).json()
+                assert len(calls) == state["attempts"] == attempt
+                if delay is not None:
+                    wait = datetime.fromisoformat(
+                        state["next_retry_at"]
+                    ) - datetime.fromisoformat(state["updated_at"])
+                    assert wait.total_seconds() == pytest.approx(delay, abs=0.1)
+                    _set_due(database, state["operation_id"])
+            assert state["status"] == "failed"
+            assert state["error"] == {
+                "code": "inference_failed",
+                "stage": "adjudication",
+            }
+            assert await runner.run_once()
+            assert (await scope.status(tail.headers["Location"])).json()[
+                "status"
+            ] == "succeeded"
 
     run(exercise())
 

@@ -8,36 +8,43 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from mnemotrace.application.adjudication import (
-    ComparisonCandidates,
-    FactComparison,
-    build_batch_pairs,
-    compare_facts,
-    find_comparison_candidates,
-    prepare_facts,
-    resolve_known_comparisons,
-)
+from mnemotrace.adapters.inference import InferenceRequestError, open_inference
+from mnemotrace.application.adjudication import compare_facts, resolve_known_comparisons
 from mnemotrace.application.extraction import EntityMention, SpaceUserMention
+from mnemotrace.application.fact_decision import (
+    ComparisonScores,
+    FactComparison,
+    Question,
+)
+from mnemotrace.application.fact_matching import (
+    ComparisonCandidates,
+    build_batch_pairs,
+    find_comparison_candidates,
+)
+from mnemotrace.application.fact_preparation import prepare_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SpaceId
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef
 from mnemotrace.ports.inference import (
-    CompletionRefused,
-    CompletionTruncated,
     InferenceInputTooLarge,
     InvalidStructuredOutput,
 )
 
+from ..ports.decision import text_pairs
 from ..ports.fakes import (
     FakeClock,
     FakeEmbedder,
     FakeIdGenerator,
-    FakeLLM,
     FakeSpaceSession,
 )
 from .adjudication_samples import SPACE, candidate
-from .sample import CHAT_ENV, chat_response, configured_chat
+
+_ENV = {
+    "MNEMOTRACE_DECISION_BASE_URL": "https://example.invalid/inference/systemone/v1",
+    "MNEMOTRACE_DECISION_MODEL": "jev-1.16",
+    "MNEMOTRACE_DECISION_API_KEY": "fixture",
+}
 
 
 def test_resolving_known_comparisons_ignores_pair_orientation() -> None:
@@ -225,32 +232,49 @@ def test_comparison_sends_unique_facts_and_keeps_pair_order() -> None:
 
         def respond(request: httpx.Request) -> httpx.Response:
             calls.append(request)
-            payload = json.loads(json.loads(request.content)["messages"][-1]["content"])
-            assert len(payload["facts"]) == 3
+            assert request.url.path == "/inference/systemone/v1/systemone"
+            payload = json.loads(request.content)
+            facts = payload["state"]["facts"]
+            assert len(facts) == 3
             assert (
-                payload["facts"][0]["subject"]
-                == payload["facts"][1]["object"]["entity"]
+                facts[0]["subject"]
+                == facts[1]["object"]["entity"]
+                != facts[2]["object"]["entity"]
             )
-            assert (
-                payload["facts"][0]["subject"]
-                != payload["facts"][2]["object"]["entity"]
-            )
-            assert [pair["id"] for pair in payload["pairs"]] == ["1", "2"]
-            return chat_response(
-                '{"decisions":[{"id":"2","verdict":"coexists"},{"id":"1","verdict":"conflict"}]}'
+            assert "1. Determine" in payload["state"]["rules"]
+            questions = payload["questions"]
+            assert list(questions) == ["p0d", "p0c", "p0s", "p1d", "p1c", "p1s"]
+            assert all(q["type"] == "noul" for q in questions.values())
+            assert "identity" in questions["p1s"]["instructions"]
+            return httpx.Response(
+                200,
+                json={
+                    "model": payload["model"],
+                    "answers": {
+                        k: {"type": "noul", "noul": int(k == "p0c")}
+                        for k in reversed(questions)
+                    },
+                },
             )
 
-        async with configured_chat(respond) as llm:
-            decisions = await compare_facts(llm, prepared, candidates)
+        async with open_inference(
+            _ENV, decision=True, transport_factory=lambda: httpx.MockTransport(respond)
+        ) as clients:
+            decision = clients.decision
+            assert decision is not None
+            decisions = await compare_facts(decision, prepared, candidates)
             assert decisions == (
                 FactComparison(pairs[0], "conflict"),
                 FactComparison(pairs[1], "coexists"),
             )
             assert (
-                await compare_facts(llm, prepared, ComparisonCandidates({}, ())) == ()
+                await compare_facts(decision, prepared, ComparisonCandidates({}, ()))
+                == ()
             )
-            reusable = {decision.pair: decision for decision in decisions}
-            reused = await compare_facts(llm, prepared, candidates, reusable=reusable)
+            reusable = {item.pair: item for item in decisions}
+            reused = await compare_facts(
+                decision, prepared, candidates, reusable=reusable
+            )
             assert reused == decisions
         assert len(calls) == 1
 
@@ -260,38 +284,25 @@ def test_comparison_sends_unique_facts_and_keeps_pair_order() -> None:
 def test_comparison_splits_large_group_and_bounds_concurrency() -> None:
     """过大组拆分后优先合并完整组，四路并发后按原顺序合并。"""
 
-    class Model(FakeLLM):
+    class Model:
         def __init__(self) -> None:
-            self.calls: list[list[str]] = []
-            self.active = 0
-            self.peak = 0
+            self.calls: list[int] = []
+            self.active = self.peak = 0
 
-        def structured_prompt_fits(
-            self,
-            *,
-            system: str,
-            prompt: str,
-            schema: Mapping[str, object],
-            expected_output: Mapping[str, object] | None = None,
+        def fits(
+            self, *, state: Mapping[str, object], questions: Mapping[str, str]
         ) -> bool:
-            return expected_output is None or len(json.loads(prompt)["pairs"]) <= 8
+            return len(questions) <= 8 * len(Question)
 
-        async def _structured_response(
-            self, *, system: str, prompt: str, schema: Mapping[str, object]
-        ) -> Mapping[str, object]:
-            payload = json.loads(prompt)
-            pairs = payload["pairs"]
-            self.calls.append([pair["id"] for pair in pairs])
+        async def decide(
+            self, *, state: Mapping[str, object], questions: Mapping[str, str]
+        ) -> Mapping[str, float]:
+            self.calls.append(len(questions) // len(Question))
             self.active += 1
             self.peak = max(self.peak, self.active)
             await asyncio.sleep(0)
             self.active -= 1
-            return {
-                "decisions": [
-                    {"id": pair["id"], "verdict": "coexists"}
-                    for pair in reversed(pairs)
-                ]
-            }
+            return dict.fromkeys(questions, 0.0)
 
     async def exercise() -> None:
         prepared = await prepare_facts(
@@ -306,14 +317,14 @@ def test_comparison_splits_large_group_and_bounds_concurrency() -> None:
             *((ids[0], peer) for peer in ids[1:]),
             *((anchor, ids[-1]) for anchor in ids[1:6]),
         )
-        llm = Model()
-        decisions = await compare_facts(llm, prepared, ComparisonCandidates({}, pairs))
+        model = Model()
+        decisions = await compare_facts(
+            model, prepared, ComparisonCandidates({}, pairs)
+        )
         assert decisions == tuple(FactComparison(pair, "coexists") for pair in pairs)
-        assert llm.calls == [
-            [str(i) for i in range(start, stop)]
-            for start, stop in [(1, 9), (9, 17), (17, 25), (25, 33), (33, 37)]
-        ]
-        assert llm.peak == 4
+
+        assert model.calls == [8, 8, 8, 8, 4]
+        assert model.peak == 4
 
     asyncio.run(exercise())
 
@@ -324,24 +335,18 @@ def test_comparison_cancels_and_joins_slow_shards_after_failure() -> None:
     async def exercise() -> None:
         slow_started = asyncio.Event()
         slow_cleaned = asyncio.Event()
-        failure = CompletionTruncated("合成裁决分片被截断")
+        failure = TimeoutError()
 
-        class Model(FakeLLM):
-            def structured_prompt_fits(
-                self,
-                *,
-                system: str,
-                prompt: str,
-                schema: Mapping[str, object],
-                expected_output: Mapping[str, object] | None = None,
+        class Model:
+            def fits(
+                self, *, state: Mapping[str, object], questions: Mapping[str, str]
             ) -> bool:
-                return expected_output is None or len(json.loads(prompt)["pairs"]) <= 1
+                return len(questions) <= len(Question)
 
-            async def _structured_response(
-                self, *, system: str, prompt: str, schema: Mapping[str, object]
-            ) -> Mapping[str, object]:
-                (pair,) = json.loads(prompt)["pairs"]
-                if pair["id"] == "2":
+            async def decide(
+                self, *, state: Mapping[str, object], questions: Mapping[str, str]
+            ) -> Mapping[str, float]:
+                if text_pairs(state, questions)[0][0] == "failed":
                     await slow_started.wait()
                     raise failure
                 slow_started.set()
@@ -353,7 +358,7 @@ def test_comparison_cancels_and_joins_slow_shards_after_failure() -> None:
                     slow_cleaned.set()
 
         prepared = await prepare_facts(
-            (candidate("slow"), candidate("failed"), candidate("peer")),
+            (candidate("slow"), candidate("failed", text="failed"), candidate("peer")),
             space_id=SPACE,
             embedder=FakeEmbedder(),
             ids=FakeIdGenerator(),
@@ -362,7 +367,7 @@ def test_comparison_cancels_and_joins_slow_shards_after_failure() -> None:
         slow, failed, peer = (item.fact.id for item in prepared)
         candidates = ComparisonCandidates({}, ((slow, peer), (failed, peer)))
         async with asyncio.timeout(5):
-            with pytest.raises(CompletionTruncated) as captured:
+            with pytest.raises(TimeoutError) as captured:
                 await compare_facts(Model(), prepared, candidates)
         assert captured.value is failure
         assert slow_cleaned.is_set()
@@ -371,196 +376,215 @@ def test_comparison_cancels_and_joins_slow_shards_after_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "finish_reason", "refusal", "error"),
+    ("d", "c", "a", "expected"),
     [
-        ('{"decisions":[]}', "stop", None, InvalidStructuredOutput),
-        (
-            '{"decisions":[{"id":"2","verdict":"unknown"}]}',
-            "stop",
-            None,
-            InvalidStructuredOutput,
-        ),
-        (
-            '{"decisions":[{"id":"1","verdict":"unknown"},{"id":"1","verdict":"duplicate"}]}',
-            "stop",
-            None,
-            InvalidStructuredOutput,
-        ),
-        ('{"decisions":[', "length", None, CompletionTruncated),
-        (None, "stop", "拒答", CompletionRefused),
+        (1, 0, 0.2999, "duplicate"),
+        (0, 0.501, 0, "conflict"),
+        (0, 0, 0, "coexists"),
+        (1, 0, 0.3, "unknown"),
+        (0.5, 1, 0, "unknown"),
+        (1, 0.5, 0, "unknown"),
+        (1, 1, 0, "unknown"),
     ],
-    ids=["missing", "unknown-id", "duplicate-id", "truncated", "refusal"],
 )
-def test_comparison_rejects_incomplete_or_invalid_responses(
-    body: str | None, finish_reason: str, refusal: str | None, error: type[Exception]
-) -> None:
-    """模型失败或配对结果不完整时结束整批裁决。"""
+def test_decision_thresholds(d: float, c: float, a: float, expected: str) -> None:
+    assert ComparisonScores(d, c, a).verdict() == expected
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "{}",
+        '{"x":{"type":"noul","noul":0},"q":{"type":"noul","noul":1}}',
+        '{"q":{},"q":{"type":"noul","noul":1}}',
+        '{"q":{"type":"choice","noul":1}}',
+        *[
+            '{"q":{"type":"noul","noul":' + v + "}}"
+            for v in ("true", "null", "-0.01", "1.01", "NaN", "1e999", '"1"')
+        ],
+    ],
+)
+def test_invalid_noul(answer: str) -> None:
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        model = json.dumps(_ENV["MNEMOTRACE_DECISION_MODEL"])
+        return httpx.Response(200, content=f'{{"model":{model},"answers":{answer}}}')
 
     async def exercise() -> None:
-        prepared = await prepare_facts(
-            (candidate("new"),),
-            space_id=SPACE,
-            embedder=FakeEmbedder(),
-            ids=FakeIdGenerator(),
-            received_at=100.0,
-        )
-        original = prepared[0].fact
-        old = replace(original, id=FactId("old"))
-        comparisons = ComparisonCandidates({old.id: old}, ((original.id, old.id),))
-        calls = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            calls.append(request)
-            return chat_response(body, finish_reason=finish_reason, refusal=refusal)
-
-        async with configured_chat(respond) as llm:
-            with pytest.raises(error):
-                await compare_facts(llm, prepared, comparisons)
-        assert len(calls) == (2 if error is InvalidStructuredOutput else 1)
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("limit", [0, -1])
-def test_comparison_uses_full_output_budget(limit: int) -> None:
-    """91 对共享同一旧事实，恰好容纳时一次完成，少一字节则拆批。"""
-
-    async def exercise() -> None:
-        prepared = await prepare_facts(
-            tuple(candidate(str(i), text=f"候选 {i}") for i in range(91)),
-            space_id=SPACE,
-            embedder=FakeEmbedder(),
-            ids=FakeIdGenerator(),
-            received_at=100.0,
-        )
-        old = replace(prepared[0].fact, id=FactId("old"))
-        pairs = tuple((item.fact.id, old.id) for item in prepared)
-        output = {
-            "decisions": [{"id": str(i), "verdict": "duplicate"} for i in range(1, 92)]
-        }
-        env = {
-            **CHAT_ENV,
-            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "131072",
-            "MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS": str(
-                len(json.dumps(output).encode()) + limit
-            ),
-        }
-        sizes = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            data = json.loads(json.loads(request.content)["messages"][1]["content"])
-            sizes.append(len(data["pairs"]))
-            assert len(data["facts"]) == len(data["pairs"]) + 1
-            return chat_response(
-                json.dumps(
-                    {
-                        "decisions": [
-                            {"id": pair["id"], "verdict": "duplicate"}
-                            for pair in reversed(data["pairs"])
-                        ]
-                    }
-                )
-            )
-
-        async with configured_chat(respond, env) as llm:
-            result = await compare_facts(
-                llm, prepared, ComparisonCandidates({old.id: old}, pairs)
-            )
-        assert result == tuple(FactComparison(pair, "duplicate") for pair in pairs)
-        assert sorted(sizes) == ([91] if limit == 0 else [1, 90])
-
-    asyncio.run(exercise())
-
-
-def test_comparison_corrects_whole_batch_and_preserves_reused_ids() -> None:
-    """新旧配对与批内配对共享事实，纠错以第二次完整结果为准。"""
-
-    async def exercise() -> None:
-        prepared = await prepare_facts(
-            (candidate("first"), candidate("second")),
-            space_id=SPACE,
-            embedder=FakeEmbedder(),
-            ids=FakeIdGenerator(),
-            received_at=100.0,
-        )
-        a, b = (p.fact for p in prepared)
-        old = replace(a, id=FactId("old"))
-        pairs = ((a.id, old.id), (a.id, b.id), (b.id, old.id))
-        known = FactComparison(pairs[0], "duplicate")
-        calls = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            messages = json.loads(request.content)["messages"]
-            data = json.loads(messages[1]["content"])
-            calls.append(data)
-            assert data["pairs"] == [
-                {"id": "2", "left": 1, "right": 2},
-                {"id": "3", "left": 2, "right": 3},
-            ]
-            if len(calls) == 1:
-                return chat_response('{"decisions":[{"id":"2","verdict":"unknown"}]}')
-            assert "entire batch" in messages[-1]["content"]
-            return chat_response(
-                '{"decisions":[{"id":"3","verdict":"conflict"},{"id":"2","verdict":"coexists"}]}'
-            )
-
-        async with configured_chat(respond) as llm:
-            result = await compare_facts(
-                llm,
-                prepared,
-                ComparisonCandidates({old.id: old}, pairs),
-                reusable={known.pair: known},
-            )
-        assert len(calls) == 2
-        assert result == (
-            known,
-            FactComparison(pairs[1], "coexists"),
-            FactComparison(pairs[2], "conflict"),
-        )
+        async with open_inference(
+            _ENV, decision=True, transport_factory=lambda: httpx.MockTransport(respond)
+        ) as clients:
+            assert clients.decision
+            with pytest.raises((InferenceRequestError, InvalidStructuredOutput)):
+                await clients.decision.decide(state={}, questions={"q": "?"})
+            assert len(calls) == 1
 
     asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(
-    ("length", "output", "expected"), [(5000, 2048, 2), (10000, 2048, 0), (10, 1, 0)]
+    ("window", "single", "expected"),
+    [
+        (64000, 32000, "merged"),
+        (12500, 12500, "split"),
+        (64000, 5500, "split"),
+        (64000, 50, "reject"),
+    ],
 )
-def test_comparison_splits_long_input_or_rejects_single_pair(
-    length: int, output: int, expected: int
-) -> None:
-    """长文本仅触发输入拆分，单对输入或输出超限时不发送请求。"""
+def test_noul_context_limits(window: int, single: int, expected: str) -> None:
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(len(payload["questions"]) // len(Question))
+        assert len(request.content) <= window
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "answers": {
+                    k: {"type": "noul", "noul": 0} for k in payload["questions"]
+                },
+            },
+        )
 
     async def exercise() -> None:
+        env = {
+            **_ENV,
+            "MNEMOTRACE_DECISION_CONTEXT_WINDOW_TOKENS": str(window),
+            "MNEMOTRACE_DECISION_QUESTION_CONTEXT_TOKENS": str(single),
+        }
         prepared = await prepare_facts(
-            (
-                candidate("first", text="甲" * length),
-                candidate("second", text="乙" * length),
-                candidate("peer"),
-            ),
+            tuple(candidate(str(i), text=f"事实 {i}") for i in range(61)),
             space_id=SPACE,
             embedder=FakeEmbedder(),
             ids=FakeIdGenerator(),
             received_at=100.0,
         )
-        a, b, c = (p.fact.id for p in prepared)
-        candidates = ComparisonCandidates({}, ((a, c), (b, c)))
-        calls = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            calls.append(request)
-            (pair,) = json.loads(json.loads(request.content)["messages"][1]["content"])[
-                "pairs"
-            ]
-            return chat_response(
-                json.dumps({"decisions": [{"id": pair["id"], "verdict": "unknown"}]})
+        pairs = tuple((prepared[0].fact.id, p.fact.id) for p in prepared[1:])
+        async with open_inference(
+            env, decision=True, transport_factory=lambda: httpx.MockTransport(respond)
+        ) as clients:
+            assert clients.decision
+            result = compare_facts(
+                clients.decision, prepared, ComparisonCandidates({}, pairs)
             )
-
-        env = {**CHAT_ENV, "MNEMOTRACE_LLM_MAX_OUTPUT_TOKENS": str(output)}
-        async with configured_chat(respond, env) as llm:
-            if expected:
-                assert len(await compare_facts(llm, prepared, candidates)) == 2
-            else:
+            if expected == "reject":
                 with pytest.raises(InferenceInputTooLarge):
-                    await compare_facts(llm, prepared, candidates)
-        assert len(calls) == expected
+                    await result
+                assert not calls
+            else:
+                assert len(await result) == sum(calls) == 60
+                assert (len(calls) == 1) == (expected == "merged")
+
+    asyncio.run(exercise())
+
+
+def test_long_retry_after() -> None:
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "4005"}, json={})
+
+    async def exercise() -> None:
+        async with open_inference(
+            _ENV, decision=True, transport_factory=lambda: httpx.MockTransport(respond)
+        ) as clients:
+            assert clients.decision
+            with pytest.raises(InferenceRequestError) as error:
+                await clients.decision.decide(state={}, questions={"q": "?"})
+            assert error.value.status_code == 429
+            assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("MODEL", ""),
+        ("API_KEY", ""),
+        ("TIMEOUT_SECONDS", "nan"),
+        ("QUESTION_CONTEXT_TOKENS", "64001"),
+        ("CONTEXT_WINDOW_TOKENS", "0"),
+    ],
+)
+def test_decision_configuration(key: str, value: str) -> None:
+    async def exercise() -> None:
+        with pytest.raises(ValueError, match="MNEMOTRACE_DECISION"):
+            async with open_inference(
+                {**_ENV, "MNEMOTRACE_DECISION_" + key: value}, decision=True
+            ):
+                pytest.fail("应拒绝无效配置")
+
+    asyncio.run(exercise())
+
+
+def test_wrong_model_cannot_be_priced_as_requested_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "private-wrong-model",
+                "answers": {"q": {"type": "noul", "noul": 1}},
+                "usage": {"input_tokens": 123},
+            },
+        )
+
+    async def exercise() -> None:
+        async with open_inference(
+            _ENV, decision=True, transport_factory=lambda: httpx.MockTransport(respond)
+        ) as clients:
+            assert clients.decision
+            with pytest.raises(InferenceRequestError) as error:
+                await clients.decision.decide(state={}, questions={"q": "?"})
+            assert error.value.kind == "protocol"
+
+    with caplog.at_level("INFO", logger="mnemotrace.adapters.inference._http"):
+        asyncio.run(exercise())
+    assert "private-wrong-model" not in caplog.text
+    assert "prompt_tokens=None" in caplog.text
+
+
+def test_budget_matches_exact_compact_json_bytes() -> None:
+    state = {"facts": ["中文", "a\nb"]}
+    questions = {'a"': "短", "long": "更长的文本\n?"}
+
+    def size(items: dict[str, str]) -> int:
+        payload = {
+            "model": _ENV["MNEMOTRACE_DECISION_MODEL"],
+            "state": state,
+            "questions": {
+                k: {"type": "noul", "instructions": v} for k, v in items.items()
+            },
+        }
+        return len(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        )
+
+    total = size(questions)
+    longest = max(size({k: v}) for k, v in questions.items())
+
+    async def exercise() -> None:
+        for window, single, expected in [
+            (total, longest, True),
+            (total - 1, longest, False),
+            (total, longest - 1, False),
+        ]:
+            env = {
+                **_ENV,
+                "MNEMOTRACE_DECISION_CONTEXT_WINDOW_TOKENS": str(window),
+                "MNEMOTRACE_DECISION_QUESTION_CONTEXT_TOKENS": str(single),
+            }
+            async with open_inference(env, decision=True) as clients:
+                assert clients.decision
+                assert (
+                    clients.decision.fits(state=state, questions=questions) is expected
+                )
 
     asyncio.run(exercise())

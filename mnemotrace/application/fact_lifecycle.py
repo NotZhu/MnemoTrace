@@ -8,7 +8,9 @@ from ..domain.entity import Entity
 from ..domain.fact import Fact, intervals_disjoint
 from ..domain.ids import EntityId, FactId
 from ..ports.storage import CutoffTrigger
-from .adjudication import FactComparison, FactPair, PreparedFact, Verdict
+from .fact_decision import FactComparison, Verdict
+from .fact_matching import FactPair
+from .fact_preparation import PreparedFact
 
 
 @dataclass(frozen=True)

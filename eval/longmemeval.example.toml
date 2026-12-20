@@ -26,9 +26,11 @@ base_url = "http://127.0.0.1:8000"
 key_env = "MNEMOTRACE_EVAL_API_KEY"
 version = "replace-with-image-or-commit"
 write_model = "replace-with-versioned-write-model"
+decision_model = "jev-1.16"
 embedding_model = "replace-with-versioned-embedding-model"
 # 合成示例，按服务实际美元/百万 token 价格填写，未知时保持注释。
 # write_input_usd_per_million = 1.0
 # write_output_usd_per_million = 2.0
+# decision_input_usd_per_million = 0.021
 # embedding_input_usd_per_million = 0.1
 include_source_messages = false

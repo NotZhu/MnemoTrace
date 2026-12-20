@@ -47,7 +47,6 @@ class _StreamLLM:
         system: str,
         prompt: str,
         schema: Mapping[str, object],
-        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
         return True
 

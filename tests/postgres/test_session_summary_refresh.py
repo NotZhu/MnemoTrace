@@ -37,6 +37,7 @@ from mnemotrace.ports.storage import (
 )
 from mnemotrace.runtime_settings import RuntimeSettings
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeLLM
 from .conftest import PgDatabase
 from .sample import SESSION, message, pool, run, space
@@ -182,6 +183,7 @@ def test_first_eligible_message_sets_deadline_for_all_appends_including_zero_fac
 
             model = _Model()
             remember = Remember(
+                decision=FakeDecision(),
                 space_id=scope.space.id,
                 storage=scope.storage,
                 llm=model,
@@ -272,6 +274,7 @@ def test_remember_reads_only_enabled_nonempty_summary_in_the_same_session(
             model = _Model()
             assert await scope.runner(model).run_once()
             remember = Remember(
+                decision=FakeDecision(),
                 space_id=scope.space.id,
                 storage=scope.storage,
                 llm=model,
@@ -637,7 +640,9 @@ def test_worker_consumes_persisted_summary_after_startup(
             async def open_models(
                 *args: object, **options: object
             ) -> AsyncIterator[InferenceClients]:
-                yield InferenceClients(llm=model, embedder=FakeEmbedder())
+                yield InferenceClients(
+                    decision=FakeDecision(), llm=model, embedder=FakeEmbedder()
+                )
 
             monkeypatch.setattr(worker, "open_inference", open_models)
             stopping = asyncio.Event()
@@ -682,7 +687,9 @@ def test_worker_summarizes_different_sessions_concurrently(
                 )
 
         model = ParallelModel(blocked=True)
-        clients = InferenceClients(llm=model, embedder=FakeEmbedder())
+        clients = InferenceClients(
+            decision=FakeDecision(), llm=model, embedder=FakeEmbedder()
+        )
         monkeypatch.setattr(
             worker, "open_inference", lambda *args, **kwargs: nullcontext(clients)
         )

@@ -1143,7 +1143,6 @@ class FakeLLM:
         system: str,
         prompt: str,
         schema: Mapping[str, object],
-        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
         """默认允许所有合成提示，测试可覆盖此方法模拟预算。"""
         return True

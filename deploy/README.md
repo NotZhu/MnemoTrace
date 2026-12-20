@@ -15,7 +15,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | 根目录 `.env` | 填写应用数据库账号的随机十六进制密码 `MNEMOTRACE_DB_PASSWORD`。可以用 `openssl rand -hex 32` 生成。此文件也配置控制台和 API 的宿主机端口等运行参数。 [配置模板](.env.example) |
-| `deploy/.env.models` | 配置补全和嵌入模型，可按需启用重排。API 和写入进程使用此文件配置模型服务。 [模型配置模板](.env.models.example) · [模型配置参考](../docs/reference/model-configuration.md) |
+| `deploy/.env.models` | 配置补全、决策和嵌入模型，可按需启用重排。API 和写入进程使用此文件配置模型服务。 [模型配置模板](.env.models.example) · [模型配置参考](../docs/reference/model-configuration.md) |
 
 首次部署使用空数据库卷。Compose 构建含 pgvector、PGroonga 和 Groonga 英文词干插件的 PostgreSQL 18 镜像。数据库容器创建 `mnemotrace_local` 数据库，初始化 `vector`、`btree_gist` 和 `pgroonga` 扩展，创建非超级用户 `mnemotrace_app`，将 `mnemotrace` schema 交给该账号，并清除 PostgreSQL 初始化管理员的临时口令。应用账号通过 SCRAM 登录。数据库管理员通过容器内 Unix socket 使用 peer 认证。 [数据库镜像](Dockerfile.postgres) · [初始化脚本](init-postgres.sql)
 
@@ -234,7 +234,7 @@ instance_compose run --rm migrate status
 | 控制台返回 `502` | 对照 API 端口的 `/readyz` 和 `console` 日志，确认 API 容器已就绪以及 Compose 服务名 `api` 可解析。 |
 | 迁移任务失败，或 `/readyz` 返回 `database_not_ready` | 查看 `migrate` 日志，核对 schema、`public` 中的 `vector`、`btree_gist`、`pgroonga` 扩展和迁移账本。 |
 | 正文词法索引恢复失败 | 检查 PostgreSQL 日志。由数据库管理员在维护窗口执行 `REINDEX INDEX mnemotrace.facts_text_pgroonga`，再验收中英文词法召回。 [崩溃恢复](https://pgroonga.github.io/reference/crash-safe.html) |
-| 写入返回 `write_models_unavailable`，或 `worker` 一直未就绪 | 结合 `api` 和 `worker` 日志，核对补全与嵌入配置。 [模型排查](../docs/reference/model-configuration.md#应用配置并验收) |
+| 写入返回 `write_models_unavailable`，或 `worker` 一直未就绪 | 结合 `api` 和 `worker` 日志，核对补全、决策与嵌入配置。 [模型排查](../docs/reference/model-configuration.md#应用配置并验收) |
 | API 就绪但 HTTP 验收失败 | 核对端口、验收账号密钥和模型服务调用结果，再按脚本报错的阶段查看对应日志。 |
 
 ### 恢复后台写入

@@ -129,7 +129,7 @@ async def refresh_profile(
     """请求手动刷新，已有在途刷新时复用它。"""
     try:
         status = await submit_refresh(
-            owner_id, SpaceId(space_id), configured=request.app.state.write_configured
+            owner_id, SpaceId(space_id), configured=request.app.state.profile_configured
         )
     except WriteModelsUnavailable as exc:
         raise HTTPException(503, detail="write_models_unavailable") from exc

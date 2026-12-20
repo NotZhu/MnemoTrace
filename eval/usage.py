@@ -1,6 +1,7 @@
 """定义评测 Worker 采集文件和公开写入请求的最小字段集。"""
 
-from typing import Annotated, Literal
+from enum import Enum
+from typing import Annotated, Literal, assert_never
 
 from pydantic import Field
 
@@ -35,13 +36,25 @@ class WriteIssue(Record):
     reason: str = Field(pattern=r"^[a-z0-9_]{1,80}$")
 
 
+class WriteRole(Enum):
+    """内部计量角色，事件仍以原始请求模式保存。"""
+
+    EXTRACTION = "extraction"
+    DECISION = "decision"
+    EMBEDDING = "embedding"
+
+    @property
+    def requires_output(self) -> bool:
+        return self is WriteRole.EXTRACTION
+
+
 class WriteCall(Record):
     """一次实际传输尝试。仅保留计量信息，不接收提示词或响应正文。"""
 
     operation_id: ResourceId
     attempt_id: ResourceId
     model: str = Field(min_length=1, max_length=512, pattern=r"^\S+$")
-    mode: Literal["json_schema", "json_object", "prompt", "embedding"]
+    mode: Literal["json_schema", "json_object", "prompt", "noul", "embedding"]
     prompt_tokens: _Count | None
     completion_tokens: _Count | None
     elapsed_ms: float = Field(strict=True, ge=0, allow_inf_nan=False)
@@ -61,10 +74,22 @@ class WriteCall(Record):
     ]
 
     @property
+    def role(self) -> WriteRole:
+        match self.mode:
+            case "json_schema" | "json_object" | "prompt":
+                return WriteRole.EXTRACTION
+            case "noul":
+                return WriteRole.DECISION
+            case "embedding":
+                return WriteRole.EMBEDDING
+            case _:
+                assert_never(self.mode)
+
+    @property
     def missing_usage(self) -> bool:
-        """嵌入请求仅需输入用量。"""
+        """决策与嵌入请求仅需输入用量。"""
         return self.prompt_tokens is None or (
-            self.mode != "embedding" and self.completion_tokens is None
+            self.role.requires_output and self.completion_tokens is None
         )
 
 

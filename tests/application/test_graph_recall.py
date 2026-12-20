@@ -25,6 +25,8 @@ from tests.ports.fakes import (
     FakeStorage,
 )
 
+from ..ports.decision import FakeDecision
+
 _SPACE = Space(SpaceId("graph-recall"), "owner", "合成图召回", 0.0)
 _LINK = Predicate("links_to")
 
@@ -77,6 +79,7 @@ def test_graph_recall_expands_subjects_and_returns_flat_relation_evidence() -> N
         literal = replace(seed, id=FactId("b-literal"), object=LiteralValue("发布事项"))
         await _seed(storage, (origin, bridge, target), (seed, follow, literal))
         memory = Memory(
+            decision=FakeDecision(),
             space_id=_SPACE.id,
             storage=storage,
             embedder=FakeEmbedder(),

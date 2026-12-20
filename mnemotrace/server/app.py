@@ -57,6 +57,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             open_inference(
                 settings.runtime.inference_env,
                 llm="optional",
+                decision="optional",
                 embed=embed_configured,
                 rerank=rerank_configured,
             ) as inference,
@@ -70,8 +71,11 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             app.state.reranker = inference.reranker
             app.state.llm = inference.llm
             app.state.recall_usage = recall_usage
-            app.state.write_configured = (
+            app.state.profile_configured = (
                 inference.llm is not None and inference.embedder is not None
+            )
+            app.state.write_configured = (
+                app.state.profile_configured and inference.decision is not None
             )
             operation_store: OperationAccess = PostgresOperations(
                 pool,
@@ -105,6 +109,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     app.state.read_profile = read_profile
     app.state.submit_profile_refresh = submit_profile_refresh
     app.state.write_configured = False
+    app.state.profile_configured = False
     app.state.console_origin = settings.console_origin
     app.state.check_readiness = partial(
         check_migration_readiness,

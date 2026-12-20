@@ -74,11 +74,13 @@ async def _serve(
     max_db_connections = concurrency.write + concurrency.profile + concurrency.summary
     pool = runtime_pool(settings, max_size=max_db_connections)
     async with (
-        open_inference(settings.inference_env, llm=True, embed=True) as clients,
+        open_inference(
+            settings.inference_env, llm=True, embed=True, decision=True
+        ) as clients,
         pool,
     ):
-        llm, embedder = clients.llm, clients.embedder
-        assert llm is not None and embedder is not None
+        llm, embedder, decision = clients.llm, clients.embedder, clients.decision
+        assert llm is not None and embedder is not None and decision is not None
         async with pool.connection() as conn:
             if not await migration_ledger_matches(conn, migration_checksums()):
                 raise ValueError("请先应用当前版本的 PostgreSQL 迁移")
@@ -91,6 +93,7 @@ async def _serve(
                 space_id=job.space_id,
                 storage=storage_for(job.owner_id),
                 llm=llm,
+                decision=decision,
                 embedder=embedder,
                 clock=SystemClock(),
                 ids=UuidGenerator(),

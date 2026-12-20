@@ -387,7 +387,7 @@ def test_keep_spaces_reclaims_incomplete_history_before_retry(
         assert metrics["write_coverage"]["accepted_operations"] == 2
         assert metrics["write_coverage"]["successful_messages"] == 1
         assert metrics["write_coverage"]["failed_operations"] == 1
-        assert metrics["write_and_embedding_cost_usd"] is None
+        assert metrics["total_write_cost_usd"] is None
         assert result["complete"] is True
         assert result["retained_spaces"] == [
             {

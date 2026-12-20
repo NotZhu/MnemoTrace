@@ -24,6 +24,7 @@ from mnemotrace.ports.inference import LLM, Embedder, InferenceError
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import CommitOutcomeUnknown, SpaceSession, Storage
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM, FakeStorage
 
 _SPACE = Space(SpaceId("space"), "owner", "测试空间", 10.0)
@@ -135,6 +136,7 @@ def _runner(
     return OperationRunner(
         queue,
         lambda job: Remember(
+            decision=FakeDecision(),
             space_id=job.space_id,
             storage=storage,
             llm=FakeLLM() if llm is None else llm,

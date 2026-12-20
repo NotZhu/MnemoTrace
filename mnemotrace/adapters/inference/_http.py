@@ -7,7 +7,7 @@ import re
 import socket
 import ssl
 import zlib
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -115,6 +115,26 @@ class RequestBudget:
         )
 
 
+@dataclass(frozen=True)
+class ResponsePolicy:
+    """由适配器指定成功响应的校验方式和每次传输的用量字段。"""
+
+    input_field: str = "prompt_tokens"
+    output_field: str | None = "completion_tokens"
+    unique_keys: bool = False
+    validate_success: Callable[[dict[str, object]], None] | None = None
+
+    def tokens(self, body: dict[str, object]) -> tuple[int | None, int | None]:
+        usage = body.get("usage")
+        return (
+            _usage_count(usage, self.input_field),
+            _usage_count(usage, self.output_field) if self.output_field else None,
+        )
+
+
+_DEFAULT_POLICY = ResponsePolicy()
+
+
 class InferenceHTTP:
     """为一个端点和凭据组合共享异步 HTTP 请求。
 
@@ -144,7 +164,13 @@ class InferenceHTTP:
         )
 
     async def post(
-        self, path: str, payload: dict[str, object], *, budget: RequestBudget, mode: str
+        self,
+        path: str,
+        payload: dict[str, object],
+        *,
+        budget: RequestBudget,
+        mode: str,
+        policy: ResponsePolicy = _DEFAULT_POLICY,
     ) -> dict[str, object]:
         """在给定预算内发送推理请求。
 
@@ -153,6 +179,7 @@ class InferenceHTTP:
             payload: 已装配的请求对象。
             budget: 当前补全或子批的尝试次数和时限。
             mode: 用于诊断的调用模式。
+            policy: 每次传输都应用的响应协议。
 
         Returns:
             上游返回的 JSON 对象。
@@ -165,7 +192,7 @@ class InferenceHTTP:
         while True:
             try:
                 return await self._post_once(
-                    path, payload, budget, mode, is_retry=is_retry
+                    path, payload, budget, mode, policy, is_retry=is_retry
                 )
             except _RetryableFailure as failure:
                 delay = (
@@ -184,6 +211,7 @@ class InferenceHTTP:
         payload: dict[str, object],
         budget: RequestBudget,
         mode: str,
+        policy: ResponsePolicy,
         *,
         is_retry: bool,
     ) -> dict[str, object]:
@@ -201,7 +229,8 @@ class InferenceHTTP:
                 headers["X-Client-Request-Id"] = attempt_id
             phase_timeout = min(self._connect_timeout, remaining)
             status: int | None = None
-            body: dict[str, object] | None = None
+            inputs: int | None = None
+            outputs: int | None = None
             outcome = "ok"
             try:
                 async with self._client.stream(
@@ -220,9 +249,14 @@ class InferenceHTTP:
                     raw_body = await _read_response_body(
                         response, self._max_response_bytes
                     )
-                body = _response_object(raw_body)
-                if response.is_success and body is not None:
-                    return body
+                body = _response_object(raw_body, unique_keys=policy.unique_keys)
+                if body is not None:
+                    if response.is_success and policy.validate_success is not None:
+                        policy.validate_success(body)
+                    # 失败响应也可能产生用量，每次重试分别计量。
+                    inputs, outputs = policy.tokens(body)
+                    if response.is_success:
+                        return body
 
                 outcome, http_failure = _classify_http_failure(
                     status,
@@ -248,7 +282,6 @@ class InferenceHTTP:
                 raise transport_failure from None
 
             finally:
-                usage = body.get("usage") if body is not None else None
                 _LOG.info(
                     "推理请求 model=%s mode=%s attempt=%d elapsed_ms=%.0f status=%s "
                     "outcome=%s correlation_id=%s attempt_id=%s "
@@ -261,8 +294,8 @@ class InferenceHTTP:
                     outcome,
                     correlation_id.get(),
                     attempt_id,
-                    _usage_count(usage, "prompt_tokens"),
-                    _usage_count(usage, "completion_tokens"),
+                    inputs,
+                    outputs,
                 )
 
     async def post_sse(
@@ -478,9 +511,20 @@ def _response_error(
     return InferenceRequestError(kind, status_code=response.status_code)
 
 
-def _response_object(body: bytes | bytearray) -> dict[str, object] | None:
+def _unique_object(items: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(items)
+    if len(items) != len(result):
+        raise ValueError("重复的 JSON 键")
+    return result
+
+
+def _response_object(
+    body: bytes | bytearray, *, unique_keys: bool = False
+) -> dict[str, object] | None:
     try:
-        value: object = json.loads(body)
+        value: object = json.loads(
+            body, object_pairs_hook=_unique_object if unique_keys else None
+        )
     except (ValueError, RecursionError):
         return None
     return cast(dict[str, object], value) if isinstance(value, dict) else None

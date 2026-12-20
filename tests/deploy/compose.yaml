@@ -8,6 +8,8 @@ services:
   worker:
     env_file: !reset []
     environment:
+      MNEMOTRACE_DECISION_BASE_URL: http://127.0.0.1:9/v1
+      MNEMOTRACE_DECISION_MODEL: synthetic-decision
       MNEMOTRACE_LLM_BASE_URL: http://127.0.0.1:9/v1
       MNEMOTRACE_LLM_MODEL: synthetic-chat
       MNEMOTRACE_LLM_JSON_MODE: json_schema

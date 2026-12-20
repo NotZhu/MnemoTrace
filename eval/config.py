@@ -98,6 +98,8 @@ class MemorySettings(Record):
 
     version: str = Field(min_length=1)
     write_model: str = Field(min_length=1)
+    decision_model: str = Field(min_length=1, pattern=r"^\S+$")
+    decision_input_usd_per_million: _Price | None = None
     embedding_model: str = Field(min_length=1)
     write_input_usd_per_million: _Price | None = None
     write_output_usd_per_million: _Price | None = None

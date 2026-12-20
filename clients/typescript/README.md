@@ -25,7 +25,7 @@ npm install "/path/to/mnemotrace-memory.tgz"
 
 ## 写入、召回与追溯
 
-先启动已配置补全与嵌入模型的服务，为测试账号签发 API 密钥，并为示例创建专用空间。将返回的 `token` 和 `space_id` 分别设为环境变量 `MNEMOTRACE_API_KEY` 和 `MNEMOTRACE_SPACE_ID`。 [部署快速开始](../../README.zh-CN.md#快速开始) · [创建空间](../../docs/reference/http-api.md#创建空间)
+先启动已配置补全、决策与嵌入模型的服务，为测试账号签发 API 密钥，并为示例创建专用空间。将返回的 `token` 和 `space_id` 分别设为环境变量 `MNEMOTRACE_API_KEY` 和 `MNEMOTRACE_SPACE_ID`。 [部署快速开始](../../README.zh-CN.md#快速开始) · [创建空间](../../docs/reference/http-api.md#创建空间)
 
 将以下代码保存为 `example.mjs`，在接入项目中运行 `node example.mjs`。API 密钥保存在服务端环境或凭据存储中。
 

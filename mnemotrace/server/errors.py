@@ -38,7 +38,7 @@ _DETAILS = {
     "write_erased": "该会话或写入已擦除，请使用新会话和新幂等键。",
     "idempotency_conflict": "该幂等键已用于不同的会话或消息批次。",
     "remember_queue_full": "空间的待处理任务已达上限。",
-    "write_models_unavailable": "服务未配置写入所需的补全模型和嵌入模型。",
+    "write_models_unavailable": "服务未配置该操作所需的推理模型。",
     "invalid_content_length": "Content-Length 须为非负整数。",
     "invalid_json": "请求体不是合法的 JSON。",
     "unexpected_body": "此接口不接受请求正文。",

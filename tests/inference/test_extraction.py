@@ -11,12 +11,7 @@ import httpx
 import pytest
 
 from mnemotrace.adapters.inference._http import InferenceRequestError
-from mnemotrace.application.adjudication import (
-    ComparisonCandidates,
-    build_batch_pairs,
-    compare_facts,
-    prepare_facts,
-)
+from mnemotrace.application.adjudication import compare_facts
 from mnemotrace.application.extraction import (
     EntityMention,
     SpaceUserMention,
@@ -24,6 +19,8 @@ from mnemotrace.application.extraction import (
     extract_facts,
 )
 from mnemotrace.application.fact_lifecycle import calculate_fact_writes
+from mnemotrace.application.fact_matching import ComparisonCandidates, build_batch_pairs
+from mnemotrace.application.fact_preparation import prepare_facts
 from mnemotrace.application.operations import (
     ClaimedOperation,
     OperationQueue,
@@ -44,6 +41,7 @@ from mnemotrace.ports.inference import (
 from mnemotrace.ports.queries import FactQuery
 from mnemotrace.ports.storage import CutoffTrigger
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeStorage
 from .adjudication_samples import candidate
 from .sample import CHAT_ENV, chat_response, configured_chat
@@ -459,14 +457,8 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        if "messages" in payload:
-            assert [row["number"] for row in payload["messages"]] == [1, 2]
-            return chat_response(json.dumps(extraction))
-        assert [pair["id"] for pair in payload["pairs"]] == ["1", "2"]
-        assert len(payload["facts"]) == 3
-        return chat_response(
-            '{"decisions":[{"id":"1","verdict":"duplicate"},{"id":"2","verdict":"conflict"}]}'
-        )
+        assert [row["number"] for row in payload["messages"]] == [1, 2]
+        return chat_response(json.dumps(extraction))
 
     async def exercise() -> None:
         start = datetime(2026, 11, 1, 9, tzinfo=_ZONE).timestamp()
@@ -507,7 +499,15 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
                 {old.id: old},
                 ((history.id, old.id), (ended.id, old.id)),
             )
-            comparisons = await compare_facts(llm, prepared, candidates)
+            comparisons = await compare_facts(
+                FakeDecision(
+                    lambda left, right: (
+                        "duplicate" if left == history.text else "conflict"
+                    )
+                ),
+                prepared,
+                candidates,
+            )
         writes = calculate_fact_writes(
             prepared,
             comparisons,
@@ -1171,15 +1171,9 @@ def test_remember_publishes_only_after_valid_extraction(
     outputs = iter(
         ([valid, invalid], [valid, invalid], [valid, second if corrected else invalid])
     )
-    comparison_calls = 0
+    decision = FakeDecision()
 
     def respond(request: httpx.Request) -> httpx.Response:
-        nonlocal comparison_calls
-        payload = json.loads(request.content)
-        schema = payload["response_format"]["json_schema"]["schema"]
-        if "decisions" in schema["properties"]:
-            comparison_calls += 1
-            return chat_response('{"decisions":[{"id":"1","verdict":"coexists"}]}')
         return chat_response(json.dumps({"facts": next(outputs)}))
 
     async def exercise() -> None:
@@ -1203,6 +1197,7 @@ def test_remember_publishes_only_after_valid_extraction(
         queue.claim.return_value = job
         async with configured_chat(respond) as llm:
             remember = Remember(
+                decision=decision,
                 space_id=space.id,
                 storage=storage,
                 llm=llm,
@@ -1217,13 +1212,13 @@ def test_remember_publishes_only_after_valid_extraction(
             facts = await reader.query_facts(FactQuery(), reference_time=clock.now())
 
         if corrected:
-            assert comparison_calls == 1
+            assert len(decision.batches) == 1
             queue.complete.assert_awaited_once()
             queue.record_attempt_failure.assert_not_awaited()
             assert [message.content for message in messages] == [private_input]
             assert {fact.text for fact in facts} == {valid["text"], second["text"]}
         else:
-            assert comparison_calls == 0
+            assert len(decision.batches) == 0
             queue.complete.assert_not_awaited()
             queue.record_attempt_failure.assert_awaited_once_with(
                 job, "invalid_model_output", "extraction", None

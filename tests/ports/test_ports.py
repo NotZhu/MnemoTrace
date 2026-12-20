@@ -31,7 +31,7 @@ from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
-from mnemotrace.ports.inference import LLM, Embedder
+from mnemotrace.ports.inference import LLM, DecisionModel, Embedder
 from mnemotrace.ports.queries import FactCursor, FactFilter, FactQuery
 from mnemotrace.ports.reranker import Reranker
 from mnemotrace.ports.runtime import Clock, IdGenerator
@@ -44,6 +44,7 @@ from mnemotrace.ports.storage import (
     validate_cutoff_triggers,
 )
 
+from ..ports.decision import FakeDecision
 from .fakes import (
     FakeClock,
     FakeEmbedder,
@@ -73,11 +74,14 @@ _FACT = Fact(
 )
 
 
-@pytest.mark.parametrize("missing", ["llm", "embedder"])
+@pytest.mark.parametrize("missing", ["llm", "embedder", "decision"])
 def test_memory_requires_inference_backends(missing: str) -> None:
     """装配时拒绝缺少推理端口，纯助手批次也不能绕过校验。"""
     with pytest.raises(ValueError, match="配置.+模型"):
         Memory(
+            decision=cast(DecisionModel, None)
+            if missing == "decision"
+            else FakeDecision(),
             space_id=_SPACE.id,
             storage=FakeStorage(),
             llm=cast(LLM, None) if missing == "llm" else FakeLLM(),

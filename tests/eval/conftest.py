@@ -63,6 +63,7 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
             base_url="http://127.0.0.1:8000",
             version="fixture",
             write_model="writer",
+            decision_model="decision",
             embedding_model="embedder",
         ),
     )

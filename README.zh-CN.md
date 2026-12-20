@@ -70,7 +70,8 @@ flowchart LR
     App["应用或智能体"] -->|"remember、recall"| API["HTTP API"]
     API -->|"任务、事实、证据"| DB[("PostgreSQL + pgvector")]
     Worker["写入进程"] -->|"领取任务、发布事实"| DB
-    Worker -->|"抽取、裁决"| LLM["补全模型"]
+    Worker -->|"抽取"| LLM["补全模型"]
+    Worker -->|"裁决"| Decision["Jev Noul"]
     Worker -->|"事实向量"| Embed["嵌入服务"]
     API -->|"查询向量"| Embed
     API -->|"按需重排"| Rank["重排服务"]
@@ -86,11 +87,12 @@ flowchart LR
 
 ## 快速开始
 
-以下命令从仓库根目录运行。内置部署需要 Docker Compose 2.30 或更高版本，以及一个补全端点和一个嵌入端点。
+以下命令从仓库根目录运行。内置部署需要 Docker Compose 2.30 或更高版本，以及补全、决策和嵌入端点。
 
 | 依赖                 | 说明                                           |
 | ---------------------- | ------------------------------------------------ |
 | Docker Compose 2.30+ | 内置部署需要。                                 |
+| 决策端点 | 支持 Jev Noul 的 System One 端点。 |
 | 补全与嵌入端点       | OpenAI 兼容的 Chat Completions 与 Embeddings。 |
 | `uv`                 | 运行验收脚本和开发验证。                       |
 | 重排服务（可选）     | Cohere v2 兼容端点。                           |
@@ -102,7 +104,7 @@ flowchart LR
    cp deploy/.env.models.example deploy/.env.models
    ```
 
-   在 `.env` 中为 `MNEMOTRACE_DB_PASSWORD` 填写随机十六进制密码（可用 `openssl rand -hex 32` 生成）。在 `deploy/.env.models` 中填写 `MNEMOTRACE_LLM_*` 和 `MNEMOTRACE_EMBED_*`，字段说明见[模型配置参考](docs/reference/model-configuration.md)。
+   在 `.env` 中为 `MNEMOTRACE_DB_PASSWORD` 填写随机十六进制密码（可用 `openssl rand -hex 32` 生成）。在 `deploy/.env.models` 中填写 `MNEMOTRACE_LLM_*`、`MNEMOTRACE_DECISION_*` 和 `MNEMOTRACE_EMBED_*`，字段说明见[模型配置参考](docs/reference/model-configuration.md)。
 2. 启动服务并初始化本地账号。
 
    ```sh

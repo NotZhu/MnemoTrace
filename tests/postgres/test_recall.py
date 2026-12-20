@@ -23,6 +23,7 @@ from mnemotrace.ports.queries import FactFilter
 from mnemotrace.ports.storage import GraphEdge
 from tests.ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
 
+from ..ports.decision import FakeDecision
 from .conftest import PgDatabase
 from .sample import fact, message, pool, run, space
 
@@ -153,6 +154,7 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
                 )
 
             owner = Memory(
+                decision=FakeDecision(),
                 space_id=scope.id,
                 storage=storage,
                 llm=FakeLLM(),

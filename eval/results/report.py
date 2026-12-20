@@ -433,7 +433,7 @@ def _group_summary(
         else None,
         "reader_usage": group.reader.summary(config.reader),
         "judge_usage": group.judge.summary(config.judge),
-        "write_and_embedding_cost_usd": None,
+        "total_write_cost_usd": None,
     }
     if group.writes is not None:
         summary.update(group.writes.summary())

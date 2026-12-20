@@ -203,7 +203,7 @@ def test_cli_keeps_spaces_by_default(
         '[reader]\ncontext_tokens = 2000\nbase_url = "http://127.0.0.1:8001/v1"\nmodel = "reader"\n'
         '[judge]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "judge"\n'
         '[mnemotrace]\nbase_url = "http://127.0.0.1:8000"\nversion = "fixture"\n'
-        'write_model = "writer"\nembedding_model = "embedder"\n'
+        'write_model = "writer"\ndecision_model = "decision"\nembedding_model = "embedder"\n'
         'key_env = "EVAL_FIXTURE_MNEMOTRACE_KEY"\n',
         encoding="utf-8",
     )

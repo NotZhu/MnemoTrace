@@ -101,7 +101,8 @@ flowchart LR
     App["Application or agent"] -->|"remember, recall"| API["HTTP API"]
     API -->|"jobs, facts, evidence"| DB[("PostgreSQL + pgvector")]
     Worker["Write worker"] -->|"claim jobs, publish facts"| DB
-    Worker -->|"extract, adjudicate"| LLM["Completion model"]
+    Worker -->|"extract"| LLM["Completion model"]
+    Worker -->|"adjudicate"| Decision["Jev Noul"]
     Worker -->|"fact embeddings"| Embed["Embedding service"]
     API -->|"query embeddings"| Embed
     API -->|"rerank (optional)"| Rank["Rerank service"]
@@ -128,12 +129,13 @@ in the [memory engine architecture](docs/architecture/memory.md).
 ## Quickstart
 
 Run the commands below from the repository root. The bundled deployment targets
-Docker Compose 2.30 or later and needs a completion endpoint plus an embedding
-endpoint.
+Docker Compose 2.30 or later and requires completion, System One decision,
+and embedding endpoints.
 
 | Requirement | Notes |
 | --- | --- |
 | Docker Compose 2.30+ | Required by the bundled deployment. |
+| Decision endpoint | System One with Jev Noul. |
 | Completion and embedding endpoints | OpenAI-compatible Chat Completions and Embeddings. |
 | `uv` | Runs the smoke test and the development checks. |
 | Reranker (optional) | Cohere v2-compatible endpoint. |
@@ -147,7 +149,7 @@ endpoint.
    ```
 
    Set `MNEMOTRACE_DB_PASSWORD` in `.env` to a random hexadecimal value
-   (`openssl rand -hex 32` generates one). Fill in `MNEMOTRACE_LLM_*` and
+   (`openssl rand -hex 32` generates one). Fill in `MNEMOTRACE_LLM_*`, `MNEMOTRACE_DECISION_*` and
    `MNEMOTRACE_EMBED_*` in `deploy/.env.models`; see
    [Model configuration](docs/reference/model-configuration.md).
 

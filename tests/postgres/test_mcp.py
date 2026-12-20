@@ -40,6 +40,7 @@ from mnemotrace.server.mcp.settings import McpSettings
 from mnemotrace.server.mcp.tools import SessionDetailInput, _get_session
 from mnemotrace.server.settings import Settings
 
+from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder
 from .conftest import PgDatabase
 from .sample import SESSION, message, pool, resource_id, run, space
@@ -215,6 +216,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
             runner = OperationRunner(
                 PostgresOperationQueue(conn),
                 lambda job: Remember(
+                    decision=FakeDecision(),
                     space_id=job.space_id,
                     storage=PostgresStorage(conn, owner_id=job.owner_id),
                     llm=_Model(),

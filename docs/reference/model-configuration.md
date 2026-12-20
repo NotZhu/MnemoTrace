@@ -1,20 +1,29 @@
 # 模型配置参考
 
-本文说明 MnemoTrace 在线服务如何选择补全、嵌入和重排端点，以及配置变更对写入和召回的影响。使用 Compose 时，`api` 和 `worker` 从 `deploy/.env.models` 读取模型配置。字段入口见[模型配置模板](../../deploy/.env.models.example)，部署步骤见[自托管部署与运维](../../deploy/README.md)。
+本文说明 MnemoTrace 在线服务如何选择补全、决策、嵌入和重排端点，以及配置变更对写入和召回的影响。使用 Compose 时，`api` 和 `worker` 从 `deploy/.env.models` 读取模型配置。字段入口见[模型配置模板](../../deploy/.env.models.example)，部署步骤见[自托管部署与运维](../../deploy/README.md)。
 
 ## 角色与端点
 
 | 角色 | 配置前缀 | 协议与用途 |
 | --- | --- | --- |
-| 补全 | `MNEMOTRACE_LLM_` | OpenAI 兼容 Chat Completions。用于事实提取、事实裁决、画像和会话摘要。 |
+| 补全 | `MNEMOTRACE_LLM_` | OpenAI 兼容 Chat Completions。用于事实提取、画像和会话摘要。 |
+| 决策 | `MNEMOTRACE_DECISION_` | System One 的 Jev Noul，用于事实裁决。 |
 | 嵌入 | `MNEMOTRACE_EMBED_` | OpenAI 兼容 Embeddings。为事实正文和召回查询生成向量。 |
 | 重排 | `MNEMOTRACE_RERANK_` | 可选的 Cohere v2 兼容 Rerank。HTTP 召回将查询和候选事实正文交给重排服务。 |
 
-`BASE_URL` 填不含凭据、查询参数和片段的 API 路径前缀。例如，服务接受 `/v1/chat/completions` 时，补全地址填到 `/v1`。适配器在相应前缀后追加 `chat/completions`、`embeddings` 或 `rerank`。HTTPS 端点使用各角色的 `API_KEY`，模型密钥保存在配置或凭据存储中。
+`BASE_URL` 填不含凭据、查询参数和片段的 API 路径前缀。例如，服务接受 `/v1/chat/completions` 时，补全地址填到 `/v1`。适配器在相应前缀后追加 `chat/completions`、`systemone`、`embeddings` 或 `rerank`。HTTPS 端点使用各角色的 `API_KEY`，模型密钥保存在配置或凭据存储中。
 
 HTTP 端点限无密钥的本机回环地址。使用容器部署时，回环地址指向发起请求的容器。独立模型服务可配置成 `api` 和 `worker` 都能访问的 HTTPS 端点。 [端点校验](../../mnemotrace/adapters/inference/config.py) · [Compose 网络](https://docs.docker.com/compose/how-tos/networking/)
 
-写入要求补全与嵌入模型都已配置。HTTP 召回需要嵌入模型。API 检测到任意嵌入或重排前缀的变量后，就会校验对应角色的配置，包括仅设置超时时间的情况。启用时填齐必填字段，停用可选重排时移除整组重排变量。 [API 装配逻辑](../../mnemotrace/server/app.py) · [写入进程](../../mnemotrace/worker.py)
+自动写入需要补全、决策和嵌入模型。缺少决策配置时，API 拒绝新自动写入，仍允许重放已受理请求和刷新画像。Worker 启动时要求三者齐全。HTTP 召回需要嵌入模型。API 检测到任意嵌入或重排前缀的变量后，就会校验对应角色的配置，包括仅设置超时时间的情况。启用时填齐必填字段，停用可选重排时移除整组重排变量。 [API 装配逻辑](../../mnemotrace/server/app.py) · [写入进程](../../mnemotrace/worker.py)
+
+## 配置事实裁决
+
+开发模板使用 [OpenCode](https://opencode.ai/docs/console/models) 的 `jev-1.16`。设置 `MNEMOTRACE_DECISION_BASE_URL=https://opencode.ai/inference/systemone/v1`、`MNEMOTRACE_DECISION_MODEL=jev-1.16`，并将 OpenCode 密钥填入 `MNEMOTRACE_DECISION_API_KEY`。裁决请求会发送候选事实正文，可能产生费用。启用前请确认账号可用的模型、计费和数据处理条件。模型不可用时不会自动切换到其他模型。
+
+[TypeSafe 模型预算](https://docs.typesafe.ai/models)同时限制整批和单题。默认 `MNEMOTRACE_DECISION_CONTEXT_WINDOW_TOKENS=64000`，`MNEMOTRACE_DECISION_QUESTION_CONTEXT_TOKENS=32000`，后者不能超过前者。两者均包含共享事实和规则。每批请求的 `MNEMOTRACE_DECISION_TIMEOUT_SECONDS` 默认为 30 秒，含 HTTP 重试。超出剩余预算的限流交给现有任务队列，单次任务上限 180 秒，前两次可重试失败后分别等待 5 秒、10 秒，第三次仍失败则结束。重试会重新执行抽取和嵌入。
+
+升级前先验证模型配置，暂停新写入并排空旧任务，再一起切换 API 与 Worker。切换后用有重叠事实的两次写入验证裁决，单条孤立事实可能跳过决策请求。
 
 ## 选择补全的 JSON 输出模式
 
@@ -65,6 +74,6 @@ docker compose --env-file .env -f deploy/compose.yaml up --no-deps --force-recre
 | 现象 | 优先检查 |
 | --- | --- |
 | API 或 Worker 启动时提示缺少配置 | 核对已启用角色的全组变量，以及端点形态与密钥要求。 |
-| 写入返回 `write_models_unavailable` | 确认 API 同时加载了补全与嵌入配置。 |
+| 写入返回 `write_models_unavailable` | 核对 API 的补全与嵌入配置，自动写入还需决策配置。 |
 | 召回返回 `embedding_not_configured` | 确认 API 已加载嵌入配置。 |
 | 模型调用失败或返回结构无效 | 核对实际路径、补全输出模式和向量长度，再结合对应的请求 ID 与服务日志排查。 |

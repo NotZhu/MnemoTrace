@@ -45,6 +45,8 @@ from tests.ports.fakes import (
     FakeStorage,
 )
 
+from ..ports.decision import FakeDecision
+
 _SPACE = Space(SpaceId("recall"), "owner", "召回测试", 0.0)
 _SUBJECT = Entity(_SPACE.id, "合成主体")
 _RANKING_OPTIONS = ((False, False), (True, False), (False, True), (True, True))
@@ -348,6 +350,7 @@ def test_recall_boosts_after_scoring_the_bounded_rrf_pool(
             )
 
     memory = Memory(
+        decision=FakeDecision(),
         space_id=_SPACE.id,
         storage=storage,
         llm=FakeLLM(),
@@ -683,6 +686,7 @@ def test_recall_includes_vectors_at_the_configured_cosine_threshold() -> None:
         space_id=_SPACE.id, storage=storage, embedder=embedder, clock=clock
     )
     strict = Memory(
+        decision=FakeDecision(),
         space_id=_SPACE.id,
         storage=storage,
         llm=FakeLLM(),

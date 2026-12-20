@@ -30,19 +30,19 @@ from mnemotrace.adapters.postgres import session as postgres_session
 from mnemotrace.adapters.postgres.facts import FactWrite, write_fact_batch
 from mnemotrace.adapters.postgres.session import PostgresSession
 from mnemotrace.application import remember as remember_application
-from mnemotrace.application.adjudication import (
+from mnemotrace.application.fact_decision import Question, Verdict
+from mnemotrace.application.fact_matching import (
     BatchPairs,
     ComparisonCandidates,
-    PreparedFact,
-    Verdict,
     find_comparison_candidates,
 )
+from mnemotrace.application.fact_preparation import PreparedFact
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import LiteralValue, Predicate
-from mnemotrace.ports.inference import CompletionTruncated, InvalidStructuredOutput
+from mnemotrace.ports.inference import InvalidStructuredOutput
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import (
     CutoffTrigger,
@@ -51,6 +51,7 @@ from mnemotrace.ports.storage import (
     Storage,
 )
 
+from ..ports.decision import scores, text_pairs
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
 from .conftest import PgDatabase
 from .sample import fact, message, pool, run, space
@@ -105,47 +106,49 @@ class _Model(FakeLLM):
         self, *, system: str, prompt: str, schema: Mapping[str, object]
     ) -> Mapping[str, object]:
         payload = json.loads(prompt)
-        if "messages" in payload:
-            self.extraction_calls.append(payload)
-            if self.extraction_hook is not None:
-                await self.extraction_hook(len(self.extraction_calls))
-            if self.empty:
-                return {"facts": []}
-            source = payload["messages"][0]["number"]
-            return {
-                "facts": [
-                    {
-                        "subject": {"kind": "entity", "value": "星河项目"},
-                        "predicate": _PREDICATE.value,
-                        "object": {"kind": "literal", "value": "英文"},
-                        "text": _CURRENT,
-                        "valid_at_evidence": {
-                            "kind": "message_time",
-                            "source_number": source,
-                            "value": None,
-                            "days": None,
-                        },
-                        "invalid_at_evidence": None,
-                        "source_numbers": [source],
-                        "profile_groups": [],
-                        "labels": [],
-                        "sensitive": self.sensitive,
-                    }
-                ]
-            }
-        facts = {row["id"]: row["text"] for row in payload["facts"]}
-        old_texts = tuple(facts[pair["right"]] for pair in payload["pairs"])
+        self.extraction_calls.append(payload)
+        if self.extraction_hook is not None:
+            await self.extraction_hook(len(self.extraction_calls))
+        if self.empty:
+            return {"facts": []}
+        source = payload["messages"][0]["number"]
+        return {
+            "facts": [
+                {
+                    "subject": {"kind": "entity", "value": "星河项目"},
+                    "predicate": _PREDICATE.value,
+                    "object": {"kind": "literal", "value": "英文"},
+                    "text": _CURRENT,
+                    "valid_at_evidence": {
+                        "kind": "message_time",
+                        "source_number": source,
+                        "value": None,
+                        "days": None,
+                    },
+                    "invalid_at_evidence": None,
+                    "source_numbers": [source],
+                    "profile_groups": [],
+                    "labels": [],
+                    "sensitive": self.sensitive,
+                }
+            ]
+        }
+
+    def fits(
+        self, *, state: Mapping[str, object], questions: Mapping[str, str]
+    ) -> bool:
+        return True
+
+    async def decide(
+        self, *, state: Mapping[str, object], questions: Mapping[str, str]
+    ) -> Mapping[str, float]:
+        old_texts = tuple(right for _, right in text_pairs(state, questions))
         self.comparison_calls.append(old_texts)
         if self.hook is not None:
             await self.hook(len(self.comparison_calls))
         if self.invalid:
-            return {"decisions": []}
-        return {
-            "decisions": [
-                {"id": pair["id"], "verdict": self.verdicts.get(text, "coexists")}
-                for pair, text in zip(payload["pairs"], old_texts, strict=True)
-            ]
-        }
+            return {}
+        return scores([self.verdicts.get(text, "coexists") for text in old_texts])
 
 
 class _ComparisonGate:
@@ -171,9 +174,10 @@ async def _workspace(
 
 
 def _memory(
-    scope: Space, storage: Storage, model: FakeLLM, embedder: FakeEmbedder
+    scope: Space, storage: Storage, model: _Model, embedder: FakeEmbedder
 ) -> Memory:
     return Memory(
+        decision=model,
         space_id=scope.id,
         storage=storage,
         llm=model,
@@ -664,8 +668,8 @@ def test_remember_revalidates_time_and_reads_latest_sources(
 
 @pytest.mark.parametrize(
     ("budget", "error"),
-    [(8, InvalidStructuredOutput), (8, CompletionTruncated), (8, None), (100, None)],
-    ids=["missing", "truncated", "split", "merged"],
+    [(8, InvalidStructuredOutput), (8, TimeoutError), (8, None), (100, None)],
+    ids=["missing", "timeout", "split", "merged"],
 )
 def test_remember_publishes_only_after_all_comparisons_succeed(
     database: PgDatabase, budget: int, error: type[Exception] | None
@@ -673,15 +677,20 @@ def test_remember_publishes_only_after_all_comparisons_succeed(
     """合并与拆分得到相同事实，任一批失败时不提交原文或事实。"""
 
     class Model(_Model):
-        def structured_prompt_fits(
-            self,
-            *,
-            system: str,
-            prompt: str,
-            schema: Mapping[str, object],
-            expected_output: Mapping[str, object] | None = None,
+        def fits(
+            self, *, state: Mapping[str, object], questions: Mapping[str, str]
         ) -> bool:
-            return expected_output is None or len(json.loads(prompt)["pairs"]) <= budget
+            return len(questions) <= budget * len(Question)
+
+        async def decide(
+            self, *, state: Mapping[str, object], questions: Mapping[str, str]
+        ) -> Mapping[str, float]:
+            response = await super().decide(state=state, questions=questions)
+            if error is not None and len(self.comparison_calls) == 2:
+                if error is TimeoutError:
+                    raise TimeoutError
+                return {}
+            return response
 
         async def _structured_response(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
@@ -697,11 +706,6 @@ def test_remember_publishes_only_after_all_comparisons_succeed(
                         for index in range(10)
                     ]
                 }
-            # 首条事实与其余九条配对，第九对进入同一锚点的第二片。
-            if error is not None and json.loads(prompt)["pairs"][0]["id"] == "9":
-                if error is CompletionTruncated:
-                    raise CompletionTruncated("测试裁决分片被截断")
-                return {"decisions": []}
             return response
 
     async def exercise() -> None:

@@ -4,12 +4,17 @@ from dataclasses import dataclass, field
 
 from ..config import MemorySettings
 from ..contracts import EvaluationError
-from ..usage import WriteAccepted, WriteCall, WriteIssue, WriteSucceeded
+from ..usage import WriteAccepted, WriteCall, WriteIssue, WriteRole, WriteSucceeded
 from .artifacts import Event
 
 
 @dataclass
 class _Requests:
+    role: WriteRole
+    expected_model: str
+    input_price: float | None
+    output_price: float | None = None
+    operations: set[str] = field(default_factory=set)
     requests: int = 0
     missing: int = 0
     missing_inputs: int = 0
@@ -21,41 +26,37 @@ class _Requests:
     priced_requests: int = 0
     mismatched: int = 0
 
-    def add(self, call: WriteCall, expected_model: str) -> None:
+    def add(self, call: WriteCall) -> None:
+        self.operations.add(call.operation_id)
         self.requests += 1
         self.missing += int(call.missing_usage)
         self.missing_inputs += int(call.prompt_tokens is None)
         self.missing_outputs += int(call.completion_tokens is None)
         self.input_tokens += call.prompt_tokens or 0
         self.output_tokens += call.completion_tokens or 0
-        if call.model != expected_model:
+        if call.model != self.expected_model:
             self.mismatched += 1
             return
         if call.prompt_tokens is not None or (
-            call.mode != "embedding" and call.completion_tokens is not None
+            self.role.requires_output and call.completion_tokens is not None
         ):
             self.priced_requests += 1
             self.priced_inputs += call.prompt_tokens or 0
             self.priced_outputs += call.completion_tokens or 0
 
-    def summary(
-        self,
-        covered: bool,
-        input_price: float | None,
-        output_price: float | None,
-        *,
-        embedding: bool = False,
-    ) -> dict[str, int | float | None]:
+    def summary(self, covered: bool) -> dict[str, int | float | None]:
+        output_price = self.output_price if self.role.requires_output else 0.0
         cost = None
         if not self.requests and covered:
             cost = 0.0
         elif (
             self.priced_requests
-            and input_price is not None
+            and self.input_price is not None
             and output_price is not None
         ):
             cost = (
-                self.priced_inputs * input_price + self.priced_outputs * output_price
+                self.priced_inputs * self.input_price
+                + self.priced_outputs * output_price
             ) / 1_000_000
         return {
             "requests": self.requests,
@@ -64,10 +65,12 @@ class _Requests:
             "model_mismatches": self.mismatched,
             "prompt_tokens": None if self.missing_inputs else self.input_tokens,
             "completion_tokens": None
-            if embedding or self.missing_outputs
+            if not self.role.requires_output or self.missing_outputs
             else self.output_tokens,
             "measured_prompt_tokens": self.input_tokens,
-            "measured_completion_tokens": None if embedding else self.output_tokens,
+            "measured_completion_tokens": None
+            if not self.role.requires_output
+            else self.output_tokens,
             "cost_usd": cost
             if covered and not self.missing and not self.mismatched
             else None,
@@ -85,11 +88,30 @@ class WriteMetrics:
     failed: set[str] = field(default_factory=set)
     attempts: set[str] = field(default_factory=set)
     matched: set[str] = field(default_factory=set)
-    with_llm: set[str] = field(default_factory=set)
-    with_embedding: set[str] = field(default_factory=set)
     incomplete_capture: bool = False
-    writer: _Requests = field(default_factory=_Requests)
-    embedder: _Requests = field(default_factory=_Requests)
+    by_role: dict[WriteRole, _Requests] = field(init=False)
+
+    def __post_init__(self) -> None:
+        config = self.settings
+        groups = (
+            _Requests(
+                WriteRole.EXTRACTION,
+                config.write_model,
+                config.write_input_usd_per_million,
+                config.write_output_usd_per_million,
+            ),
+            _Requests(
+                WriteRole.EMBEDDING,
+                config.embedding_model,
+                config.embedding_input_usd_per_million,
+            ),
+            _Requests(
+                WriteRole.DECISION,
+                config.decision_model,
+                config.decision_input_usd_per_million,
+            ),
+        )
+        self.by_role = {group.role: group for group in groups}
 
     def add(self, event: Event) -> None:
         kind, history, value = event["kind"], event["subject"], event["value"]
@@ -109,12 +131,7 @@ class WriteMetrics:
                 raise EvaluationError("重复的写入请求记录")
             self.attempts.add(call.attempt_id)
             self.matched.add(call.operation_id)
-            if call.mode == "embedding":
-                self.with_embedding.add(call.operation_id)
-                self.embedder.add(call, self.settings.embedding_model)
-            else:
-                self.with_llm.add(call.operation_id)
-                self.writer.add(call, self.settings.write_model)
+            self.by_role[call.role].add(call)
             return
         if kind == "write_succeeded":
             success = WriteSucceeded.model_validate(value)
@@ -147,37 +164,34 @@ class WriteMetrics:
         missing_embeddings = sum(
             1
             for op, item in self.succeeded.items()
-            if item.fact_change_count and op not in self.with_embedding
+            if item.fact_change_count
+            and op not in self.by_role[WriteRole.EMBEDDING].operations
         )
         covered = (
             bool(self.accepted)
             and not self.incomplete_capture
             and not unresolved
             and len(self.matched) == len(self.accepted)
-            and self.succeeded.keys() <= self.with_llm
+            and self.succeeded.keys() <= self.by_role[WriteRole.EXTRACTION].operations
         )
-        writer = self.writer.summary(
-            covered,
-            self.settings.write_input_usd_per_million,
-            self.settings.write_output_usd_per_million,
-        )
-        embedding = self.embedder.summary(
-            covered and not missing_embeddings,
-            self.settings.embedding_input_usd_per_million,
-            0.0,
-            embedding=True,
-        )
-        total = None
-        if writer["cost_usd"] is not None and embedding["cost_usd"] is not None:
-            total = writer["cost_usd"] + embedding["cost_usd"]
+        summaries = {
+            role: group.summary(
+                covered and (role is not WriteRole.EMBEDDING or not missing_embeddings)
+            )
+            for role, group in self.by_role.items()
+        }
+        costs = [row["cost_usd"] for row in summaries.values()]
+        known = [cost for cost in costs if cost is not None]
+        total = sum(known) if len(known) == len(costs) else None
         measured = [
-            v
-            for v in (writer["measured_cost_usd"], embedding["measured_cost_usd"])
-            if v is not None
+            cost
+            for row in summaries.values()
+            if (cost := row["measured_cost_usd"]) is not None
         ]
         return {
-            "write_usage": writer,
-            "embedding_usage": embedding,
+            "write_usage": summaries[WriteRole.EXTRACTION],
+            "decision_usage": summaries[WriteRole.DECISION],
+            "embedding_usage": summaries[WriteRole.EMBEDDING],
             "write_coverage": {
                 "accepted_operations": len(self.accepted),
                 "succeeded_operations": len(self.succeeded),
@@ -186,14 +200,14 @@ class WriteMetrics:
                 "matched_operations": len(self.matched),
                 "missing_embedding_operations": missing_embeddings,
                 "successful_messages": messages,
-                "missing_usage_requests": self.writer.missing + self.embedder.missing,
+                "missing_usage_requests": sum(
+                    group.missing for group in self.by_role.values()
+                ),
                 "incomplete_capture": self.incomplete_capture,
                 "cost_complete": total is not None,
             },
-            "write_and_embedding_cost_usd": total,
-            "measured_write_and_embedding_cost_usd": sum(measured)
-            if measured
-            else None,
+            "total_write_cost_usd": total,
+            "measured_write_cost_usd": sum(measured) if measured else None,
             "write_cost_per_1000_messages_usd": total * 1000 / messages
             if total is not None and messages
             else None,

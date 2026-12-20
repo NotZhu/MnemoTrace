@@ -459,7 +459,7 @@ def test_longmemeval_report_requires_three_groups_and_macro_average(
         assert full["qa"]["accuracy"] == pytest.approx(2 / 7)
         assert full["task_averaged_accuracy"] == pytest.approx(1 / 6)
         assert full["scored_questions"] == len(cases)
-        assert full["write_and_embedding_cost_usd"] is None
+        assert full["total_write_cost_usd"] is None
         directory = store.directory
 
     monkeypatch.setattr(cli, "_RUNS", tmp_path)

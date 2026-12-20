@@ -30,6 +30,7 @@ def completed_run(
                     "include_source_messages": True,
                     "write_input_usd_per_million": 1.0,
                     "write_output_usd_per_million": 2.0,
+                    "decision_input_usd_per_million": 0.5,
                     "embedding_input_usd_per_million": 0.1,
                 }
             )
@@ -91,13 +92,13 @@ def test_import_and_recompute_write_cost_from_public_events(
     """导入不访问服务，公开包不依赖本地 Worker 文件或 SQLite。"""
     monkeypatch.setattr(httpx, "Client", lambda **_: pytest.fail("离线命令访问服务"))
     args = ["eval", "import-usage", "--run-dir", str(completed_run)]
-    for i, model in enumerate(["writer", "embedder"]):
+    for i, model in enumerate(["writer", "embedder", "decision"]):
         path = tmp_path / f"private-worker-{i}.jsonl"
         call = WriteCall(
             operation_id=OPERATION_ID,
             attempt_id=f"{i:032x}",
             model=model,
-            mode="json_object" if i == 0 else "embedding",
+            mode=("json_object", "embedding", "noul")[i],
             prompt_tokens=10,
             completion_tokens=2 if i == 0 else None,
             elapsed_ms=1,
@@ -113,13 +114,16 @@ def test_import_and_recompute_write_cost_from_public_events(
         args.extend(["--usage-file", str(path)])
     monkeypatch.setattr("sys.argv", args)
     assert cli.main() == 0
-    assert json.loads(capsys.readouterr().out)["imported"] == 2
+    assert json.loads(capsys.readouterr().out)["imported"] == 3
     local = json.loads((completed_run / "report.json").read_bytes())
-    assert local["backends"]["mnemotrace"][
-        "write_and_embedding_cost_usd"
-    ] == pytest.approx(15e-6)
+    assert local["backends"]["mnemotrace"]["total_write_cost_usd"] == pytest.approx(
+        20e-6
+    )
+    assert local["backends"]["mnemotrace"]["decision_usage"][
+        "cost_usd"
+    ] == pytest.approx(5e-6)
     assert cli.main() == 0
-    assert json.loads(capsys.readouterr().out)["duplicates"] == 2
+    assert json.loads(capsys.readouterr().out)["duplicates"] == 3
     monkeypatch.setattr("sys.argv", ["eval", "export", "--run-dir", str(completed_run)])
     assert cli.main() == 0
     bundle = Path(capsys.readouterr().out.strip().split("=", 1)[1])

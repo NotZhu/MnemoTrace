@@ -104,7 +104,23 @@ class InferenceError(RuntimeError):
 
 
 class InferenceInputTooLarge(InferenceError):
-    """完整补全输入超出模型的上下文预算。"""
+    """推理输入超出模型的上下文预算。"""
+
+
+class DecisionModel(Protocol):
+    """对共享事实中的独立布尔问题返回真值概率。"""
+
+    def fits(
+        self, *, state: Mapping[str, object], questions: Mapping[str, str]
+    ) -> bool:
+        """检查整个请求及其中任一问题是否在预算内。"""
+        ...
+
+    async def decide(
+        self, *, state: Mapping[str, object], questions: Mapping[str, str]
+    ) -> Mapping[str, float]:
+        """按问题 ID 返回完整概率，不接受部分结果。"""
+        ...
 
 
 class LLM(Protocol):
@@ -116,9 +132,8 @@ class LLM(Protocol):
         system: str,
         prompt: str,
         schema: Mapping[str, object],
-        expected_output: Mapping[str, object] | None = None,
     ) -> bool:
-        """检查含纠错预留的输入预算，并单独核对可选输出样例的预算。"""
+        """检查含纠错预留的输入预算。"""
         ...
 
     async def complete(self, *, system: str, prompt: str) -> Completion:

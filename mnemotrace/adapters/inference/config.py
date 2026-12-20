@@ -8,7 +8,7 @@ from typing import Literal, cast
 
 import httpx
 
-from ...ports.inference import LLM, Embedder
+from ...ports.inference import LLM, DecisionModel, Embedder
 from ...ports.reranker import Reranker
 from ...ports.storage import validate_embedding_dimension
 from ._http import InferenceHTTP
@@ -24,6 +24,7 @@ from .openai_chat import (
     _TokenLimitField,
 )
 from .openai_embeddings import OpenAIEmbedder, _EmbeddingOptions
+from .system_one import SystemOneDecisionModel
 
 _PREFIX = "MNEMOTRACE_"
 
@@ -43,11 +44,13 @@ class InferenceClients:
     """持有本次装配所选的推理端口。
 
     Attributes:
+        decision: 选择事实裁决角色时提供的端口。
         llm: 选择补全角色时提供的端口。
         embedder: 选择嵌入角色时提供的端口。
         reranker: 选择重排角色时提供的端口。
     """
 
+    decision: DecisionModel | None = None
     llm: LLM | None = None
     embedder: Embedder | None = None
     reranker: Reranker | None = None
@@ -58,6 +61,7 @@ async def open_inference(
     env: Mapping[str, str],
     *,
     llm: bool | Literal["optional"] = False,
+    decision: bool | Literal["optional"] = False,
     embed: bool = False,
     rerank: bool = False,
     transport_factory: Callable[[], httpx.AsyncBaseTransport] | None = None,
@@ -67,6 +71,7 @@ async def open_inference(
     Args:
         env: 部署配置的环境变量映射。
         llm: True 时必须配置补全角色，optional 时允许缺少必填项。
+        decision: 自动写入需要决策模型，optional 允许只读服务缺少配置。
         embed: 是否启用嵌入角色。
         rerank: 是否启用重排角色。
         transport_factory: 可选的 HTTP 传输工厂，便于用固定响应验证。
@@ -83,9 +88,15 @@ async def open_inference(
         if llm != "optional":
             raise
         chat = None
+    try:
+        decisions = _decision_config(env) if decision else None
+    except _MissingInferenceSetting:
+        if decision != "optional":
+            raise
+        decisions = None
     embeddings = _embedding_config(env) if embed else None
     ranking = _rerank_config(env) if rerank else None
-    if chat is None and embeddings is None and ranking is None:
+    if decisions is None and chat is None and embeddings is None and ranking is None:
         yield InferenceClients()
         return
     connect_timeout = _positive_seconds(env, "INFERENCE_CONNECT_TIMEOUT_SECONDS", 5)
@@ -149,7 +160,35 @@ async def open_inference(
                 await get_http(endpoint), model=model, timeout=timeout
             )
 
-        yield InferenceClients(llm=chat_client, embedder=embedder, reranker=reranker)
+        decision_client = None
+        if decisions is not None:
+            endpoint, model, timeout, window, question_window = decisions
+            decision_client = SystemOneDecisionModel(
+                await get_http(endpoint), model, timeout, window, question_window
+            )
+
+        yield InferenceClients(
+            decision=decision_client,
+            llm=chat_client,
+            embedder=embedder,
+            reranker=reranker,
+        )
+
+
+def _decision_config(env: Mapping[str, str]) -> tuple[_Endpoint, str, float, int, int]:
+    endpoint = _endpoint(env, "DECISION", _required(env, "DECISION_BASE_URL"))
+    model = _required(env, "DECISION_MODEL")
+    window = _positive_int(env, "DECISION_CONTEXT_WINDOW_TOKENS", 64000)
+    single = _positive_int(env, "DECISION_QUESTION_CONTEXT_TOKENS", 32000)
+    if single > window:
+        raise ValueError("MNEMOTRACE_DECISION_QUESTION_CONTEXT_TOKENS 超过请求预算")
+    return (
+        endpoint,
+        model,
+        _positive_seconds(env, "DECISION_TIMEOUT_SECONDS", 30),
+        window,
+        single,
+    )
 
 
 def _chat_config(env: Mapping[str, str]) -> tuple[_Endpoint, _ChatOptions]:
