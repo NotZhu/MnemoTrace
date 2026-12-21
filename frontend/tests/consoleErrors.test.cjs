@@ -173,6 +173,25 @@ test('总览内容区不读取空间名，展示统计与事实分类入口', ()
   assert.deepEqual(s.retries, ['useSpaceStats'])
 })
 
+test('总览近期事实加载失败时透传错误与重试处理器', () => {
+  const s = setup('Dashboard')
+  const factsCalls = []
+  s.results.useSpaceStats = { data: { current_fact_count: 2, historical_fact_count: 0, session_count: 1, message_count: 4 } }
+  s.results.useFacts = (params) => {
+    factsCalls.push(params)
+    return { isError: true, isFetching: false, error: new Error('近期事实读取失败') }
+  }
+  const highlights = s.find(n => n.type === 'DashboardHighlights')
+  assert.ok(highlights)
+  assert.equal(factsCalls.at(-1)?.limit, 4)
+  assert.equal(highlights.props.recentFactsError, '近期事实读取失败')
+  highlights.props.onRetryRecentFacts()
+  assert.deepEqual(s.retries, ['useFacts'])
+  const statCards = s.nodes().filter(n => n.type === 'StatCard')
+  assert.equal(statCards.find(n => n.props.label === '会话数').props.progress, undefined)
+  assert.equal(statCards.find(n => n.props.label === '消息总数').props.progress, undefined)
+})
+
 test('Profile 缓存读取失败提供独立重试', () => {
   const s = setup('Profile')
   s.results.useProfile = { isError: true, error: new Error('synthetic profile failure') }

@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { copy as t } from '../lib/copy'
 
@@ -147,6 +147,10 @@ const LEGEND_LEVELS = [0, 1, 2, 3, 4] as const
 export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
   const availableYears = useMemo(() => getAvailableYears(dailyCounts), [dailyCounts])
   const [selectedYear, setSelectedYear] = useState<number | null>(null)
+  const [activeDate, setActiveDate] = useState<string | null>(null)
+  const [focusedDate, setFocusedDate] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const effectiveYear =
     selectedYear !== null && availableYears.includes(selectedYear)
       ? selectedYear
@@ -156,6 +160,67 @@ export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
     () => buildActivityHeatmap(dailyCounts, effectiveYear),
     [dailyCounts, effectiveYear],
   )
+
+  const inRangeDates = useMemo(
+    () => columns.flatMap((col) => col.filter((cell) => cell.inRange).map((cell) => cell.date)),
+    [columns],
+  )
+  const effectiveFocusDate =
+    focusedDate && inRangeDates.includes(focusedDate)
+      ? focusedDate
+      : (inRangeDates[inRangeDates.length - 1] ?? null)
+
+  const focusCell = (date: string | undefined) => {
+    if (!date) return
+    setFocusedDate(date)
+    cellRefs.current.get(date)?.focus()
+  }
+
+  const handleCellKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, colIdx: number, dayIdx: number, date: string) => {
+    let targetDate: string | undefined
+    if (event.key === 'ArrowLeft') {
+      targetDate = columns[colIdx - 1]?.[dayIdx]?.inRange ? columns[colIdx - 1]![dayIdx]!.date : undefined
+    } else if (event.key === 'ArrowRight') {
+      targetDate = columns[colIdx + 1]?.[dayIdx]?.inRange ? columns[colIdx + 1]![dayIdx]!.date : undefined
+    } else if (event.key === 'ArrowUp') {
+      const idx = inRangeDates.indexOf(date)
+      targetDate = idx > 0 ? inRangeDates[idx - 1] : undefined
+    } else if (event.key === 'ArrowDown') {
+      const idx = inRangeDates.indexOf(date)
+      targetDate = idx >= 0 && idx < inRangeDates.length - 1 ? inRangeDates[idx + 1] : undefined
+    } else if (event.key === 'Home') {
+      targetDate = inRangeDates[0]
+    } else if (event.key === 'End') {
+      targetDate = inRangeDates[inRangeDates.length - 1]
+    } else {
+      return
+    }
+    event.preventDefault()
+    focusCell(targetDate)
+  }
+
+  useEffect(() => {
+    setActiveDate(null)
+    const el = scrollRef.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [effectiveYear])
+
+  useEffect(() => {
+    if (!activeDate || typeof document === 'undefined') return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('.activity-heat-cell')) setActiveDate(null)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveDate(null)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activeDate])
 
   const gridStyle = { '--heat-weeks': columns.length } as CSSProperties
 
@@ -172,54 +237,67 @@ export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
           </span>
         </div>
 
-        <div className="activity-heat-inner" style={gridStyle}>
-          <div className="activity-heat-months" aria-hidden="true">
-            {monthLabels.map((item) => (
-              <span
-                key={`${item.colIndex}-${item.month}`}
-                className="activity-heat-month"
-                style={{ gridColumnStart: item.colIndex + 1 }}
-              >
-                {t.dashboard.heatmapMonth(item.month)}
-              </span>
-            ))}
-          </div>
-
-          <div className="activity-heat-body">
-            <div className="activity-heat-weekdays" aria-hidden="true">
-              {t.dashboard.heatmapWeekdays.map((label, idx) => (
-                <span key={idx}>{label}</span>
+        <div ref={scrollRef} className="activity-heat-scroll">
+          <div className="activity-heat-inner" style={gridStyle}>
+            <div className="activity-heat-months" aria-hidden="true">
+              {monthLabels.map((item) => (
+                <span
+                  key={`${item.colIndex}-${item.month}`}
+                  className="activity-heat-month"
+                  style={{ gridColumnStart: item.colIndex + 1 }}
+                >
+                  {t.dashboard.heatmapMonth(item.month)}
+                </span>
               ))}
             </div>
 
-            <div className="activity-heat-grid" role="grid" aria-label={t.dashboard.heatmapTitle}>
-              {columns.map((col, colIdx) => {
-                const tooltipAlign =
-                  colIdx < 5 ? 'left' : colIdx >= columns.length - 5 ? 'right' : undefined
-                return (
-                  <div key={col[0]!.date} className="activity-heat-col" role="row">
-                    {col.map((cell) => {
-                      if (!cell.inRange) {
-                        return <div key={cell.date} className="activity-heat-cell-pad" aria-hidden="true" />
-                      }
-                      const label = cell.count > 0
-                        ? t.dashboard.heatmapDayActive(cell.date, cell.count)
-                        : t.dashboard.heatmapDayEmpty(cell.date)
-                      return (
-                        <div
-                          key={cell.date}
-                          role="gridcell"
-                          aria-label={label}
-                          className="activity-heat-cell"
-                          data-level={cell.level}
-                          data-tooltip={label}
-                          data-tooltip-align={tooltipAlign}
-                        />
-                      )
-                    })}
-                  </div>
-                )
-              })}
+            <div className="activity-heat-body">
+              <div className="activity-heat-weekdays" aria-hidden="true">
+                {t.dashboard.heatmapWeekdays.map((label, idx) => (
+                  <span key={idx}>{label}</span>
+                ))}
+              </div>
+
+              <div className="activity-heat-grid" role="grid" aria-label={t.dashboard.heatmapTitle}>
+                {columns.map((col, colIdx) => {
+                  const tooltipAlign =
+                    colIdx < 5 ? 'left' : colIdx >= columns.length - 5 ? 'right' : undefined
+                  return (
+                    <div key={col[0]!.date} className="activity-heat-col" role="row">
+                      {col.map((cell, dayIdx) => {
+                        if (!cell.inRange) {
+                          return <div key={cell.date} className="activity-heat-cell-pad" aria-hidden="true" />
+                        }
+                        const label = cell.count > 0
+                          ? t.dashboard.heatmapDayActive(cell.date, cell.count)
+                          : t.dashboard.heatmapDayEmpty(cell.date)
+                        return (
+                          <button
+                            key={cell.date}
+                            ref={(el) => {
+                              if (el) cellRefs.current.set(cell.date, el)
+                              else cellRefs.current.delete(cell.date)
+                            }}
+                            type="button"
+                            role="gridcell"
+                            tabIndex={cell.date === effectiveFocusDate ? 0 : -1}
+                            aria-label={label}
+                            className="activity-heat-cell"
+                            data-level={cell.level}
+                            data-tooltip={label}
+                            data-tooltip-align={tooltipAlign}
+                            data-tooltip-open={activeDate === cell.date ? 'true' : undefined}
+                            onFocus={() => setFocusedDate(cell.date)}
+                            onKeyDown={(event) => handleCellKeyDown(event, colIdx, dayIdx, cell.date)}
+                            onClick={() => setActiveDate((current) => (current === cell.date ? null : cell.date))}
+                            onBlur={() => setActiveDate((current) => (current === cell.date ? null : current))}
+                          />
+                        )
+                      })}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -235,7 +313,7 @@ export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
         </div>
       </div>
 
-      <div className="activity-year-rail" role="group" aria-label="切换年份">
+      <div className="activity-year-rail" role="group" aria-label={t.dashboard.heatmapSwitchYear}>
         {availableYears.map((year) => (
           <button
             key={year}

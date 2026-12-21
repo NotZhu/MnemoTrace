@@ -53,6 +53,7 @@ export interface FactsFilterParams {
   labels?: Category[]
   include_sensitive?: boolean
   q?: string
+  limit?: number
 }
 
 function factsScope(params: FactsFilterParams) {
@@ -74,7 +75,7 @@ export function useFacts(params: FactsFilterParams = {}) {
     enabled: !!spaceId,
     retry: false,
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api.facts({ ...params, cursor: pageParam, limit: 40 }, signal),
+    queryFn: ({ pageParam, signal }) => api.facts({ ...params, cursor: pageParam, limit: params.limit ?? 40 }, signal),
     getNextPageParam: (lastPage, _pages, _lastCursor, loadedCursors) => {
       const next = lastPage.next_cursor
       return repeatsFactCursor(next, loadedCursors) ? undefined : next ?? undefined

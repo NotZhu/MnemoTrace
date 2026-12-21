@@ -225,10 +225,14 @@
     box-shadow: 0 10px 24px -8px rgb(37 50 69 / 28%), 0 2px 6px -1px rgb(37 50 69 / 12%);
   }
   [data-tooltip]:not(:disabled):hover::after,
-  [data-tooltip]:not(:disabled):focus-visible::after {
+  [data-tooltip]:not(:disabled):focus-visible::after,
+  [data-tooltip][data-tooltip-open='true']::after {
     opacity: 1;
     transform: translate(-50%, 0);
     transition-delay: 220ms;
+  }
+  [data-tooltip][data-tooltip-open='true']::after {
+    transition-delay: 0ms;
   }
   [data-tooltip='']::after {
     display: none;
@@ -240,7 +244,8 @@
     transform: translate(0, 4px);
   }
   [data-tooltip-align='left']:not(:disabled):hover::after,
-  [data-tooltip-align='left']:not(:disabled):focus-visible::after {
+  [data-tooltip-align='left']:not(:disabled):focus-visible::after,
+  [data-tooltip-align='left'][data-tooltip-open='true']::after {
     transform: translate(0, 0);
   }
 
@@ -250,7 +255,8 @@
     transform: translate(0, 4px);
   }
   [data-tooltip-align='right']:not(:disabled):hover::after,
-  [data-tooltip-align='right']:not(:disabled):focus-visible::after {
+  [data-tooltip-align='right']:not(:disabled):focus-visible::after,
+  [data-tooltip-align='right'][data-tooltip-open='true']::after {
     transform: translate(0, 0);
   }
 
@@ -260,7 +266,8 @@
     transform: translate(-50%, -4px);
   }
   [data-tooltip-side='bottom']:not(:disabled):hover::after,
-  [data-tooltip-side='bottom']:not(:disabled):focus-visible::after {
+  [data-tooltip-side='bottom']:not(:disabled):focus-visible::after,
+  [data-tooltip-side='bottom'][data-tooltip-open='true']::after {
     transform: translate(-50%, 0);
   }
 
@@ -889,10 +896,17 @@
     --heat-3: rgb(68 82 106 / 72%);
     --heat-4: rgb(37 50 69 / 92%);
   }
+  .activity-heat-scroll {
+    overflow-x: auto;
+    padding-top: 28px;
+    margin-top: -28px;
+    padding-bottom: 4px;
+  }
   .activity-heat-inner {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 660px;
   }
   .activity-heat-months {
     display: grid;
@@ -940,12 +954,19 @@
     gap: 3px;
   }
   .activity-heat-cell {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    cursor: pointer;
     aspect-ratio: 1 / 1;
     border-radius: 3px;
     background: var(--heat-0);
     transition: box-shadow 120ms ease;
   }
-  .activity-heat-cell:hover {
+  .activity-heat-cell:hover,
+  .activity-heat-cell:focus-visible,
+  .activity-heat-cell[data-tooltip-open='true'] {
     box-shadow: 0 0 0 1.5px rgb(var(--memory-focus) / 70%);
     z-index: 2;
   }

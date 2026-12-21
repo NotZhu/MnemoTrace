@@ -87,6 +87,7 @@ export const copy = {
     heatmapMore: '多',
     heatmapDayActive: (date: string, count: number) => `${date} · ${count} 条记忆`,
     heatmapDayEmpty: (date: string) => `${date} · 无记录`,
+    heatmapSwitchYear: '切换年份',
     recentFactsTitle: '近期事实',
     recentFactsEmpty: '暂无事实记录',
     categoryDistTitle: '记忆分类',

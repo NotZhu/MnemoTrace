@@ -6,7 +6,7 @@ import { copy as t } from '../lib/copy'
 
 export default function Dashboard() {
   const stats = useSpaceStats()
-  const recentFacts = useFacts({ state: 'all' })
+  const recentFacts = useFacts({ state: 'all', limit: 4 })
   const counts = stats.data
   const firstFactsPage = recentFacts.data?.pages?.[0]
 
@@ -52,7 +52,6 @@ export default function Dashboard() {
                   ? t.dashboard.statAvgFacts(Math.round(totalFacts / counts.session_count))
                   : t.dashboard.statEmptySessions
               }
-              progress={counts.session_count > 0 ? 100 : 0}
               description={t.dashboard.descSessions}
             />
             <StatCard
@@ -63,7 +62,6 @@ export default function Dashboard() {
                   ? t.dashboard.statAvgMessages(Math.round(counts.message_count / counts.session_count))
                   : t.dashboard.statRawArchive
               }
-              progress={counts.message_count > 0 ? 100 : 0}
               description={t.dashboard.descMessages}
             />
           </div>
@@ -72,6 +70,10 @@ export default function Dashboard() {
 
           <DashboardHighlights
             recentFacts={firstFactsPage?.items ?? []}
+            recentFactsLoading={recentFacts.isLoading}
+            recentFactsError={recentFacts.isError ? recentFacts.error.message : null}
+            recentFactsRetrying={recentFacts.isFetching}
+            onRetryRecentFacts={() => { void recentFacts.refetch() }}
             labelCounts={counts.label_counts}
             serverTime={firstFactsPage?.evaluated_at}
           />

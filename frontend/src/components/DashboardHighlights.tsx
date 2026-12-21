@@ -1,6 +1,7 @@
 import { useMemo, type CSSProperties } from 'react'
-import { Link } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 
+import { ErrorState, Spinner } from './ui'
 import type { FactItem } from '../lib/api'
 import { copy as t } from '../lib/copy'
 import { factTimestamp, factValidity } from '../lib/factValidity'
@@ -54,36 +55,45 @@ export function buildCategoryDistribution(
     })
 }
 
-function formatFactDate(iso: string | null | undefined, nowMs: number = Date.now()): string {
+export function formatFactDate(iso: string | null | undefined, nowMs: number = Date.now()): string {
   if (!iso) return ''
   const parsed = Date.parse(iso)
   if (Number.isNaN(parsed)) return iso.slice(0, 10)
 
   const d = new Date(parsed)
   const now = new Date(nowMs)
-  const sameYear = d.getUTCFullYear() === now.getUTCFullYear()
-  const dayDiff = Math.floor(
-    (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-      - Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())) / 86_400_000,
+  const sameYear = d.getFullYear() === now.getFullYear()
+  const dayDiff = Math.round(
+    (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+      - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000,
   )
   if (dayDiff === 0) return '今天'
   if (dayDiff === 1) return '昨天'
-  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(d.getUTCDate()).padStart(2, '0')
-  return sameYear ? `${mm}-${dd}` : `${d.getUTCFullYear()}-${mm}-${dd}`
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return sameYear ? `${mm}/${dd}` : `${d.getFullYear()}/${mm}/${dd}`
 }
 
 interface DashboardHighlightsProps {
   recentFacts: readonly FactItem[]
+  recentFactsLoading?: boolean
+  recentFactsError?: string | null
+  recentFactsRetrying?: boolean
+  onRetryRecentFacts?: () => void
   labelCounts?: Readonly<Record<string, number>>
   serverTime?: string | null
 }
 
 export function DashboardHighlights({
   recentFacts,
+  recentFactsLoading = false,
+  recentFactsError = null,
+  recentFactsRetrying = false,
+  onRetryRecentFacts,
   labelCounts,
   serverTime,
 }: DashboardHighlightsProps) {
+  const navigate = useNavigate()
   const visibleFacts = useMemo(
     () => recentFacts.slice(0, MAX_RECENT_FACTS),
     [recentFacts],
@@ -100,14 +110,40 @@ export function DashboardHighlights({
       <div className="card flex min-h-[220px] flex-col px-[22px] py-5">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.recentFactsTitle}</h2>
+          <button
+            type="button"
+            onClick={() => navigate('/facts')}
+            className="text-xs text-ghost transition-colors hover:text-foreground"
+          >
+            {t.dashboard.categoryDistAll}
+          </button>
         </div>
 
-        {visibleFacts.length === 0 ? (
+        {recentFactsError && visibleFacts.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center py-4">
+            <ErrorState
+              message={recentFactsError}
+              isRetrying={recentFactsRetrying}
+              onRetry={onRetryRecentFacts}
+            />
+          </div>
+        ) : recentFactsLoading && visibleFacts.length === 0 ? (
+          <Spinner fullArea />
+        ) : visibleFacts.length === 0 ? (
           <div className="flex flex-1 items-center justify-center py-6 text-xs text-ghost">
             {t.dashboard.recentFactsEmpty}
           </div>
         ) : (
           <div className="flex flex-col">
+            {recentFactsError && (
+              <div className="mb-3">
+                <ErrorState
+                  message={recentFactsError}
+                  isRetrying={recentFactsRetrying}
+                  onRetry={onRetryRecentFacts}
+                />
+              </div>
+            )}
             {visibleFacts.map((fact) => {
               const validity = factValidity(fact, evaluatedAt)
               const dateText = formatFactDate(fact.created_at)
@@ -116,10 +152,7 @@ export function DashboardHighlights({
                   key={fact.fact_id}
                   className="border-b border-line/45 py-1 first:pt-0 last:border-b-0 last:pb-0"
                 >
-                  <Link
-                    to="/facts"
-                    className="-mx-2 block rounded-[10px] px-2.5 py-2 transition-colors hover:bg-selected/45"
-                  >
+                  <div className="py-2">
                     <p
                       className={`truncate text-[13.5px] leading-[1.45] text-foreground ${
                         validity === 'expired' ? 'line-through opacity-60' : ''
@@ -133,7 +166,7 @@ export function DashboardHighlights({
                     {dateText && (
                       <span className="mt-1 block text-[11.5px] tabular-nums text-ghost">{dateText}</span>
                     )}
-                  </Link>
+                  </div>
                 </div>
               )
             })}
@@ -145,12 +178,13 @@ export function DashboardHighlights({
       <div className="card flex flex-col self-start px-[22px] py-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.categoryDistTitle}</h2>
-          <Link
-            to="/facts"
+          <button
+            type="button"
+            onClick={() => navigate('/facts')}
             className="text-xs text-ghost transition-colors hover:text-foreground"
           >
             {t.dashboard.categoryDistAll}
-          </Link>
+          </button>
         </div>
 
         {categories.length === 0 ? (
