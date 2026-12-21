@@ -80,7 +80,7 @@ function setup(pageName) {
       if (name === '../store/auth') return { useAuth: selector => selector({spaceId:'synthetic-space'}) }
       if (name === '../lib/api') return { apiBaseUrl: () => 'http://synthetic', ApiError: class ApiError extends Error {} }
       if (name === '../store/preferences') {
-        const defaults = { state: 'current', categories: [], topK: 10, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false }
+        const defaults = { state: 'current', categories: [], topK: 10, sourceTopK: 0, hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false }
         return { useSpacePreference: (_page, field) => react.useState(field in defaults ? defaults[field] : false) }
       }
       if (name === '../components/Toast') return { toast: { success: text => toasts.push(text), error() {}, info() {} } }

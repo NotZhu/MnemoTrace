@@ -992,17 +992,6 @@
     50% { opacity: 1; transform: scale(1.08); }
   }
 
-  /* 日期文字单独按 ISO 格式显示；透明的原生控件保留日历选择与键盘操作。 */
-  .ask-date-input::-webkit-calendar-picker-indicator {
-    position: absolute;
-    inset: 0;
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    opacity: 0;
-    cursor: pointer;
-  }
   /* 明确的蓝灰层次让表单、列表与弹窗共用同一套表面。 */
   .card {
     @apply rounded-[20px] border border-line bg-ink-800 shadow-card;

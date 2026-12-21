@@ -47,7 +47,6 @@ export default function Ask() {
   const stickToBottom = useRef(true)
   const [topK] = useSpacePreference('ask', 'topK')
   const [sourceTopK] = useSpacePreference('ask', 'sourceTopK')
-  const [asOf] = useSpacePreference('ask', 'asOf')
   const [hideSensitive] = useSpacePreference('ask', 'hideSensitive')
   const [generateAnswer] = useSpacePreference('ask', 'generateAnswer')
   const [preferRecent] = useSpacePreference('ask', 'preferRecent')
@@ -79,7 +78,6 @@ export default function Ask() {
   const buildPayload = (q: string): AnswerRequest => ({
     query: q,
     top_k: topK,
-    as_of: asOf ? new Date(`${asOf}T23:59:59`).toISOString() : undefined,
     include_sensitive: !hideSensitive,
     prefer_recent: preferRecent,
     graph: graphEnabled ? {} : undefined,

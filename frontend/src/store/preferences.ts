@@ -16,7 +16,6 @@ export const DEFAULT_SPACE_PREFERENCES = {
   ask: {
     topK: 15,
     sourceTopK: 0,
-    asOf: '',
     hideSensitive: true,
     generateAnswer: true,
     preferRecent: false,
@@ -37,11 +36,6 @@ function record(value: unknown): Record<string, unknown> {
 function boolean(value: unknown, fallback: boolean) { return typeof value === 'boolean' ? value : fallback }
 function number(value: unknown, min: number, max: number, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback
-}
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
-function isoDate(value: unknown): string {
-  return typeof value === 'string' && ISO_DATE.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
-    ? value : ''
 }
 function nextValue<T>(value: SetStateAction<T>, previous: T): T {
   return typeof value === 'function' ? (value as (previous: T) => T)(previous) : value
@@ -71,7 +65,6 @@ function validateSpace(value: unknown): SpacePreferences {
         ? number(ask.topK, 1, 100, DEFAULT_SPACE_PREFERENCES.ask.topK)
         : DEFAULT_SPACE_PREFERENCES.ask.topK,
       sourceTopK: Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0,
-      asOf: isoDate(ask.asOf),
       hideSensitive: boolean(ask.hideSensitive, true),
       generateAnswer: boolean(ask.generateAnswer, true),
       preferRecent: boolean(ask.preferRecent, false),

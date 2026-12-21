@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { Calendar, Pencil, X } from 'lucide-react'
+import { Pencil } from 'lucide-react'
 
 import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { ConfirmDialog, Modal } from '../components/Modal'
@@ -229,7 +229,6 @@ export default function SpaceSettings() {
         </div>
       </section>
 
-      {/* 检索设置：D1 纯文字日期 + N1 极简滑块 */}
       <RetrievalSettingsSection />
 
       {/* 数据管理：零红框，柔和玫瑰红胶囊按钮 */}
@@ -410,7 +409,6 @@ function SpaceNameConfirmDialog({
 
 function RetrievalSettingsSection() {
   const [generateAnswer, setGenerateAnswer] = useSpacePreference('ask', 'generateAnswer')
-  const [asOf, setAsOf] = useSpacePreference('ask', 'asOf')
   const [topK, setTopK] = useSpacePreference('ask', 'topK')
   const [sourceTopK, setSourceTopK] = useSpacePreference('ask', 'sourceTopK')
   const [hideSensitive, setHideSensitive] = useSpacePreference('ask', 'hideSensitive')
@@ -420,7 +418,6 @@ function RetrievalSettingsSection() {
   const defaults = DEFAULT_SPACE_PREFERENCES.ask
   const hasCustomSettings = (
     generateAnswer !== defaults.generateAnswer
-    || asOf !== defaults.asOf
     || topK !== defaults.topK
     || sourceTopK !== defaults.sourceTopK
     || hideSensitive !== defaults.hideSensitive
@@ -430,7 +427,6 @@ function RetrievalSettingsSection() {
 
   const resetSettings = () => {
     setGenerateAnswer(defaults.generateAnswer)
-    setAsOf(defaults.asOf)
     setTopK(defaults.topK)
     setSourceTopK(defaults.sourceTopK)
     setHideSensitive(defaults.hideSensitive)
@@ -462,48 +458,6 @@ function RetrievalSettingsSection() {
           checked={generateAnswer}
           onChange={setGenerateAnswer}
         />
-
-        {/* D1 · 纯文字无边框日期触发器 */}
-        <div className="flex items-center justify-between gap-4 py-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-[14px] font-medium text-foreground">{t.ask.asOfControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.asOfDesc}</p>
-          </div>
-          <div className="inline-flex shrink-0 items-center gap-1">
-            <div
-              className={`relative inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-selected/55 ${
-                asOf ? 'font-medium text-foreground' : 'text-ghost hover:text-foreground'
-              }`}
-            >
-              <Calendar aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-75" />
-              <input
-                id="ask-as-of"
-                className="ask-date-input peer absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                aria-label={t.ask.asOfLabel}
-                type="date"
-                value={asOf}
-                onChange={(e) => setAsOf(e.target.value)}
-                onClick={(e) => e.currentTarget.showPicker?.()}
-              />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none whitespace-nowrap tabular-nums peer-focus-visible:underline peer-focus-visible:underline-offset-4"
-              >
-                {asOf || t.ask.asOfAny}
-              </span>
-            </div>
-            {asOf && (
-              <button
-                type="button"
-                aria-label={t.ask.clearAsOf}
-                onClick={() => setAsOf('')}
-                className="grid h-6 w-6 place-items-center rounded-md text-ghost transition hover:bg-selected hover:text-foreground"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
 
         {/* N1 · 极简滑块 + 等宽数字 */}
         <div className="flex items-center justify-between gap-4 py-4">
