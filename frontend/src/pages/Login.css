@@ -145,7 +145,12 @@
 
 .login-page .login-graph-node {
   cursor: grab;
-  touch-action: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .login-page .login-graph-node {
+    touch-action: none;
+  }
 }
 
 .login-page .login-memory-backdrop[data-dragging] .login-memory-graph,
@@ -154,18 +159,12 @@
   user-select: none;
 }
 
-.login-page .login-graph-node:focus,
-.login-page .login-graph-node:focus-visible {
-  outline: none;
-}
-
 .login-page .login-graph-hit {
   fill: transparent;
   pointer-events: all;
 }
 
-.login-page .login-graph-node:hover .login-graph-dot,
-.login-page .login-graph-node:focus-visible .login-graph-dot {
+.login-page .login-graph-node:hover .login-graph-dot {
   fill: #ffffff;
   opacity: 0.85;
 }

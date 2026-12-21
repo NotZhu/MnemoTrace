@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 
 import { nodes, edges, distances, ambientOrigins, createAmbientSignal, AMBIENT_INTERVAL_MS, AMBIENT_NODE_FADE_MS, type AmbientSignal } from './loginMemoryGraphData'
 import { nodeColors, edgeStrokes } from './loginMemoryGraphAppearance'
@@ -81,21 +81,18 @@ export function LoginMemoryGraph({
   verifying?: boolean
 } = {}) {
   const surfaceId = `login-brain-${useId().replace(/:/g, '')}`
-  const [focusNode, setFocusNode] = useState(0)
   const [wave, setWave] = useState<{ id: number; origin: number; depths: number[] } | null>(null)
   const [symphony, setSymphony] = useState<{ id: number; depths: number[]; stepMs: number; unlock: boolean } | null>(null)
   const [ambient, setAmbient] = useState<{ id: number; signal: AmbientSignal } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [hoverNode, setHoverNode] = useState(-1)
-  const [keyboardNode, setKeyboardNode] = useState(-1)
-  const highlightNode = dragging ? -1 : hoverNode >= 0 ? hoverNode : keyboardNode
+  const highlightNode = dragging ? -1 : hoverNode
   const [paused, setPaused] = useState(() => typeof document !== 'undefined' && document.hidden)
   const [reducedMotion, setReducedMotion] = useState(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const sequence = useRef(0)
   const ambientCursor = useRef(0)
   const typingCursor = useRef(0)
   const lastFeedbackId = useRef(0)
-  const nodeRefs = useRef<(SVGGElement | null)[]>([])
 
   useEffect(() => {
     if (!wave) return
@@ -176,38 +173,15 @@ export function LoginMemoryGraph({
 
   const activate = (origin: number) => {
     setAmbient(null)
-    setFocusNode(origin)
     setWave({ id: ++sequence.current, origin, depths: distances(origin) })
   }
 
   const motion = useLoginMemoryGraphMotion(BRAIN_CONTOUR, paused, reducedMotion, activate, setDragging, setHoverNode, hoverNode)
 
-  const keyboard = (event: KeyboardEvent<SVGGElement>, index: number) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      activate(index)
-      return
-    }
-    const directions: Record<string, [number, number]> = {
-      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
-    }
-    const direction = directions[event.key]
-    if (!direction) return
-    event.preventDefault()
-    const current = motion.positions[index]
-    const nearest = motion.positions.map((node, next) => {
-      const dx = node.x - current.x, dy = node.y - current.y
-      return { next, forward: dx * direction[0] + dy * direction[1], score: Math.hypot(dx, dy) + Math.abs(dx * direction[1] - dy * direction[0]) * 2 }
-    }).filter(node => node.forward > 1).sort((a, b) => a.score - b.score)[0]
-    if (nearest) {
-      setFocusNode(nearest.next)
-      nodeRefs.current[nearest.next]?.focus()
-    }
-  }
-
   return (
     <div
       className="login-memory-backdrop"
+      aria-hidden="true"
       data-paused={paused || undefined}
       data-active={Boolean(wave || symphony) || undefined}
       data-dragging={dragging || undefined}
@@ -216,7 +190,7 @@ export function LoginMemoryGraph({
       <svg
         ref={motion.svgRef}
         className="login-memory-graph" viewBox="0 0 1254 1254" fill="none"
-        role="group" aria-label={'记忆图谱。拖拽节点牵动邻居，松手回稳；悬停高亮连接，点击传递电流，双击触发全脑共振，方向键切换节点，回车激活。'}
+        aria-hidden="true"
         onDoubleClick={triggerSymphony}
         {...motion.handlers}
       >
@@ -336,16 +310,11 @@ export function LoginMemoryGraph({
           )}
           {nodes.map((node, index) => (
             <g
-              key={index} className="login-graph-node" role="button"
+              key={index} className="login-graph-node"
               data-node-index={index}
               data-linked={highlightNode >= 0 && nodes[highlightNode].neighbors.includes(index) || undefined}
-              tabIndex={focusNode === index ? 0 : -1}
-              ref={element => { nodeRefs.current[index] = element }}
-              aria-label={`记忆节点 ${index + 1}，传递电流`}
-              onFocus={() => { setFocusNode(index); setKeyboardNode(index) }} onBlur={() => setKeyboardNode(-1)}
-              onKeyDown={event => keyboard(event, index)}
             >
-              <circle className="login-graph-base-dot" cx={node.x} cy={node.y} r={node.radius} fill={nodeColors[`${node.x},${node.y}`]} aria-hidden="true" />
+              <circle className="login-graph-base-dot" cx={node.x} cy={node.y} r={node.radius} fill={nodeColors[`${node.x},${node.y}`]} />
               <circle className="login-graph-hit" cx={node.x} cy={node.y} r={24} />
               <circle className="login-graph-dot" cx={node.x} cy={node.y} r={node.radius + 1} style={{ animationDelay: `${index * -0.7}s` }} />
             </g>

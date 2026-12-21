@@ -99,6 +99,7 @@ export function useLoginMemoryGraphMotion(
     if (event.button !== 0 || drag.current || paused) return
     suppressClick.current = false
     pressStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    if (event.pointerType === 'touch') return
     const position = local(event.clientX, event.clientY)
     if (!position) return
     const index = pick(position.point, position.scale)

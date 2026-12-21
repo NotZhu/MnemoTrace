@@ -11,7 +11,7 @@ function luminance(color: string) {
 const backgroundLuminance = luminance('#12171f')
 
 const MIN_EDGE_CONTRAST = 3
-export function edgeStroke(color: string) {
+function edgeStroke(color: string) {
   const contrast = (value: string) => (luminance(value) + 0.05) / (backgroundLuminance + 0.05)
   if (contrast(color) >= MIN_EDGE_CONTRAST) return color
   const source = [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16))
