@@ -151,6 +151,9 @@ test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求
   await s.api.deleteSpace()
   assert.equal(s.requests.at(-1).body, undefined)
   assert.equal(s.requests.at(-1).headers.get('Content-Type'), null)
+
+  s.respond(async () => Response.json({ ...updated, space_id: 'b'.repeat(32) }))
+  await assert.rejects(s.api.updateSpace({ memory_decay: false }), { status: 502 })
 })
 
 function setupPage(pageName) {
@@ -285,7 +288,11 @@ function setupPage(pageName) {
       if (name === 'react') return react
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null })
       if (name === '../hooks/queries') return queries
-      if (name === '../store/auth') return { useAuth: (selector) => selector({ spaceId: selectedSpace, selectSpace: (next) => { selectedSpace = next } }) }
+      if (name === '../store/auth') return {
+        useAuth: (selector) => selector({ spaceId: selectedSpace, selectSpace: (next) => { selectedSpace = next } }),
+        currentSession: () => ({ spaceId: selectedSpace }),
+        isCurrentSession: (session) => session.spaceId === selectedSpace,
+      }
       if (name === '../store/preferences') {
         const defaults = {
           ask: { topK: 15, sourceTopK: 0, asOf: '', hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false },
@@ -356,8 +363,21 @@ function setupPage(pageName) {
   }
 }
 
-test('空间设置页面支持行内重命名、策略即时保存、清空重试复用幂等键及删除空间', () => {
+test('空间设置页面支持行内重命名、策略即时保存、清空重试复用幂等键及删除空间', async () => {
   const s = setupPage('SpaceSettings')
+  let saving
+  s.results.useUpdateSpace = () => ({
+    isPending: Boolean(saving),
+    save: (payload) => new Promise((resolve, reject) => {
+      saving = { resolve, reject }
+      s.mutations.push({ name: 'useUpdateSpace', payload })
+    }).finally(() => { saving = undefined }),
+  })
+  const settleSave = async (result, error) => {
+    if (error) saving.reject(error)
+    else saving.resolve(result)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
   // 点击铅笔进入行内重命名
   const renameBtn = s.find((n) => n.type === 'button' && n.props['aria-label'] === '重命名空间')
   assert.ok(renameBtn)
@@ -374,13 +394,28 @@ test('空间设置页面支持行内重命名、策略即时保存、清空重�
   s.find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.equal(s.mutations[0].name, 'useUpdateSpace')
   assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[0].payload)), { name: '新空间名称' })
-  s.mutations[0].callbacks.onSuccess({ ...s.results.useCurrentSpace.data, name: '新空间名称' })
+  const policyLabels = ['记忆衰减', '自动刷新画像', '生成会话摘要']
+  const policySwitches = () => s.nodes().filter(n => n.props?.role === 'switch' && policyLabels.includes(n.props['aria-label']))
+  assert.equal(policySwitches().length, 3)
+  assert(policySwitches().every(n => n.props.disabled))
+  assert.equal(nameInput().props.disabled, true)
+  await settleSave({ ...s.results.useCurrentSpace.data, name: '新空间名称' })
+  assert.deepEqual(s.toasts, ['空间设置已保存'])
 
-  // 记忆策略开关即时提交单字段变更
+  // 记忆策略开关即时提交单字段变更，成功不重复弹保存提示
   const decaySwitch = s.find((n) => n.props?.role === 'switch' && n.props['aria-label'] === '记忆衰减')
   decaySwitch.props.onClick()
   assert.equal(s.mutations[1].name, 'useUpdateSpace')
   assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[1].payload)), { memory_decay: true })
+  assert(policySwitches().every(n => n.props.disabled))
+  assert.equal(s.find((n) => n.type === 'button' && n.props['aria-label'] === '重命名空间').props.disabled, true)
+  await settleSave({ ...s.results.useCurrentSpace.data, memory_decay: true })
+  assert.deepEqual(s.toasts, ['空间设置已保存'])
+
+  s.find((n) => n.props?.role === 'switch' && n.props['aria-label'] === '自动刷新画像').props.onClick()
+  await settleSave(undefined, new Error('策略保存失败'))
+  assert.deepEqual(s.toasts, ['空间设置已保存', '策略保存失败'])
+  assert(policySwitches().every(n => !n.props.disabled))
 
   // 清空空间确认与重试复用同一幂等键
   s.find((n) => n.type === 'button' && n.props?.className === 'settings-danger-pill' && s.textOf(n) === '清空').props.onClick()

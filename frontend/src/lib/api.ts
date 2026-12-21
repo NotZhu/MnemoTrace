@@ -486,7 +486,7 @@ export const api = {
   async updateSpace(patch: SpacePatch): Promise<Space> {
     const spaceId = requireSelectedSpaceId()
     const space = await request<Space>(`/v1/spaces/${spaceId}`, { method: 'PATCH', body: json(patch) })
-    if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
+    if (!isSpaceDetail(space) || space.space_id !== spaceId) throw new ApiError(502, t.errors.invalidResponse)
     return space
   },
   async purgeSpace(idempotencyKey: string): Promise<void> {

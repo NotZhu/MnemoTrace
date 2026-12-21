@@ -13,6 +13,7 @@ import {
 } from '../hooks/queries'
 import { newMessageId, type SpacePatch } from '../lib/api'
 import { copy as t } from '../lib/copy'
+import { currentSession, isCurrentSession } from '../store/auth'
 import { DEFAULT_SPACE_PREFERENCES, useSpacePreference } from '../store/preferences'
 
 export default function SpaceSettings() {
@@ -75,15 +76,17 @@ export default function SpaceSettings() {
     )
   }
 
-  const commitPatch = (patch: SpacePatch, onDone?: () => void) => {
-    updateSpace.mutate(patch, {
-      onSuccess: (updated) => {
-        setNameDraft(updated.name)
-        onDone?.()
-        toast.success(t.spaceSettings.saved)
-      },
-      onError: (error) => toast.error(String((error as Error).message)),
-    })
+  const commitPatch = async (patch: SpacePatch, options?: { onDone?: () => void; silent?: boolean }) => {
+    const session = currentSession()
+    try {
+      const updated = await updateSpace.save(patch)
+      if (!updated || !isCurrentSession(session)) return
+      if (patch.name !== undefined) setNameDraft(updated.name)
+      options?.onDone?.()
+      if (!options?.silent) toast.success(t.spaceSettings.saved)
+    } catch (error) {
+      if (isCurrentSession(session)) toast.error((error as Error).message)
+    }
   }
 
   const startRename = () => {
@@ -102,7 +105,7 @@ export default function SpaceSettings() {
       setEditingName(false)
       return
     }
-    commitPatch({ name: trimmed }, () => setEditingName(false))
+    void commitPatch({ name: trimmed }, { onDone: () => setEditingName(false) })
   }
 
   const openPurgeDialog = () => {
@@ -183,8 +186,9 @@ export default function SpaceSettings() {
               <button
                 type="button"
                 onClick={startRename}
+                disabled={updateSpace.isPending}
                 aria-label={t.spaceSettings.renameSpace}
-                className="grid h-8 w-8 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected/60 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                className="grid h-8 w-8 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected/60 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Pencil className="h-3.5 w-3.5" />
               </button>
@@ -206,21 +210,21 @@ export default function SpaceSettings() {
             hint={t.spaceSettings.memoryDecayHint}
             checked={space.memory_decay}
             disabled={updateSpace.isPending}
-            onChange={(next) => commitPatch({ memory_decay: next })}
+            onChange={(next) => { void commitPatch({ memory_decay: next }, { silent: true }) }}
           />
           <SwitchRow
             label={t.spaceSettings.profileAutoRefreshLabel}
             hint={t.spaceSettings.profileAutoRefreshHint}
             checked={space.profile_auto_refresh}
             disabled={updateSpace.isPending}
-            onChange={(next) => commitPatch({ profile_auto_refresh: next })}
+            onChange={(next) => { void commitPatch({ profile_auto_refresh: next }, { silent: true }) }}
           />
           <SwitchRow
             label={t.spaceSettings.sessionSummaryLabel}
             hint={t.spaceSettings.sessionSummaryHint}
             checked={space.session_summary_enabled}
             disabled={updateSpace.isPending}
-            onChange={(next) => commitPatch({ session_summary_enabled: next })}
+            onChange={(next) => { void commitPatch({ session_summary_enabled: next }, { silent: true }) }}
           />
         </div>
       </section>
@@ -324,56 +328,83 @@ export default function SpaceSettings() {
         )}
       </Modal>
 
-      <ConfirmDialog
+      <SpaceNameConfirmDialog
         open={purgeOpen}
         onClose={closePurgeDialog}
         onConfirm={confirmPurge}
         title={t.spaceSettings.purgeConfirmTitle(space.name)}
-        danger
+        description={t.spaceSettings.purgeDesc}
         confirmLabel={t.spaceSettings.purgeConfirmLabel}
+        spaceName={space.name}
+        value={purgeConfirmText}
+        onChange={setPurgeConfirmText}
         loading={purgeSpace.isPending}
-        confirmDisabled={purgeConfirmText !== space.name}
-        body={
-          <div className="space-y-4">
-            <p>{t.spaceSettings.purgeDesc}</p>
-            <label className="block">
-              <span className="label">{t.spaceSettings.confirmNameLabel(space.name)}</span>
-              <input
-                className="input mt-1.5"
-                value={purgeConfirmText}
-                onChange={(event) => setPurgeConfirmText(event.target.value)}
-                placeholder={space.name}
-              />
-            </label>
-          </div>
-        }
       />
 
-      <ConfirmDialog
+      <SpaceNameConfirmDialog
         open={deleteOpen}
         onClose={closeDeleteDialog}
         onConfirm={confirmDelete}
         title={t.spaceSettings.deleteConfirmTitle(space.name)}
-        danger
+        description={t.spaceSettings.deleteDesc}
         confirmLabel={t.spaceSettings.deleteConfirmLabel}
+        spaceName={space.name}
+        value={deleteConfirmText}
+        onChange={setDeleteConfirmText}
         loading={deleteSpace.isPending}
-        confirmDisabled={deleteConfirmText !== space.name}
-        body={
-          <div className="space-y-4">
-            <p>{t.spaceSettings.deleteDesc}</p>
-            <label className="block">
-              <span className="label">{t.spaceSettings.confirmNameLabel(space.name)}</span>
-              <input
-                className="input mt-1.5"
-                value={deleteConfirmText}
-                onChange={(event) => setDeleteConfirmText(event.target.value)}
-                placeholder={space.name}
-              />
-            </label>
-          </div>
-        }
       />
     </div>
+  )
+}
+
+function SpaceNameConfirmDialog({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  description,
+  confirmLabel,
+  spaceName,
+  value,
+  onChange,
+  loading,
+}: {
+  open: boolean
+  onClose: () => void
+  onConfirm: () => void
+  title: string
+  description: string
+  confirmLabel: string
+  spaceName: string
+  value: string
+  onChange: (next: string) => void
+  loading: boolean
+}) {
+  return (
+    <ConfirmDialog
+      open={open}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      title={title}
+      danger
+      confirmLabel={confirmLabel}
+      loading={loading}
+      confirmDisabled={value !== spaceName}
+      body={
+        <div className="space-y-4">
+          <p>{description}</p>
+          <label className="block">
+            <span className="label">{t.spaceSettings.confirmNameLabel(spaceName)}</span>
+            <input
+              className="input mt-1.5"
+              value={value}
+              onChange={(event) => onChange(event.target.value)}
+              placeholder={spaceName}
+            />
+          </label>
+        </div>
+      }
+    />
   )
 }
 
@@ -427,7 +458,7 @@ function RetrievalSettingsSection() {
       <div className="divide-y divide-line/35">
         <SwitchRow
           label={t.ask.generateAnswer}
-          hint="在记忆问答中根据召回证据自动综合生成自然语言回答。"
+          hint={t.ask.generateAnswerHint}
           checked={generateAnswer}
           onChange={setGenerateAnswer}
         />
@@ -436,7 +467,7 @@ function RetrievalSettingsSection() {
         <div className="flex items-center justify-between gap-4 py-4">
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium text-foreground">{t.ask.asOfControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">指定问答检索时参考的历史时间点。</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.asOfDesc}</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-1">
             <div
@@ -478,7 +509,7 @@ function RetrievalSettingsSection() {
         <div className="flex items-center justify-between gap-4 py-4">
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium text-foreground">{t.ask.topKControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">每次检索最多返回的记忆证据条数（1–100）。</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.topKDesc}</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-3">
             <input
@@ -505,7 +536,7 @@ function RetrievalSettingsSection() {
         <div className="flex items-center justify-between gap-4 py-4">
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium text-foreground">{t.ask.sourceTopKControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">在检索结果中额外附带来源对话原文的条数（0–100）。</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.sourceTopKDesc}</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-3">
             <input
@@ -533,19 +564,19 @@ function RetrievalSettingsSection() {
 
         <SwitchRow
           label={t.ask.hideSensitive}
-          hint="问答检索时默认排除标记为敏感的记忆事实。"
+          hint={t.ask.hideSensitiveHint}
           checked={hideSensitive}
           onChange={setHideSensitive}
         />
         <SwitchRow
           label={t.ask.preferRecent}
-          hint="排序时提高近期发生或记录的记忆权重。"
+          hint={t.ask.preferRecentHint}
           checked={preferRecent}
           onChange={setPreferRecent}
         />
         <SwitchRow
           label={t.ask.graphToggle}
-          hint="结合实体关系图谱扩展间接相关的记忆证据。"
+          hint={t.ask.graphToggleHint}
           checked={graphEnabled}
           onChange={setGraphEnabled}
         />

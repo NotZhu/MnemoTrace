@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   hashKey,
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -28,7 +29,7 @@ import {
 } from '../lib/api'
 import type { Category } from '../types'
 import { copy as t } from '../lib/copy'
-import { currentSession, isCurrentSession, useAuth } from '../store/auth'
+import { currentSession, isCurrentSession, useAuth, type AuthSession } from '../store/auth'
 
 // 查询按空间标识隔离，认证周期变化时清除旧缓存。
 const ns = () => useAuth.getState().spaceId ?? 'unselected'
@@ -494,15 +495,56 @@ export function useSpaceStats() {
 
 export function useUpdateSpace() {
   const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (patch: SpacePatch) => api.updateSpace(patch),
-    onSuccess: (updated) => {
-      const session = currentSession()
-      if (session.spaceId !== updated.space_id) return
-      qc.setQueryData(['space', updated.space_id], updated)
+  const epoch = useAuth((s) => s.epoch)
+  const mutationKey = ['update-space', epoch] as const
+  const pendingSave = { mutationKey, exact: true }
+  const isPending = useIsMutating(pendingSave) > 0
+  const { mutateAsync } = useMutation({
+    mutationKey,
+    retry: false,
+    mutationFn: ({ patch, session }: { patch: SpacePatch; session: AuthSession }) => {
+      if (!isCurrentSession(session)) throw new StaleSessionError()
+      return api.updateSpace(patch)
+    },
+    onMutate: async ({ patch, session }) => {
+      const queryKey = ['space', session.spaceId] as const
+      await qc.cancelQueries({ queryKey, exact: true })
+      if (!isCurrentSession(session)) throw new StaleSessionError()
+      const previous = qc.getQueryData<Space>(queryKey)
+      if (previous) {
+        qc.setQueryData<Space>(queryKey, { ...previous, ...patch })
+      }
+      return previous
+    },
+    onError: async (error, { session }, previous) => {
+      if (!isCurrentSession(session)) return
+      const queryKey = ['space', session.spaceId] as const
+      if (previous) qc.setQueryData(queryKey, previous)
+      // 超时或服务故障可能发生在提交之后，重新读取空间以确认持久状态。
+      if (!(error instanceof ApiError) || error.status === 408 || error.status >= 500) {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey, exact: true }),
+          qc.invalidateQueries({ queryKey: ['spaces'] }),
+        ])
+      }
+    },
+    onSuccess: async (updated, { session }) => {
+      if (!isCurrentSession(session)) return
+      const queryKey = ['space', updated.space_id] as const
+      await qc.cancelQueries({ queryKey, exact: true })
+      if (!isCurrentSession(session)) return
+      qc.setQueryData(queryKey, updated)
       void qc.invalidateQueries({ queryKey: ['spaces'] })
     },
   })
+  return {
+    isPending,
+    async save(patch: SpacePatch) {
+      const session = currentSession()
+      if (session.epoch !== epoch || !session.spaceId || qc.isMutating(pendingSave)) return
+      return mutateAsync({ patch, session })
+    },
+  }
 }
 
 export function usePurgeSpace() {

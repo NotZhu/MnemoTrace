@@ -16,7 +16,7 @@ const source = esbuild.buildSync({
       export { useQueryErrors } from './store/queryErrors'
       export { api } from './lib/api'
       export { StaleSessionError } from './lib/api'
-      export { useFacts, useFactSources, useDeleteFact } from './hooks/queries'
+      export { useFacts, useFactSources, useDeleteFact, useCurrentSpace, useUpdateSpace } from './hooks/queries'
       export { GlobalErrorBanner } from './components/GlobalErrorBanner'
     `,
     resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx',
@@ -66,7 +66,12 @@ function setup(savedErrors = null, hooks = {}, browser = {}) {
       if (name === '@tanstack/react-query') return {
         ...reactQuery,
         useQueryClient: () => runtime.queryClient,
-        useMutation: options => options,
+        useIsMutating: filters => runtime.queryClient.isMutating(filters),
+        useMutation: options => {
+          if (options.mutationKey?.[0] !== 'update-space') return options
+          const observer = new reactQuery.MutationObserver(runtime.queryClient, options)
+          return { mutateAsync: observer.mutate }
+        },
         useQuery: options => {
           if (!observedQuery) return options
           observedQuery.setOptions(options)
@@ -81,7 +86,7 @@ function setup(savedErrors = null, hooks = {}, browser = {}) {
       return require(name)
     },
     fetch: async (url, init) => {
-      const request = { url, signal: init.signal, sessionId: new Headers(init.headers).get('X-MnemoTrace-Console-Session') }
+      const request = { url, method: init.method ?? 'GET', signal: init.signal, sessionId: new Headers(init.headers).get('X-MnemoTrace-Console-Session') }
       requests.push(request)
       return handler(request)
     },
@@ -99,6 +104,52 @@ function setup(savedErrors = null, hooks = {}, browser = {}) {
     cleanup: () => runtime.queryClient.clear(),
   }
 }
+
+test('空间设置在一次提交期间拒绝重复请求，失败后核对持久状态', async t => {
+  for (const committed of [false, true]) {
+    await t.test(committed ? '响应丢失但服务端已保存' : '服务端明确拒绝保存', async () => {
+      const s = setup()
+      s.login(spaceA)
+      const key = ['space', spaceA]
+      const original = {
+        space_id: spaceA, name: '合成空间', created_at: '2026-12-05T08:00:00Z',
+        memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
+      }
+      const persisted = { ...original, memory_decay: committed }
+      s.queryClient.setQueryData(key, original)
+      const observer = new reactQuery.QueryObserver(s.queryClient, s.useCurrentSpace())
+      const unsubscribe = observer.subscribe(() => {})
+      let finishPatch
+      const patchResult = new Promise(resolve => { finishPatch = resolve })
+      s.respond(async ({ method }) => {
+        if (method === 'GET') return response(persisted)
+        await patchResult
+        if (committed) throw new TypeError('合成网络故障')
+        return { ok: false, status: 422, json: async () => ({ detail: '合成校验失败' }) }
+      })
+      try {
+        const first = s.useUpdateSpace().save({ memory_decay: true })
+        const failed = assert.rejects(first, committed ? /合成网络故障/ : /合成校验失败/)
+        assert.equal(await s.useUpdateSpace().save({ memory_decay: false }), undefined)
+        assert.equal(await s.useUpdateSpace().save({ profile_auto_refresh: true }), undefined)
+        await turn()
+        assert.equal(s.useUpdateSpace().isPending, true)
+        assert.equal(s.queryClient.getQueryData(key).memory_decay, true)
+        assert.deepEqual(s.requests.map(r => r.method), ['PATCH'])
+
+        finishPatch()
+        await failed
+        assert.equal(s.useUpdateSpace().isPending, false)
+        assert.deepEqual(s.requests.map(r => r.method), committed ? ['PATCH', 'GET'] : ['PATCH'])
+        assert.deepEqual(s.queryClient.getQueryData(key), persisted)
+      } finally {
+        finishPatch()
+        unsubscribe()
+        s.cleanup()
+      }
+    })
+  }
+})
 
 function deletion(t, reducedMotion = false) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
