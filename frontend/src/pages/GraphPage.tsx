@@ -8,7 +8,7 @@ import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
 import { DEFAULT_SPACE_PREFERENCES, usePreferences, useSpacePreference } from '../store/preferences'
 import { copy as t } from '../lib/copy'
-import { formatDateTime } from '../lib/format'
+import { formatDate, splitStamp } from '../lib/format'
 import { visibleGraph } from '../lib/graphVisibility'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { EntityType, GraphData } from '../types'
@@ -532,7 +532,7 @@ export default function GraphPage() {
                     {t.graph.entityTypes[selected.type]} · {t.graph.edgeCount(related.length)}
                   </span>
                   <span>
-                    {t.graph.createdAt} {formatDateTime(selected.createdAt)}
+                    {t.graph.createdAt} {formatDate(selected.createdAt)}
                   </span>
                 </div>
               </div>
@@ -590,9 +590,9 @@ export default function GraphPage() {
                           </div>
                         )}
                         <div className="mt-1.5 text-right text-[11px] tabular-nums text-ghost/75">
-                          {e.valid_at_h}
+                          {splitStamp(e.valid_at_h).date}
                           {e.status === 'future' && ` · ${t.graph.legendFuture}`}
-                          {e.status === 'history' && ` · ${t.graph.legendOld}${e.invalid_at_h ? ` ${e.invalid_at_h}` : ''}`}
+                          {e.status === 'history' && ` · ${t.graph.legendOld}${e.invalid_at_h ? ` ${splitStamp(e.invalid_at_h).date}` : ''}`}
                         </div>
                       </li>
                     )
