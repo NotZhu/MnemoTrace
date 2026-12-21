@@ -175,7 +175,11 @@ export function DashboardHighlights({
       </div>
 
       {/* 右卡：记忆分类分布 */}
-      <div className="card flex flex-col self-start px-[22px] py-5">
+      <div
+        className={`card flex flex-col px-[22px] py-5 ${
+          categories.length === 0 ? 'min-h-[220px]' : 'self-start'
+        }`}
+      >
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.categoryDistTitle}</h2>
           <button
