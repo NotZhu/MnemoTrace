@@ -97,7 +97,7 @@ test('两套主题的正文、辅助文字及状态文本在对应表面上具�
   const blocks = [css.match(/:root \{([\s\S]*?)\n  \}/)[1], css.match(/:root\[data-theme='light'\] \{([\s\S]*?)\n  \}/)[1]]
   for (const [index, block] of blocks.entries()) {
     const colors = Object.fromEntries([...block.matchAll(/--memory-([\w-]+): (\d+) (\d+) (\d+);/g)].map(m=>[m[1],m.slice(2).map(Number)]))
-    for (const foreground of ['text','muted','accent','slate-100','slate-200','slate-300']) {
+    for (const foreground of ['text','muted','accent','slate-300']) {
       for (const surface of ['background','surface','field']) {
         assert(contrast(colors[foreground],colors[surface]) >= 4.5, `${index}:${foreground}/${surface}`)
       }

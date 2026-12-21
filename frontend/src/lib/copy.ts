@@ -3,38 +3,20 @@ import type { ProfileSection } from '../types'
 export const copy = {
   meta: {
     brand: 'MnemoTrace',
-    brandZh: '忆痕',
     title: 'MnemoTrace',
   },
 
   theme: {
-    switchToLight: '切换到浅色模式',
-    switchToDark: '切换到深色模式',
+    darkMode: '深色模式',
   },
 
   common: {
-    save: '保存',
     cancel: '取消',
+    close: '关闭',
     confirm: '确认',
     delete: '删除',
-    edit: '编辑',
-    add: '加',
-    copy: '复制',
-    copied: '已复制',
-    copyFailed: '复制失败',
-    show: '显示',
-    hide: '隐藏',
-    loadMore: '加载更多',
+    retry: '重试',
     showLess: '收起',
-    details: '详情',
-    none: '（暂无）',
-    remember: '记住',
-    saveNewMemory: '存一条新记忆',
-    mine: '手动添加',
-    updated: '更新',
-    superseded: '已被替代',
-    toastDegraded: '已存为原始记忆（抽取暂时降级）',
-    toastRemembered: (n: number) => `已记住，抽取出 ${n} 条新事实`,
   },
 
   nav: {
@@ -51,7 +33,14 @@ export const copy = {
   },
 
   topbar: {
+    openNav: '打开导航',
     logout: '退出',
+    loggingOut: '正在退出…',
+    logoutFailed: '暂时无法确认退出，请重试。',
+  },
+
+  session: {
+    unavailable: '暂时无法确认登录状态，请重试。',
   },
 
   login: {
@@ -68,7 +57,6 @@ export const copy = {
     invalidKey: 'API Key 无效或已撤销。',
     invalidOrigin: '登录地址不匹配，请使用配置的控制台地址。',
     verificationUnavailable: '暂时无法验证 API Key，请检查服务连接后重试。',
-    footer: '记忆保存在你部署的服务器上。',
     keyPrompt: '请使用此实例签发的 API Key 登录。',
     serviceChecking: '正在检查服务状态…',
     serviceUnavailable: '服务暂未就绪，请检查服务连接。',
@@ -264,6 +252,7 @@ export const copy = {
     renameSpace: '重命名空间',
     switchSpace: '切换空间',
     nameLabel: '空间名称',
+    enterSpace: '进入',
     nameRequired: '请输入空间名称。',
     policiesTitle: '记忆策略',
     memoryDecayLabel: '记忆衰减',

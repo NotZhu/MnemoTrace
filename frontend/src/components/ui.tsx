@@ -7,15 +7,35 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
 }
 
 /* ---------- Button ---------- */
-type Variant = 'primary' | 'ghost' | 'danger'
+type Variant = 'primary' | 'accent' | 'ghost' | 'subtle' | 'danger'
+type ButtonSize = 'default' | 'sm'
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant
+  size?: ButtonSize
   loading?: boolean
 }
-export function Button({ variant = 'primary', loading, className, children, disabled, ...rest }: ButtonProps) {
-  const cls = variant === 'primary' ? 'btn-primary' : variant === 'danger' ? 'btn-danger' : 'btn-ghost'
+const BUTTON_VARIANTS: Record<Variant, string> = {
+  primary: 'btn-primary',
+  accent: 'btn-accent',
+  ghost: 'btn-ghost',
+  subtle: 'btn-subtle',
+  danger: 'btn-danger',
+}
+export function Button({
+  variant = 'primary',
+  size = 'default',
+  loading,
+  className,
+  children,
+  disabled,
+  ...rest
+}: ButtonProps) {
   return (
-    <button className={cx(cls, className)} disabled={disabled || loading} {...rest}>
+    <button
+      className={cx(BUTTON_VARIANTS[variant], size === 'sm' && 'btn-sm', className)}
+      disabled={disabled || loading}
+      {...rest}
+    >
       {loading && <Loader2 className="h-4 w-4 animate-spin" />}
       {children}
     </button>
@@ -53,29 +73,6 @@ export function CardTitle({ children, hint }: { children: ReactNode; hint?: Reac
       <h3 className="text-sm font-medium tracking-wide text-foreground">{children}</h3>
       {hint && <span className="text-xs text-ghost">{hint}</span>}
     </div>
-  )
-}
-
-/* ---------- Badge ---------- */
-export function Badge({
-  children,
-  tone = 'default',
-}: {
-  children: ReactNode
-  tone?: 'default' | 'live' | 'old' | 'user' | 'cyan' | 'violet'
-}) {
-  const tones: Record<string, string> = {
-    default: 'bg-ink-700/60 text-ghost',
-    live: 'bg-brand-mint/15 text-brand-mint',
-    old: 'bg-ink-700/60 text-ghost line-through',
-    user: 'bg-brand-amber/15 text-brand-amber',
-    cyan: 'bg-brand-cyan/15 text-brand-cyan',
-    violet: 'bg-brand-violet/15 text-brand-violet',
-  }
-  return (
-    <span className={cx('inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium', tones[tone])}>
-      {children}
-    </span>
   )
 }
 
@@ -139,7 +136,7 @@ export function StatCard({
             <span className="truncate">{label}</span>
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-medium leading-none tracking-[-0.03em] tabular-nums text-slate-100">
+            <span className="text-[30px] font-medium leading-none tracking-[-0.03em] tabular-nums text-foreground">
               {value}
             </span>
             {meta && (
@@ -252,7 +249,7 @@ export function EmptyState({ title, hint, icon }: { title: string; hint?: string
       <div className="grid h-14 w-14 place-items-center rounded-2xl border border-field-line bg-icon-surface text-brand-cyan">
         <span>{icon ?? <Inbox className="h-6 w-6" />}</span>
       </div>
-      <div className="text-sm font-medium text-slate-100">{title}</div>
+      <div className="text-sm font-medium text-foreground">{title}</div>
       {hint && <div className="max-w-md text-xs leading-relaxed text-ghost">{hint}</div>}
     </div>
   )

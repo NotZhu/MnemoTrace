@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 
 import Layout from './components/Layout'
-import { Sidebar } from './components/Sidebar'
+import { readSidebarCollapsed, Sidebar } from './components/Sidebar'
 import { Button, Spinner } from './components/ui'
 import { restoreConsoleSession } from './lib/api'
 import { useAuth } from './store/auth'
@@ -36,12 +36,13 @@ export default function App() {
         </main>
       )
     }
+    const collapsed = readSidebarCollapsed()
     return (
       <div className="min-h-screen">
-        <Sidebar open={false} onClose={() => {}} />
-        <div className="flex min-h-screen flex-col lg:pl-64">
+        <Sidebar open={false} collapsed={collapsed} onClose={() => {}} />
+        <div className={`flex min-h-screen flex-col ${collapsed ? 'lg:pl-[72px]' : 'lg:pl-72'}`}>
           <header className="sticky top-0 z-20 border-b border-line bg-ink">
-            <div className="mx-auto flex h-[72px] max-w-[1600px] items-center px-4 sm:px-6 lg:px-8" />
+            <div className="mx-auto flex h-[var(--topbar-height)] max-w-[1600px] items-center px-4 sm:px-6 lg:px-8" />
           </header>
           <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
             <Spinner fullArea />
@@ -55,8 +56,8 @@ export default function App() {
     return (
       <main className="grid min-h-screen place-items-center px-4">
         <div className="space-y-4 text-center">
-          <p role="alert">暂时无法确认登录状态，请重试。</p>
-          <Button onClick={() => void restoreConsoleSession()}>重试</Button>
+          <p role="alert">{t.session.unavailable}</p>
+          <Button onClick={() => void restoreConsoleSession()}>{t.common.retry}</Button>
         </div>
       </main>
     )

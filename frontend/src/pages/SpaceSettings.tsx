@@ -285,7 +285,7 @@ export default function SpaceSettings() {
               <input
                 id={renameInputId}
                 ref={nameInputRef}
-                className="h-9 w-full rounded-[10px] border border-line/55 bg-ink-700/75 px-3 text-[13px] text-foreground outline-none"
+                className="h-9 w-full rounded-[10px] border border-line/55 bg-ink-700/75 px-3 text-base sm:text-[13px] text-foreground outline-none"
                 autoFocus
                 autoComplete="off"
                 autoCorrect="off"
@@ -300,8 +300,8 @@ export default function SpaceSettings() {
             <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
               <Button
                 type="button"
-                variant="ghost"
-                className="settings-cancel-btn !h-8 !rounded-[10px] !px-3.5 !py-0 !text-xs"
+                variant="subtle"
+                size="sm"
                 disabled={updateSpace.isPending}
                 onClick={() => {
                   setEditingName(false)
@@ -312,7 +312,8 @@ export default function SpaceSettings() {
               </Button>
               <Button
                 type="submit"
-                className="settings-primary-btn !h-8 !rounded-[10px] !px-3.5 !py-0 !text-xs"
+                variant="accent"
+                size="sm"
                 loading={updateSpace.isPending}
                 disabled={!nameDraft.trim()}
               >
@@ -489,7 +490,7 @@ function RetrievalSettingsSection() {
               aria-label={t.ask.topKLabel}
               style={{ '--slider-pct': `${(((topK - 1) / 99) * 100).toFixed(1)}%` } as CSSProperties}
               onChange={(e) => setTopK(Number(e.target.value))}
-              className="settings-slider"
+              className="range-slider w-[124px]"
             />
             <output
               id="ask-top-k"
@@ -516,7 +517,7 @@ function RetrievalSettingsSection() {
               aria-label={t.ask.sourceTopKLabel}
               style={{ '--slider-pct': `${sourceTopK}%` } as CSSProperties}
               onChange={(e) => setSourceTopK(Number(e.target.value))}
-              className="settings-slider"
+              className="range-slider w-[124px]"
             />
             <output
               id="ask-source-top-k"

@@ -17,6 +17,7 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --topbar-height: 72px;
     /* 登录与控制台共用色板，RGB 通道保留 Tailwind 的透明度修饰能力。 */
     --memory-background: 18 23 31;
     --memory-surface: 27 35 46;
@@ -32,23 +33,14 @@
     --memory-secondary: 40 53 71;
     --memory-secondary-hover: 50 66 89;
     --memory-control-border: 96 116 141;
-    --memory-switch-thumb: 237 240 245;
-    --memory-switch-thumb-border: 220 226 234;
     --memory-violet: 170 168 196;
     --memory-mint: 141 181 172;
     --memory-rose: 217 154 167;
     --memory-amber: 201 177 138;
-    --memory-edit-marker: 139 180 224;
     --memory-icon-surface: 36 46 60;
-    --memory-slate-100: 241 245 249;
-    --memory-slate-200: 226 232 240;
     --memory-slate-300: 203 213 225;
     --memory-focus: 164 190 224;
     --memory-focus-icon: 192 213 240;
-    --memory-control-hover-border: 130 152 181;
-    --memory-disabled-background: 34 44 56;
-    --memory-disabled-border: 68 83 101;
-    --memory-disabled-text: 146 159 172;
     --memory-card-shadow: 0 10px 35px rgb(8 11 16 / 12%);
     --memory-login-shadow: 0 0 0 transparent;
     --memory-scrollbar: 255 255 255;
@@ -70,23 +62,14 @@
     --memory-secondary: 231 237 246;
     --memory-secondary-hover: 219 230 244;
     --memory-control-border: 145 166 192;
-    --memory-switch-thumb: 85 109 142;
-    --memory-switch-thumb-border: 68 82 106;
     --memory-violet: 101 84 123;
     --memory-mint: 43 104 89;
     --memory-rose: 156 68 94;
     --memory-amber: 128 96 24;
-    --memory-edit-marker: 64 109 163;
     --memory-icon-surface: 228 235 246;
-    --memory-slate-100: 37 50 69;
-    --memory-slate-200: 46 60 79;
     --memory-slate-300: 65 81 103;
     --memory-focus: 85 109 142;
     --memory-focus-icon: 68 82 106;
-    --memory-control-hover-border: 96 116 141;
-    --memory-disabled-background: 232 237 244;
-    --memory-disabled-border: 178 190 207;
-    --memory-disabled-text: 108 120 139;
     --memory-card-shadow: 0 10px 35px rgb(67 87 119 / 8%);
     --memory-login-shadow:
       0 24px 64px -16px rgb(67 87 119 / 24%),
@@ -138,31 +121,26 @@
     background-color: rgb(var(--memory-secondary));
   }
 
-  .settings-textarea::-webkit-scrollbar-corner {
-    background-color: transparent;
-  }
-
-  /* 空间设置页：Apple 极简无边框样式（N1 滑块 / 柔和玫瑰红危险胶囊） */
-  .settings-slider {
+  /* 共用极简滑块样式（空间设置与关系图谱复用，宽度由调用处控制） */
+  .range-slider {
     -webkit-appearance: none;
     appearance: none;
-    width: 124px;
     height: 4px;
     border-radius: 999px;
     background: linear-gradient(
       to right,
       rgb(var(--memory-focus)) 0%,
       rgb(var(--memory-focus)) var(--slider-pct, 0%),
-      rgb(var(--memory-border) / 55%) var(--slider-pct, 0%),
-      rgb(var(--memory-border) / 55%) 100%
+      rgb(var(--memory-border) / 54%) var(--slider-pct, 0%),
+      rgb(var(--memory-border) / 54%) 100%
     );
     outline: none;
     cursor: pointer;
   }
-  .settings-slider:focus-visible {
+  .range-slider:focus-visible {
     box-shadow: 0 0 0 3px rgb(var(--memory-focus) / 28%);
   }
-  .settings-slider::-webkit-slider-thumb {
+  .range-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
     width: 14px;
@@ -173,15 +151,15 @@
     box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
     transition: transform 140ms ease;
   }
-  .settings-slider::-webkit-slider-thumb:hover {
+  .range-slider::-webkit-slider-thumb:hover {
     transform: scale(1.15);
   }
-  .settings-slider::-moz-range-track {
+  .range-slider::-moz-range-track {
     height: 4px;
     border-radius: 999px;
     background: transparent;
   }
-  .settings-slider::-moz-range-thumb {
+  .range-slider::-moz-range-thumb {
     width: 14px;
     height: 14px;
     border-radius: 50%;
@@ -190,7 +168,7 @@
     box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
     transition: transform 140ms ease;
   }
-  .settings-slider::-moz-range-thumb:hover {
+  .range-slider::-moz-range-thumb:hover {
     transform: scale(1.15);
   }
   .settings-danger-pill {
@@ -207,26 +185,6 @@
   }
   [data-theme='light'] .settings-danger-pill:hover {
     background: rgb(217 70 96 / 18%);
-  }
-  .settings-primary-btn {
-    border-color: transparent !important;
-    background: rgb(var(--memory-accent)) !important;
-    color: rgb(var(--memory-background)) !important;
-  }
-  .settings-primary-btn:hover:not(:disabled) {
-    background: rgb(var(--memory-focus)) !important;
-  }
-  [data-theme='light'] .settings-primary-btn {
-    color: #ffffff !important;
-  }
-  .settings-cancel-btn {
-    border-color: rgb(var(--memory-border) / 45%) !important;
-    background: transparent !important;
-    color: rgb(var(--memory-muted)) !important;
-  }
-  .settings-cancel-btn:hover:not(:disabled) {
-    background: rgb(var(--memory-selected) / 55%) !important;
-    color: rgb(var(--memory-text)) !important;
   }
 
   /* Apple 极简自定义 Tooltip（替代浏览器原生 title 气泡，支持 top / bottom / left 与右对齐） */
@@ -491,57 +449,6 @@
   [role='switch'][aria-checked='true'].graph-setting-switch .switch-thumb { transform: translateX(14px); }
   [role='switch'][aria-checked='true'].graph-setting-switch:active .switch-thumb { transform: translateX(12px); }
 
-  .graph-slider {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 112px;
-    height: 4px;
-    border-radius: 999px;
-    background: linear-gradient(
-      to right,
-      rgb(var(--memory-focus)) 0%,
-      rgb(var(--memory-focus)) var(--slider-pct, 0%),
-      rgb(var(--memory-border) / 52%) var(--slider-pct, 0%),
-      rgb(var(--memory-border) / 52%) 100%
-    );
-    outline: none;
-    cursor: pointer;
-  }
-  .graph-slider:focus-visible {
-    box-shadow: 0 0 0 3px rgb(var(--memory-focus) / 28%);
-  }
-  .graph-slider::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: rgb(var(--memory-surface));
-    border: 1.5px solid rgb(var(--memory-focus));
-    box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
-    transition: transform 140ms ease;
-  }
-  .graph-slider::-webkit-slider-thumb:hover {
-    transform: scale(1.15);
-  }
-  .graph-slider::-moz-range-track {
-    height: 4px;
-    border-radius: 999px;
-    background: transparent;
-  }
-  .graph-slider::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: rgb(var(--memory-surface));
-    border: 1.5px solid rgb(var(--memory-focus));
-    box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
-    transition: transform 140ms ease;
-  }
-  .graph-slider::-moz-range-thumb:hover {
-    transform: scale(1.15);
-  }
-
   .graph-reset-link {
     @apply -mr-1 -mb-0.5 mt-1.5 self-end rounded-md px-2 py-1 text-xs transition-colors;
     color: rgb(var(--memory-muted));
@@ -678,7 +585,7 @@
 
   .timeline-diff-add {
     background-color: rgb(var(--memory-mint) / 14%);
-    color: rgb(var(--memory-slate-100));
+    color: rgb(var(--memory-text));
     border-top: 1px solid rgb(var(--memory-border) / 60%);
   }
 
@@ -908,7 +815,7 @@
   }
 
   .input {
-    @apply w-full rounded-[13px] border border-field-line bg-ink-700 px-3.5 py-2.5 text-sm text-foreground
+    @apply w-full rounded-[13px] border border-field-line bg-ink-700 px-3.5 py-2.5 text-base sm:text-sm text-foreground
       placeholder:text-ghost/70 outline-none transition
       focus:border-brand-cyan;
   }
@@ -917,11 +824,33 @@
     @apply inline-flex max-w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium
       transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
   }
+  .btn-sm {
+    @apply h-8 rounded-[10px] px-3.5 py-0 text-xs;
+  }
   .btn-primary {
     @apply btn border border-control-line bg-action text-foreground hover:bg-action-hover;
   }
+  .btn-accent {
+    @apply btn border border-transparent;
+    background: rgb(var(--memory-accent));
+    color: rgb(var(--memory-background));
+  }
+  .btn-accent:hover:not(:disabled) {
+    background: rgb(var(--memory-focus));
+  }
+  [data-theme='light'] .btn-accent {
+    color: #ffffff;
+  }
   .btn-ghost {
     @apply btn border border-control-line bg-secondary text-foreground hover:bg-secondary-hover hover:border-brand-cyan;
+  }
+  .btn-subtle {
+    @apply btn bg-transparent text-ghost;
+    border: 1px solid rgb(var(--memory-border) / 45%);
+  }
+  .btn-subtle:hover:not(:disabled) {
+    background: rgb(var(--memory-selected) / 55%);
+    color: rgb(var(--memory-text));
   }
   .btn-danger {
     @apply btn border border-brand-rose/30 bg-brand-rose/10 text-brand-rose hover:bg-brand-rose/20;
@@ -938,14 +867,6 @@
     line-height: 1.05;
     letter-spacing: -0.01em;
     color: rgb(var(--memory-accent));
-  }
-  .brand-wordmark-zh {
-    font-family: 'Noto Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1.05;
-    letter-spacing: 0.26em;
-    color: rgb(var(--memory-muted));
   }
 
   .nav-selected {
@@ -1239,7 +1160,7 @@
   }
 
   .profile-pill {
-    @apply inline-flex max-w-full items-center gap-2.5 rounded-[18px] border border-line/80 bg-ink-800 px-4 py-2 text-left text-sm leading-relaxed text-slate-100;
+    @apply inline-flex max-w-full items-center gap-2.5 rounded-[18px] border border-line/80 bg-ink-800 px-4 py-2 text-left text-sm leading-relaxed text-foreground;
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 200ms ease,
       background-color 200ms ease,
@@ -1264,7 +1185,7 @@
   }
 
   .profile-refresh-btn {
-    @apply fixed right-4 top-[89px] z-30 grid h-9 w-9 shrink-0 place-items-center rounded-xl border;
+    @apply fixed right-4 top-[calc(var(--topbar-height)+1px+1rem)] z-30 grid h-9 w-9 shrink-0 place-items-center rounded-xl border;
     color: rgb(var(--memory-muted));
     background: rgb(var(--memory-surface));
     border-color: rgb(var(--memory-border) / 85%);

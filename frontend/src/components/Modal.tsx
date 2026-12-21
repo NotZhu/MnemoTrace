@@ -79,14 +79,14 @@ export function Modal({
               <button
                 type="button"
                 onClick={onClose}
-                aria-label={t.common.cancel}
+                aria-label={t.common.close}
                 className={
                   isDrawer
                     ? 'grid h-7 w-7 place-items-center rounded-full bg-ink-700/80 text-ghost transition hover:bg-selected hover:text-foreground'
                     : 'rounded-lg p-1 text-ghost transition hover:bg-selected/60 hover:text-foreground'
                 }
               >
-                <X className={isDrawer ? 'h-3.5 w-3.5' : size === 'sm' ? 'h-4 w-4' : 'h-5 w-5'} />
+                <X aria-hidden="true" className={isDrawer ? 'h-3.5 w-3.5' : size === 'sm' ? 'h-4 w-4' : 'h-5 w-5'} />
               </button>
             )}
           </div>

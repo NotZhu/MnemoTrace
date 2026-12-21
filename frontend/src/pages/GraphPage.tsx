@@ -307,7 +307,7 @@ export default function GraphPage() {
                   <span>{t.graph.labelVisibility}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="1"
                       max="6"
@@ -326,7 +326,7 @@ export default function GraphPage() {
                   <span>{t.graph.nodeSize}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="0.6"
                       max="1.8"
@@ -345,7 +345,7 @@ export default function GraphPage() {
                   <span>{t.graph.lineThickness}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="0.4"
                       max="1.6"
@@ -373,7 +373,7 @@ export default function GraphPage() {
                   <span>{t.graph.centerForce}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="0"
                       max="1"
@@ -392,7 +392,7 @@ export default function GraphPage() {
                   <span>{t.graph.repulsion}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="0.1"
                       max="2.5"
@@ -411,7 +411,7 @@ export default function GraphPage() {
                   <span>{t.graph.linkForce}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="0.1"
                       max="1"
@@ -430,7 +430,7 @@ export default function GraphPage() {
                   <span>{t.graph.linkDistance}</span>
                   <span className="inline-flex shrink-0 items-center gap-2">
                     <input
-                      className="graph-slider"
+                      className="range-slider w-[112px]"
                       type="range"
                       min="10"
                       max="160"

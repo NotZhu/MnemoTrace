@@ -2,7 +2,7 @@ import { useRef, useState, type MouseEvent } from 'react'
 import { Outlet, useMatch } from 'react-router-dom'
 
 import { GlobalErrorBanner } from './GlobalErrorBanner'
-import { Sidebar } from './Sidebar'
+import { readSidebarCollapsed, Sidebar, writeSidebarCollapsed } from './Sidebar'
 import { Topbar } from './Topbar'
 import { Toaster } from './Toast'
 import { useAuth } from '../store/auth'
@@ -10,7 +10,7 @@ import { useAuth } from '../store/auth'
 export default function Layout() {
   const epoch = useAuth((s) => s.epoch)
   const [navOpen, setNavOpen] = useState(false)
-  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(readSidebarCollapsed)
   const navTrigger = useRef<HTMLButtonElement | null>(null)
   const isGraphPage = Boolean(useMatch('/graph'))
   const isFactsPage = Boolean(useMatch('/facts'))
@@ -34,7 +34,11 @@ export default function Layout() {
         open={navOpen}
         onClose={closeNavigation}
         collapsed={navCollapsed}
-        onToggleCollapse={() => setNavCollapsed((value) => !value)}
+        onToggleCollapse={() => setNavCollapsed((value) => {
+          const next = !value
+          writeSidebarCollapsed(next)
+          return next
+        })}
       />
       <div className={`${navCollapsed ? 'lg:pl-[72px]' : 'lg:pl-72'} transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isViewportLocked ? 'flex h-full min-h-0 flex-col' : 'flex min-h-screen flex-col'}`}>
         <Topbar navOpen={navOpen} onMenu={openNavigation} />

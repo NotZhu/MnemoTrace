@@ -439,7 +439,7 @@ export default function Ask() {
 
       {isInitialState ? (
         <div className="flex flex-1 flex-col items-center justify-center px-1 pb-16">
-          <h2 className="mb-6 text-center text-2xl font-medium tracking-[-0.025em] text-slate-100">
+          <h2 className="mb-6 text-center text-2xl font-medium tracking-[-0.025em] text-foreground">
             {t.ask.welcomeTitle}
           </h2>
           {composerForm}
@@ -514,7 +514,7 @@ export default function Ask() {
                         {formatDateTime(message.sent_at ?? message.created_at)}
                       </time>
                     </div>
-                    <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-slate-100">
+                    <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-foreground">
                       {message.content}
                     </p>
                   </div>

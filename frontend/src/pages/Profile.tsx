@@ -46,7 +46,7 @@ function formatFactDate(iso: string): string {
 export function ProfileTag({ entry }: { entry: ProfileEntry }) {
   return (
     <span className="inline-flex items-center gap-2">
-      <span className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{entry.text}</span>
+      <span className="text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">{entry.text}</span>
       {entry.fact_ids.length >= 2 && (
         <span
           className="shrink-0 rounded-full bg-ink-700/70 px-1.5 py-0.5 text-[11.5px] tabular-nums text-ghost"
@@ -129,7 +129,7 @@ function ProfileEvidencePopover({
         >
           {facts.map(fact => (
             <li key={fact.fact_id} className="rounded-xl border border-line/60 bg-ink/80 px-3 py-2.5">
-              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-100">{fact.text}</p>
+              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{fact.text}</p>
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-ghost">
                 <span>{fact.source === 'manual' ? '手动添加' : '对话抽取'}</span>
                 <span>{formatFactDate(fact.valid_at ?? fact.created_at)}</span>

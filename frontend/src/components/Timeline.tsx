@@ -136,7 +136,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
                     {!sameDay ? (
                       <>
                         {stamp.day ? (
-                          <span className="block text-sm font-medium text-slate-100">
+                          <span className="block text-sm font-medium text-foreground">
                             {stamp.day}日
                           </span>
                         ) : (
@@ -170,7 +170,7 @@ export function Timeline({ items }: { items: TimelineItem[] }) {
                       <span
                         className={cx(
                           'break-words text-sm leading-relaxed',
-                          isExpired ? 'text-ghost line-through opacity-80' : 'text-slate-100',
+                          isExpired ? 'text-ghost line-through opacity-80' : 'text-foreground',
                         )}
                         data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                       >

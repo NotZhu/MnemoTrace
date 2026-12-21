@@ -389,7 +389,9 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
       './components/Layout', './components/ui', './lib/api', './store/auth', './pages/*', './ui', './BrandLogo'],
   }).outputFiles[0].text
   const Routes = () => null, Route = () => null, Navigate = () => null, Dashboard = () => null
-  const useLocation = () => ({ pathname: '/dashboard' }), useNavigate = () => () => {}
+  const useLocation = () => ({ pathname: '/dashboard' })
+  const navigated = []
+  const useNavigate = () => to => navigated.push(to)
   const BrandLogo = () => null
   let epoch = 1
   let consoleSessionId = 's1'
@@ -437,12 +439,13 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     assert.equal(redirect.props.element.props.to, '/dashboard')
     assert.equal(redirect.props.element.props.replace, true)
   }
+  let closedCount = 0
   const renderSidebar = collapsed => nodes(mod.exports.Sidebar({
-    open: false, onClose() {}, collapsed, onToggleCollapse() {},
+    open: false, onClose() { closedCount += 1 }, collapsed, onToggleCollapse() {},
   }))
   const expanded = renderSidebar(false)
   const navButtons = expanded.filter(node => node.type === 'button' && node.props?.['data-nav-to'])
-  assert.deepEqual(navButtons.map(btn => [btn.props['data-nav-to'], text(btn)]), [
+  assert.deepEqual(navButtons.map(button => [button.props['data-nav-to'], text(button)]), [
     ['/dashboard', '总览'],
     ['/facts', '事实管理'],
     ['/timeline', '时间线'],
@@ -451,6 +454,9 @@ test('已登录路由与侧栏导航按序排列，收起时保留同一 Logo �
     ['/graph', '关系图谱'],
     ['/settings', '空间设置'],
   ])
+  navButtons[1].props.onClick()
+  assert.deepEqual(navigated, ['/facts'])
+  assert.equal(closedCount, 1)
   const logoStyle = tree => {
     const logos = tree.filter(node => node.type === BrandLogo)
     assert.equal(logos.length, 1)

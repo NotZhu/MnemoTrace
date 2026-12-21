@@ -7,8 +7,6 @@ export default {
     extend: {
       colors: {
         slate: {
-          100: 'rgb(var(--memory-slate-100) / <alpha-value>)',
-          200: 'rgb(var(--memory-slate-200) / <alpha-value>)',
           300: 'rgb(var(--memory-slate-300) / <alpha-value>)',
         },
         ink: {

@@ -15,6 +15,24 @@ import type { Copy } from '../lib/copy'
 import { BrandLogo } from './BrandLogo'
 import { cx } from './ui'
 
+const SIDEBAR_COLLAPSED_KEY = 'mnemotrace.console.sidebarCollapsed'
+
+export function readSidebarCollapsed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeSidebarCollapsed(collapsed: boolean): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0')
+    }
+  } catch { /* 存储不可用时保留本次会话状态。 */ }
+}
+
 const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard }> = [
   { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard },
   { to: '/facts', key: 'facts', icon: Database },
@@ -86,7 +104,7 @@ export function Sidebar({
           open ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="relative flex h-[72px] shrink-0 items-center justify-between px-4">
+        <div className="relative flex h-[var(--topbar-height)] shrink-0 items-center justify-between px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan">
               {showExpandToggle && (
@@ -111,15 +129,14 @@ export function Sidebar({
                 </span>
               )}
             </div>
-            <div
+            <span
               className={cx(
-                'flex translate-x-[3px] translate-y-[2px] flex-col gap-1 whitespace-nowrap transition-opacity duration-200',
+                'brand-wordmark-en translate-x-[3px] translate-y-[1px] whitespace-nowrap transition-opacity duration-200',
                 collapsed ? 'lg:pointer-events-none lg:w-0 lg:overflow-hidden lg:opacity-0' : 'opacity-100',
               )}
             >
-              <span className="brand-wordmark-en">{t.meta.brand}</span>
-              <span className="brand-wordmark-zh">{t.meta.brandZh}</span>
-            </div>
+              {t.meta.brand}
+            </span>
           </div>
 
           <button
@@ -186,17 +203,6 @@ export function Sidebar({
         </nav>
       </aside>
     </>
-  )
-}
-
-export function Brand() {
-  return (
-    <div className="flex items-center gap-2.5">
-      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border border-control-line bg-icon-surface text-brand-cyan" aria-hidden="true">
-        <BrandLogo className="h-6 w-6" />
-      </span>
-      <div className="text-base font-medium leading-none text-brand-cyan">{t.meta.brand}</div>
-    </div>
   )
 }
 

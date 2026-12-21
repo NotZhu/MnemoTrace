@@ -41,11 +41,11 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
 
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-ink">
-      <div className="mx-auto flex h-[72px] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[var(--topbar-height)] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={onMenu}
-          aria-label="打开导航"
+          aria-label={t.topbar.openNav}
           aria-expanded={navOpen}
           aria-controls="console-sidebar"
           className="group grid h-9 w-9 shrink-0 place-items-center rounded-xl text-ghost transition hover:bg-ink-700 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan lg:hidden"
@@ -63,14 +63,15 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
 
         <ThemeToggle />
 
-        {logoutFailed && <p role="alert" className="text-xs text-brand-rose">暂时无法确认退出，请重试。</p>}
+        {logoutFailed && <p role="alert" className="text-xs text-brand-rose">{t.topbar.logoutFailed}</p>}
         <button
+          type="button"
           onClick={logout}
           disabled={isLoggingOut}
           className="flex items-center gap-1.5 rounded-xl border border-line bg-ink-800 px-3 py-2 text-sm text-ghost transition hover:border-brand-rose/40 hover:text-brand-rose"
         >
-          <LogOut className="h-4 w-4" />
-          <span className="hidden sm:inline">{isLoggingOut ? '正在退出…' : t.topbar.logout}</span>
+          <LogOut aria-hidden="true" className="h-4 w-4" />
+          <span className="sr-only sm:not-sr-only">{isLoggingOut ? t.topbar.loggingOut : t.topbar.logout}</span>
         </button>
       </div>
     </header>

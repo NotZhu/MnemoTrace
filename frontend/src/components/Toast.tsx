@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { CheckCircle2, Info, X, XCircle } from 'lucide-react'
 
+import { copy } from '../lib/copy'
 import { cx } from './ui'
 
 type Kind = 'success' | 'error' | 'info'
@@ -40,7 +41,11 @@ export function Toaster() {
   const dismiss = useToastStore((s) => s.dismiss)
 
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[min(92vw,360px)] flex-col gap-2">
+    <div
+      aria-live="polite"
+      aria-relevant="additions text"
+      className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[min(92vw,360px)] flex-col gap-2"
+    >
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} onClose={() => dismiss(t.id)} />
       ))}
@@ -56,23 +61,31 @@ function ToastItem({ toast: t, onClose }: { toast: Toast; onClose: () => void })
 
   const icon =
     t.kind === 'success' ? (
-      <CheckCircle2 className="h-5 w-5 text-brand-mint" />
+      <CheckCircle2 aria-hidden="true" className="h-5 w-5 text-brand-mint" />
     ) : t.kind === 'error' ? (
-      <XCircle className="h-5 w-5 text-brand-rose" />
+      <XCircle aria-hidden="true" className="h-5 w-5 text-brand-rose" />
     ) : (
-      <Info className="h-5 w-5 text-brand-cyan" />
+      <Info aria-hidden="true" className="h-5 w-5 text-brand-cyan" />
     )
 
   return (
     <div
+      role={t.kind === 'error' ? 'alert' : 'status'}
+      aria-live={t.kind === 'error' ? 'assertive' : 'polite'}
+      aria-atomic="true"
       className={cx(
         'pointer-events-auto flex animate-fade-up items-start gap-3 rounded-xl border border-line bg-ink-800/95 p-3.5 pr-2 shadow-card backdrop-blur',
       )}
     >
       {icon}
-      <p className="flex-1 text-sm leading-snug text-slate-100">{t.message}</p>
-      <button onClick={onClose} className="rounded-md p-1 text-ghost transition hover:text-slate-100">
-        <X className="h-4 w-4" />
+      <p className="flex-1 text-sm leading-snug text-foreground">{t.message}</p>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={copy.common.close}
+        className="rounded-md p-1 text-ghost transition hover:text-foreground"
+      >
+        <X aria-hidden="true" className="h-4 w-4" />
       </button>
     </div>
   )
