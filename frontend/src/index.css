@@ -742,7 +742,7 @@
   }
 
   .ask-composer-input {
-    @apply max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] leading-[1.55] text-foreground outline-none placeholder:text-ghost/65;
+    @apply max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-base sm:text-[14.5px] leading-[1.55] text-foreground outline-none placeholder:text-ghost/65;
   }
 
   /* 检索加载态：无框微光扫过文字 */
