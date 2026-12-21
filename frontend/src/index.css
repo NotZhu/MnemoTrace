@@ -208,8 +208,6 @@
     color: rgb(241 245 249);
     border: 1px solid rgb(156 177 207 / 22%);
     box-shadow: 0 10px 26px -6px rgb(6 9 14 / 45%), 0 2px 6px -1px rgb(6 9 14 / 25%);
-    backdrop-filter: blur(18px) saturate(150%);
-    -webkit-backdrop-filter: blur(18px) saturate(150%);
     opacity: 0;
     bottom: calc(100% + 7px);
     left: 50%;
@@ -229,6 +227,8 @@
   [data-tooltip][data-tooltip-open='true']::after {
     opacity: 1;
     transform: translate(-50%, 0);
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
     transition-delay: 220ms;
   }
   [data-tooltip][data-tooltip-open='true']::after {
@@ -1029,10 +1029,11 @@
   }
   .btn-subtle {
     @apply btn bg-transparent text-ghost;
-    border: 1px solid rgb(var(--memory-border) / 45%);
+    border: 1px solid rgb(var(--memory-border) / 55%);
   }
   .btn-subtle:hover:not(:disabled) {
     background: rgb(var(--memory-selected) / 55%);
+    border-color: rgb(var(--memory-control-border) / 75%);
     color: rgb(var(--memory-text));
   }
   .btn-danger {
