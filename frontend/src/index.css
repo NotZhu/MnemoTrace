@@ -589,6 +589,171 @@
     text-decoration-color: rgb(var(--memory-focus));
   }
 
+  /* 时间线布局：左侧圆角日历小方块 + 无框柔底日卡 + 右侧收束式横线刻度尺 */
+  .timeline-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 92px;
+    gap: 28px;
+    align-items: start;
+  }
+  @media (max-width: 840px) {
+    .timeline-layout {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+  }
+  .timeline-month-sec {
+    scroll-margin-top: calc(var(--topbar-height) + 20px);
+  }
+  .timeline-day-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 600px) {
+    .timeline-day-row {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+  }
+  .timeline-date-tile {
+    width: 54px;
+    padding: 7px 0 8px;
+    border-radius: 14px;
+    border: 1px solid rgb(var(--memory-border) / 56%);
+    background: rgb(var(--memory-surface));
+    text-align: center;
+    box-shadow: 0 2px 10px rgb(8 11 16 / 6%);
+  }
+  [data-theme='light'] .timeline-date-tile {
+    box-shadow: 0 2px 10px rgb(67 87 119 / 6%);
+  }
+  .timeline-date-weekday {
+    display: block;
+    font-size: 10px;
+    line-height: 1.1;
+    color: rgb(var(--memory-muted));
+  }
+  .timeline-date-num {
+    display: block;
+    margin-top: 2px;
+    font-size: 19px;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: rgb(var(--memory-text));
+  }
+  .timeline-date-fallback {
+    display: block;
+    padding: 4px 4px;
+    font-size: 11px;
+    color: rgb(var(--memory-accent));
+  }
+  .timeline-day-card {
+    border-radius: 18px;
+    background: rgb(var(--memory-surface) / 88%);
+    box-shadow: 0 2px 14px rgb(8 11 16 / 9%);
+    padding: 4px 20px;
+  }
+  [data-theme='light'] .timeline-day-card {
+    background: rgb(var(--memory-surface));
+    box-shadow: 0 2px 16px rgb(67 87 119 / 6%);
+  }
+  .timeline-day-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px 0;
+    border-bottom: 1px solid rgb(var(--memory-border) / 24%);
+  }
+  .timeline-day-item:last-child {
+    border-bottom: 0;
+  }
+  .timeline-rail-host {
+    position: sticky;
+    top: calc(var(--topbar-height) + 24px);
+  }
+  @media (max-width: 840px) {
+    .timeline-rail-host {
+      position: static;
+      order: -1;
+    }
+  }
+  .timeline-tick-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  @media (max-width: 840px) {
+    .timeline-tick-rail {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+  }
+  .timeline-tick-year {
+    margin: 8px 0 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: rgb(var(--memory-muted) / 62%);
+  }
+  .timeline-tick-year:first-child {
+    margin-top: 0;
+  }
+  .timeline-tick-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 3.5px 0;
+    font-size: 11.5px;
+    color: rgb(var(--memory-muted) / 85%);
+    transition: color 140ms ease;
+  }
+  .timeline-tick-label {
+    opacity: 0;
+    transform: translateX(4px);
+    transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .timeline-tick-btn[data-active='true'] .timeline-tick-label,
+  .timeline-tick-rail:hover .timeline-tick-label,
+  .timeline-tick-rail:focus-within .timeline-tick-label {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  @media (max-width: 840px) {
+    .timeline-tick-label {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .timeline-tick-bar {
+    display: inline-block;
+    width: 10px;
+    height: 2px;
+    border-radius: 999px;
+    background: rgb(var(--memory-border) / 85%);
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease;
+  }
+  .timeline-tick-btn:hover {
+    color: rgb(var(--memory-text));
+  }
+  .timeline-tick-btn:hover .timeline-tick-bar {
+    width: 16px;
+    background: rgb(var(--memory-accent));
+  }
+  .timeline-tick-btn[data-active='true'] {
+    color: rgb(var(--memory-text));
+    font-weight: 600;
+  }
+  .timeline-tick-btn[data-active='true'] .timeline-tick-bar {
+    width: 24px;
+    background: rgb(var(--memory-focus));
+  }
+
   /* 时间轴标记与 Diff 对比块，兼顾深浅色主题对比度。 */
   .timeline-live-dot {
     background-color: rgb(var(--memory-mint));
@@ -601,10 +766,6 @@
 
   .timeline-old-dot {
     background-color: rgb(var(--memory-muted) / 55%);
-  }
-
-  .timeline-rail {
-    background-color: rgb(var(--memory-control-border) / 60%);
   }
 
   .timeline-diff {
@@ -1494,6 +1655,8 @@
   .fact-list-item,
   .activity-heat-cell,
   .activity-mode-ic,
+  .timeline-tick-label,
+  .timeline-tick-bar,
   [data-tooltip]::after {
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;

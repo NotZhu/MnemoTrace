@@ -152,6 +152,8 @@ export const copy = {
     paginationError: '时间线返回了重复游标，请重新加载。',
     showHistory: (n: number) => `${n} 条旧记录`,
     hideHistory: (n: number) => `收起 ${n} 条旧记录`,
+    navLabel: '年月导航',
+    weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const,
   },
 
   graph: {

@@ -111,8 +111,9 @@ function nodes(tree) {
   return [...rendered, ...children.flatMap(nodes)]
 }
 
-function setupPage(listState) {
+function setupPage(listState, viewport = {}) {
   const states = []
+  const effects = []
   let cursor = 0
   const mod = { exports: {} }
   let currentList = listState
@@ -123,6 +124,13 @@ function setupPage(listState) {
       if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
       return [states[idx], (value) => { states[idx] = typeof value === 'function' ? value(states[idx]) : value }]
     },
+    useEffect(effect) { effects.push(effect) },
+    useMemo(build) { return build() },
+    useRef(initial) {
+      const idx = cursor++
+      if (!(idx in states)) states[idx] = { current: initial }
+      return states[idx]
+    },
   }
   const stub = (name) => Object.defineProperty(
     (props) => React.createElement(name, props, props.children),
@@ -132,6 +140,7 @@ function setupPage(listState) {
   vm.runInNewContext(pageSource, {
     module: mod,
     exports: mod.exports,
+    ...viewport,
     require(name) {
       if (name === 'react') return react
       if (name === '../hooks/queries') return { useTimeline: () => currentList }
@@ -150,10 +159,12 @@ function setupPage(listState) {
   })
   const render = () => {
     cursor = 0
+    effects.length = 0
     return nodes(mod.exports.default())
   }
   return {
     render,
+    runEffects() { return effects.map(effect => effect()) },
     setList(next) { currentList = next },
   }
 }
@@ -294,7 +305,7 @@ function textContent(node) {
   return textContent(node.props?.children)
 }
 
-test('时间线按年月分组且年份不重复展示，同日折叠日期并精简时分与零点时间', () => {
+test('时间线按年月与同日分组、年份不重复展示，并生成右侧年月导航尺', () => {
   const evalAt = '2026-12-20T00:00:00Z'
   // 使用不带 Z 的本地时间字符串，确保在不同时区下年月日与时分完全确定。
   const p = setupPage({
@@ -333,10 +344,88 @@ test('时间线按年月分组且年份不重复展示，同日折叠日期并�
   const headers = sections.map(s => textContent(s.props.children[0]))
   assert.deepEqual(headers, ['12月2026年', '11月', '10月2025年'])
 
-  // 左侧 <time>：首条显示日+HH:MM，同分钟留空，同日不同分钟只显示 HH:MM，00:00:00 仅显示日。
+  // 同一天的三条记录聚合到一张日卡中，共 3 个日历小方块（13日 / 15日 / 01日）。
+  const dateTiles = tree.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('timeline-date-tile'))
+  assert.deepEqual(dateTiles.map(textContent), ['周日13', '周日15', '周三01'])
+  const dayCards = tree.filter(n => n.type === 'ul' && n.props?.className === 'timeline-day-card')
+  assert.equal(dayCards.length, 3)
+
+  // 右侧 <time> 展示精简时分（00:00:00 留空），气泡保留完整时间戳。
   const times = tree.filter(n => n.type === 'time')
-  assert.deepEqual(times.map(textContent), ['13日14:32', '', '09:15', '15日', '01日08:00'])
+  assert.deepEqual(times.map(textContent), ['14:32', '14:32', '09:15', '', '08:00'])
   assert.equal(times[0].props['data-tooltip'], '2026/12/13 14:32:08')
   assert.equal(times[1].props['data-tooltip'], '2026/12/13 14:32:45')
   assert.equal(times[3].props['data-tooltip'], '2026/11/15 00:00:00')
+
+  // 右侧年月导航尺包含 3 个月份入口，默认激活最新月份。
+  const nav = tree.find(n => n.type === 'nav' && n.props?.['aria-label'] === '年月导航')
+  assert.ok(nav)
+  const navButtons = nodes(nav).filter(n => n.type === 'button')
+  assert.deepEqual(navButtons.map(textContent), ['12月', '11月', '10月'])
+  assert.equal(navButtons[0].props['data-active'], 'true')
+  assert.equal(navButtons[1].props['data-active'], 'false')
+})
+
+test('跳转到短月份时保留高亮，手动滚动到页底时选中最后一个月', () => {
+  const scrollingElement = { scrollHeight: 1350, clientHeight: 600 }
+  const listeners = new Map()
+  const timers = new Map()
+  let nextTimer = 0
+  const requests = []
+  const window = {
+    scrollY: 0,
+    getComputedStyle() { return { scrollMarginTop: '92px' } },
+    matchMedia() { return { matches: false } },
+    scrollTo(options) { requests.push(options) },
+    addEventListener(name, callback) { listeners.set(name, callback) },
+    removeEventListener(name) { listeners.delete(name) },
+    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer },
+    clearTimeout(timer) { timers.delete(timer) },
+  }
+  const scroll = (top) => {
+    window.scrollY = top
+    listeners.get('scroll')()
+  }
+  const p = setupPage({
+    data: { pages: [{
+      evaluated_at: '2026-12-20T00:00:00Z',
+      items: ['2026-12-12', '2026-11-12', '2026-10-12'].map((date, index) => ({
+        fact: makeFact(String(index), date, { valid_at: `${date}T12:00:00` }),
+        superseded: [],
+      })),
+    }] },
+  }, { window, document: { scrollingElement } })
+  const tree = p.render()
+  const sections = tree.filter(node => node.type === 'section')
+  sections.forEach((section, index) => section.ref({
+    getBoundingClientRect: () => ({ top: [240, 680, 1160][index] - window.scrollY }),
+  }))
+  const [cleanup] = p.runEffects()
+  const currentMonth = () => textContent(p.render().find(node => node.props?.['aria-current'] === 'true'))
+  const nav = tree.find(node => node.type === 'nav')
+  const buttons = nodes(nav).filter(node => node.type === 'button')
+
+  buttons[2].props.onClick()
+  assert.equal(requests[0].behavior, 'smooth')
+  assert.equal(requests[0].top, 750)
+  scroll(590)
+  assert.equal(currentMonth(), '10月')
+  scroll(750)
+  assert.equal(currentMonth(), '10月')
+  assert.equal(timers.size, 0)
+
+  scroll(700)
+  assert.equal(currentMonth(), '11月')
+  scroll(749.5)
+  assert.equal(currentMonth(), '10月')
+
+  buttons[0].props.onClick()
+  scroll(630)
+  assert.equal(currentMonth(), '12月')
+  const [timerId, finish] = [...timers.entries()][0]
+  timers.delete(timerId)
+  finish()
+  assert.equal(currentMonth(), '11月')
+  cleanup()
+  assert.equal(listeners.size, 0)
 })
