@@ -446,3 +446,32 @@ test('实体类型筛选同步更新画布 dataScope，且显式筛选或非用�
   assert.equal(s.graph().props.keepIsolatedUser, false)
   assert.ok(findNode(s.render(), n => n.type === 'h3' && n.props.children === '2 个实体 · 1 条关系'))
 })
+
+test('实体详情展开时隐藏并收起右上角设置入口，关闭详情后恢复', () => {
+  const s = setup()
+  const user = {id: 'fixed-user', name: '用户', type: 'User', createdAt: '2026-01-01T00:00:00Z'}
+  s.setResult({data: {nodes: [user], edges: [], has_more: false}, isLoading: false, isError: false})
+
+  const hud = () => findNode(s.render(), n => n.props?.className === 'graph-hud-tr')
+  const settingsBtn = () => findNode(s.render(), n => n.props?.className === 'graph-settings-btn')
+
+  assert.equal(hud().props['data-hidden'], false)
+  assert.equal(hud().props['aria-hidden'], false)
+
+  settingsBtn().props.onClick()
+  s.render()
+  assert.equal(settingsBtn().props['aria-expanded'], true)
+
+  s.graph().props.onSelect(user.id)
+  s.render()
+  assert.equal(s.inspector().props['data-open'], true)
+  assert.equal(hud().props['data-hidden'], true)
+  assert.equal(hud().props['aria-hidden'], true)
+  assert.equal(settingsBtn().props['aria-expanded'], false)
+
+  s.closeDetails().props.onClick()
+  s.render()
+  assert.equal(s.inspector().props['data-open'], false)
+  assert.equal(hud().props['data-hidden'], false)
+  assert.equal(hud().props['aria-hidden'], false)
+})

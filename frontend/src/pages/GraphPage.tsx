@@ -8,6 +8,7 @@ import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
 import { DEFAULT_SPACE_PREFERENCES, usePreferences, useSpacePreference } from '../store/preferences'
 import { copy as t } from '../lib/copy'
+import { formatDateTime } from '../lib/format'
 import { visibleGraph } from '../lib/graphVisibility'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { EntityType, GraphData } from '../types'
@@ -39,6 +40,8 @@ export default function GraphPage() {
   const [entityTypes, setEntityTypes] = useState<EntityType[]>([])
   const [q, setQ] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
+  const hudRef = useRef<HTMLDivElement>(null)
+  const settingsPanelRef = useRef<HTMLElement>(null)
   const actionsRef = useRef<ForceGraphActions | null>(null)
   const [composing, setComposing] = useState(false)
   const searchQuery = useDebouncedSearch(q, composing, 500)
@@ -62,11 +65,15 @@ export default function GraphPage() {
 
   const searching = q.trim() !== searchQuery.trim()
   const data = searching ? undefined : result
-  const names = new Map(data?.nodes.map((node) => [node.id, node.name]))
+  const names = useMemo(
+    () => new Map(data?.nodes.map((node) => [node.id, node.name])),
+    [data],
+  )
   const keepIsolatedUser = !searchQuery.trim() && entityTypes.length === 0
   const visibleData = data ? visibleGraph(data, liveOnly, keepIsolatedUser) : undefined
   const selected = visibleData?.nodes.find((n) => n.id === selectedId) ?? null
-  const activeLocal = localMode && Boolean(selected)
+  const inspectorOpen = Boolean(selected)
+  const activeLocal = localMode && inspectorOpen
   const keepDisplayIsolatedUser = keepIsolatedUser && (!activeLocal || selected?.type === 'User')
 
   const displayData = useMemo(() => {
@@ -88,6 +95,13 @@ export default function GraphPage() {
   const related = selected
     ? (visibleData?.edges ?? []).filter((e) => e.source === selected.id || e.target === selected.id)
     : []
+
+  useEffect(() => {
+    const hud = hudRef.current
+    if (hud) hud.inert = inspectorOpen
+    const panel = settingsPanelRef.current
+    if (panel) panel.inert = !settingsOpen || inspectorOpen
+  }, [settingsOpen, inspectorOpen])
 
   useEffect(() => {
     if (!data || isError || !selectedId || selected) return
@@ -113,7 +127,8 @@ export default function GraphPage() {
   function handleSelect(id: string | null) {
     setSelectedId(id)
     setShowAllRelations(false)
-    if (!id) setLocalMode(false)
+    if (id) setSettingsOpen(false)
+    else setLocalMode(false)
   }
 
   function jumpToEntity(id: string) {
@@ -153,8 +168,13 @@ export default function GraphPage() {
           </div>
         )}
 
-        {/* 右上角 Obsidian 风格悬浮设置按钮与手风琴面板（默认收起，三组默认折叠关闭） */}
-        <div className="graph-hud-tr">
+        {/* 右上角 Obsidian 风格悬浮设置按钮与手风琴面板（默认收起，三组默认折叠关闭；实体详情展开时隐藏以免圆角边缘透出误触） */}
+        <div
+          ref={hudRef}
+          className="graph-hud-tr"
+          data-hidden={inspectorOpen}
+          aria-hidden={inspectorOpen}
+        >
           <button
             type="button"
             className="graph-settings-btn"
@@ -168,6 +188,7 @@ export default function GraphPage() {
           </button>
 
           <section
+            ref={settingsPanelRef}
             id={settingsId}
             className="graph-settings-panel graph-glass"
             data-open={settingsOpen}
@@ -186,7 +207,7 @@ export default function GraphPage() {
                   <input
                     ref={searchInput}
                     aria-label={t.graph.searchPlaceholder}
-                    className="min-w-0 w-full bg-transparent text-[13px] text-foreground outline-none placeholder:text-ghost/65"
+                    className="min-w-0 w-full bg-transparent text-base sm:text-[13px] text-foreground outline-none placeholder:text-ghost/65"
                     placeholder={t.graph.searchPlaceholder}
                     value={q}
                     onCompositionStart={() => setComposing(true)}
@@ -215,23 +236,27 @@ export default function GraphPage() {
                   )}
                 </div>
 
-                <fieldset className="grid grid-cols-2 gap-2 text-xs text-muted">
-                  <legend className="mb-2">{t.graph.entityType}</legend>
-                  {(Object.keys(t.graph.entityTypes) as EntityType[]).map(type => (
-                    <label key={type} className="flex cursor-pointer items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={entityTypes.includes(type)}
-                        onChange={event => {
-                          setEntityTypes(event.target.checked
-                            ? [...entityTypes, type]
-                            : entityTypes.filter(value => value !== type))
-                          handleSelect(null)
-                        }}
-                      />
-                      {t.graph.entityTypes[type]}
-                    </label>
-                  ))}
+                <fieldset className="flex flex-wrap gap-1.5">
+                  <legend className="mb-2 w-full text-xs text-ghost">{t.graph.entityType}</legend>
+                  {(Object.keys(t.graph.entityTypes) as EntityType[]).map(type => {
+                    const checked = entityTypes.includes(type)
+                    return (
+                      <label key={type} className="graph-type-pill" data-active={checked}>
+                        <input
+                          type="checkbox"
+                          className="sr-only"
+                          checked={checked}
+                          onChange={event => {
+                            setEntityTypes(event.target.checked
+                              ? [...entityTypes, type]
+                              : entityTypes.filter(value => value !== type))
+                            handleSelect(null)
+                          }}
+                        />
+                        {t.graph.entityTypes[type]}
+                      </label>
+                    )
+                  })}
                 </fieldset>
 
                 <div className="graph-ctrl-row">
@@ -482,32 +507,34 @@ export default function GraphPage() {
         {/* 按需滑出的 Apple 极简毛玻璃实体详情浮层 */}
         <aside
           className="graph-inspector graph-glass"
-          data-open={Boolean(selected)}
+          data-open={inspectorOpen}
           aria-label={t.graph.entityInfo}
-          aria-hidden={!selected}
+          aria-hidden={!inspectorOpen}
         >
           {selected && (
             <>
               <div className="graph-insp-head">
-                <div className="min-w-0">
-                  <div className="break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
                     {selected.name}
                   </div>
-                  <div className="mt-1 text-[11.5px] font-medium tabular-nums text-ghost">
-                    {t.graph.entityTypes[selected.type]} · {t.graph.edgeCount(related.length)}
-                  </div>
-                  <div className="mt-1 text-[11.5px] tabular-nums text-ghost">
-                    {t.graph.createdAt} {new Date(selected.createdAt).toLocaleString()}
-                  </div>
+                  <button
+                    type="button"
+                    aria-label={t.graph.closeDetails}
+                    className="graph-tool shrink-0"
+                    onClick={() => handleSelect(null)}
+                  >
+                    <X size={15} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  aria-label={t.graph.closeDetails}
-                  className="graph-tool shrink-0"
-                  onClick={() => handleSelect(null)}
-                >
-                  <X size={15} />
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11.5px] tabular-nums text-ghost">
+                  <span className="font-medium">
+                    {t.graph.entityTypes[selected.type]} · {t.graph.edgeCount(related.length)}
+                  </span>
+                  <span>
+                    {t.graph.createdAt} {formatDateTime(selected.createdAt)}
+                  </span>
+                </div>
               </div>
 
               <div className="graph-insp-toolbar">
@@ -562,10 +589,10 @@ export default function GraphPage() {
                             {factText}
                           </div>
                         )}
-                        <div className="mt-1.5 text-[11px] tabular-nums text-ghost/75">
+                        <div className="mt-1.5 text-right text-[11px] tabular-nums text-ghost/75">
                           {e.valid_at_h}
                           {e.status === 'future' && ` · ${t.graph.legendFuture}`}
-                          {e.status === 'history' && ` · ${t.graph.legendOld} ${e.invalid_at_h ?? ''}`}
+                          {e.status === 'history' && ` · ${t.graph.legendOld}${e.invalid_at_h ? ` ${e.invalid_at_h}` : ''}`}
                         </div>
                       </li>
                     )

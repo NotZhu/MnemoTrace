@@ -24,6 +24,12 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
   let simulation, stage, zoomHandler, dragSubject
   let restarts=0
   let renderFrame
+  let motionChanged
+  const motionPreference = {
+    matches: reducedMotion,
+    addEventListener(_type, listener) { motionChanged = listener },
+    removeEventListener() {},
+  }
   const dragHandlers={}
   const transforms = [], fitAlphas = []
   const vector = () => ({x:0,y:0,set(x,y=x) {this.x=x;this.y=y}})
@@ -35,10 +41,10 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
   }
   class Graphics extends Container {
     on(name,handler) {this.handlers??={};this.handlers[name]=handler;return this}
-    clear() {return this}
+    clear() {this.firstPoint=undefined;return this}
     circle() {return this}
     fill() {return this}
-    moveTo() {return this}
+    moveTo(x,y) {this.firstPoint??=[x,y];return this}
     lineTo() {return this}
     closePath() {return this}
     stroke(style) {this.lastStroke=style;return this}
@@ -72,7 +78,7 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
   const moduleData={exports:{}}
   vm.runInNewContext(graphSource, {
     module:moduleData,exports:moduleData.exports,DOMException,performance,
-    window:{devicePixelRatio:1,matchMedia:()=>({matches:reducedMotion,addEventListener(){},removeEventListener(){}})},
+    window:{devicePixelRatio:1,matchMedia:()=>motionPreference},
     document:{documentElement:{}},getComputedStyle:()=>({fontFamily:'sans-serif',getPropertyValue:()=>''}),
     MutationObserver:class {observe(){} disconnect(){}},
     requestAnimationFrame:callback=>{renderFrame=callback;return 1},cancelAnimationFrame(){renderFrame=undefined},
@@ -92,6 +98,7 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
     selectedId,onSelect(){},signal:new AbortController().signal,viewCache,liveOnly,
   })
   return {controller,simulation,stage,transforms,fitAlphas,restarts:()=>restarts,
+    reduceMotion() {motionPreference.matches=true;motionChanged()},
     wheelZoom(factor) {zoomHandler({transform:modelModule.exports.zoomIdentity.translate(stage.position.x,stage.position.y).scale(stage.scale.x*factor),sourceEvent:{type:'wheel'}})},
     dragStart(node) {dragHandlers.start({subject:node})},
     dragEnd(node) {dragHandlers.end({subject:node})},
@@ -102,6 +109,28 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
     const callback=renderFrame;renderFrame=undefined;callback?.(performance.now()+10_000)
   }}
 }
+
+test('适配动画中开启减少动态效果时，连线随节点到达终点', async () => {
+  const s = await scene()
+  try {
+    s.finish()
+    s.controller.fit()
+    s.draw(1000)
+    s.draw(1100)
+    const edge = s.stage.children[0].children[0]
+    const node = s.stage.children[1].children[0]
+    const nodePosition = () => [node.position.x, node.position.y]
+    const before = nodePosition()
+    assert.deepEqual(edge.firstPoint, before)
+
+    s.reduceMotion()
+    s.draw(1150)
+    assert.notDeepEqual(nodePosition(), before)
+    assert.deepEqual(edge.firstPoint, nodePosition())
+  } finally {
+    s.controller.destroy()
+  }
+})
 
 test('筛选替换数据保留相机和已有坐标，返回节点恢复位置，空结果不重启布局',async()=>{
   for (const reducedMotion of [true,false]) {

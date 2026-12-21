@@ -46,7 +46,7 @@ function isoDate(value: unknown): string {
 function nextValue<T>(value: SetStateAction<T>, previous: T): T {
   return typeof value === 'function' ? (value as (previous: T) => T)(previous) : value
 }
-export function validateGraphSettings(value: unknown): QuartzGraphSettings {
+function validateGraphSettings(value: unknown): QuartzGraphSettings {
   const input = record(value), result = { ...DEFAULT_QUARTZ_SETTINGS }
   for (const key of Object.keys(ranges) as Array<keyof typeof ranges>) {
     const [min, max] = ranges[key]
