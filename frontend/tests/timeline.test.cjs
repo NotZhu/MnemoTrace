@@ -336,7 +336,7 @@ test('时间线按年月分组且年份不重复展示，同日折叠日期并�
   // 左侧 <time>：首条显示日+HH:MM，同分钟留空，同日不同分钟只显示 HH:MM，00:00:00 仅显示日。
   const times = tree.filter(n => n.type === 'time')
   assert.deepEqual(times.map(textContent), ['13日14:32', '', '09:15', '15日', '01日08:00'])
-  assert.equal(times[0].props['data-tooltip'], '2026-12-13 14:32:08')
-  assert.equal(times[1].props['data-tooltip'], '2026-12-13 14:32:45')
-  assert.equal(times[3].props['data-tooltip'], '2026-11-15 00:00:00')
+  assert.equal(times[0].props['data-tooltip'], '2026/12/13 14:32:08')
+  assert.equal(times[1].props['data-tooltip'], '2026/12/13 14:32:45')
+  assert.equal(times[3].props['data-tooltip'], '2026/11/15 00:00:00')
 })

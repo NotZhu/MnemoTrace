@@ -35,7 +35,7 @@ function factDateOnly(fact: FactItem): string {
 function parseStamp(iso: string | null | undefined): ParsedStamp {
   const full = formatDateTime(iso)
   const { date, time } = splitStamp(full)
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const match = /^(\d{4})[/-](\d{2})[/-](\d{2})$/.exec(date)
   const hm = /^\d{2}:\d{2}:\d{2}$/.test(time)
     ? (time === '00:00:00' ? '' : time.slice(0, 5))
     : time

@@ -153,6 +153,7 @@ export const copy = {
   timeline: {
     title: '记忆时间线',
     emptyTitle: '还没有事实可展示',
+    paginationError: '时间线返回了重复游标，请重新加载。',
     showHistory: (n: number) => `${n} 条旧记录`,
     hideHistory: (n: number) => `收起 ${n} 条旧记录`,
   },
@@ -219,14 +220,12 @@ export const copy = {
   facts: {
     viewSource: '查看来源',
     sourceTitle: '记忆来源',
-    sourceUser: '这是你自己确认的 —— 自动抽取不会覆盖它。',
-    sourceExtracted: '根据下方原始记录整理。',
+    sourceCount: (n: number) => `${n} 段对话`,
     sourceMissing: '来源对话已不存在（可能已被删除）。',
     sourceLoadFailed: (count: number) => `有 ${count} 条来源暂时无法读取`,
     retryFailedSources: '重试失败项',
     sourceFrom: (n: number) => `来自 ${n} 段已存对话：`,
     updating: '正在更新事实…',
-    retry: '重新加载',
     title: '事实管理',
     searchPlaceholder: '搜索事实…',
     clearSearch: '清空事实搜索',
@@ -245,8 +244,7 @@ export const copy = {
     emptyTitle: '还没有事实记录',
     noMatchTitle: '没有匹配的事实',
     deleteTitle: '永久删除这条记忆？',
-    deleteBody: '删除后将彻底清除这条记忆，不会保留历史记录，且无法恢复。',
-    deleteTarget: (text: string) => `将删除：${text}`,
+    deleteConfirmLabel: '永久删除',
     deleted: '已删除',
   },
 

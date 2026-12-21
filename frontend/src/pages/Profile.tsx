@@ -6,6 +6,7 @@ import { ErrorBanner, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { useProfile, useProfileFacts, useRefreshProfile } from '../hooks/queries'
 import { ApiError } from '../lib/api'
 import { copy as t } from '../lib/copy'
+import { formatDate } from '../lib/format'
 import type { ProfileEntry, ProfileSection } from '../types'
 
 const LABELS: Record<ProfileSection, string> = t.profile.sections
@@ -38,11 +39,6 @@ function formatShortTime(iso: string): string {
   return `${month}/${day} ${hour}:${minute}`
 }
 
-function formatFactDate(iso: string): string {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString()
-}
-
 export function ProfileTag({ entry }: { entry: ProfileEntry }) {
   return (
     <span className="inline-flex items-center gap-2">
@@ -72,12 +68,17 @@ function ProfileEvidencePopover({
   listMaxHeight: number
   onClose: () => void
 }) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
   const uniqueCount = new Set(entry.fact_ids).size
   const factsQuery = useProfileFacts(entry.fact_ids, true)
   const facts = factsQuery.data?.facts ?? []
   const failedCount = factsQuery.data?.failedFactIds.length ?? 0
   const missingCount = factsQuery.data ? Math.max(0, uniqueCount - facts.length - failedCount) : 0
   const loading = factsQuery.isLoading || (factsQuery.isFetching && !factsQuery.data)
+
+  useEffect(() => {
+    closeButtonRef.current?.focus({ preventScroll: true })
+  }, [])
 
   return (
     <div
@@ -93,6 +94,7 @@ function ProfileEvidencePopover({
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="text-xs text-ghost">关联 {uniqueCount} 条事实</span>
         <button
+          ref={closeButtonRef}
           type="button"
           onClick={onClose}
           aria-label="关闭事实依据"
@@ -132,7 +134,7 @@ function ProfileEvidencePopover({
               <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{fact.text}</p>
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-ghost">
                 <span>{fact.source === 'manual' ? '手动添加' : '对话抽取'}</span>
-                <span>{formatFactDate(fact.valid_at ?? fact.created_at)}</span>
+                <span>{formatDate(fact.valid_at ?? fact.created_at)}</span>
               </div>
             </li>
           ))}
@@ -175,6 +177,16 @@ export default function Profile() {
   const wasRunningRef = useRef(false)
   const wasNeverGeneratedRef = useRef(false)
   const wallRef = useRef<HTMLDivElement>(null)
+  const activeTriggerRef = useRef<HTMLButtonElement | null>(null)
+
+  const closePopover = (restoreFocus: boolean) => {
+    setActiveKey(null)
+    if (restoreFocus) {
+      const trigger = activeTriggerRef.current
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    }
+    activeTriggerRef.current = null
+  }
 
   const data = profile.data
   const state = data?.refresh_status
@@ -221,11 +233,11 @@ export default function Profile() {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null
       if (!target?.closest('[data-profile-popover]') && !target?.closest('[data-profile-pill]')) {
-        setActiveKey(null)
+        closePopover(false)
       }
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setActiveKey(null)
+      if (event.key === 'Escape') closePopover(true)
     }
     document.addEventListener('mousedown', handlePointerDown)
     document.addEventListener('keydown', handleKeyDown)
@@ -383,7 +395,7 @@ export default function Profile() {
               {entries.map((entry, index) => {
                 const key = `${section}:${index}`
                 const isActive = activeKey === key
-                const delayMs = pillOrder++ * 36
+                const delayMs = Math.min(pillOrder++ * 28, 360)
                 return (
                   <div key={key} className="relative max-w-full">
                     <button
@@ -395,9 +407,10 @@ export default function Profile() {
                       style={{ '--pill-delay': `${delayMs}ms` } as CSSProperties}
                       onClick={(event) => {
                         if (isActive) {
-                          setActiveKey(null)
+                          closePopover(false)
                           return
                         }
+                        activeTriggerRef.current = event.currentTarget
                         const rect = event.currentTarget.getBoundingClientRect?.()
                         const viewportWidth = typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 1280
                         const viewportHeight = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 800
@@ -425,7 +438,7 @@ export default function Profile() {
                         align={popoverAlign}
                         placement={popoverPlacement}
                         listMaxHeight={popoverListMaxHeight}
-                        onClose={() => setActiveKey(null)}
+                        onClose={() => closePopover(true)}
                       />
                     )}
                   </div>

@@ -18,7 +18,7 @@ import type { FactItem, FactState } from '../lib/api'
 import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
 import { factTimestamp, factValidity } from '../lib/factValidity'
-import { formatDateTime, splitStamp } from '../lib/format'
+import { formatDateTime, formatSourceLoadError, splitStamp } from '../lib/format'
 import { useSpacePreference } from '../store/preferences'
 
 const FACT_COLLAPSE_MS = 240
@@ -52,8 +52,7 @@ export default function Facts() {
   const sourceQuery = useFactSources(sourceOf?.source_message_ids ?? [], Boolean(sourceOf))
   const sourceMessages = sourceQuery.data?.messages ?? []
   const failedSources = sourceQuery.data?.failedMessageIds.length ?? 0
-  const sourceError = sourceQuery.error ? `来源读取失败：${sourceQuery.error.message}`
-    : failedSources ? t.facts.sourceLoadFailed(failedSources) : null
+  const sourceError = formatSourceLoadError(sourceQuery.error, failedSources, t.facts.sourceLoadFailed)
   const hasMore = Boolean(list.hasNextPage && !list.isFetchNextPageError)
   const listScrollRef = useScrollFade<HTMLDivElement>(`${facts.length}:${hasMore ? 1 : 0}`)
 
@@ -77,7 +76,7 @@ export default function Facts() {
               ref={searchInput}
               aria-label={t.facts.searchPlaceholder}
               placeholder={t.facts.searchPlaceholder}
-              className="h-full min-w-0 w-full bg-transparent py-2.5 text-[15px] text-foreground outline-none placeholder:text-ghost/70"
+              className="h-full min-w-0 w-full bg-transparent py-2.5 text-base sm:text-[15px] text-foreground outline-none placeholder:text-ghost/70"
               value={q}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
@@ -124,7 +123,7 @@ export default function Facts() {
           {!list.data ? (listError ? null : <Spinner fullArea />) : facts.length ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[16px] border border-line/60 bg-ink-800/85 shadow-card">
               <div ref={listScrollRef} className="scroll-fade min-h-0 flex-1 overflow-y-auto px-3 py-2">
-              {list.isPlaceholderData && <p role="status" className="px-4 py-2 text-xs text-ghost">{t.facts.updating}</p>}
+              {list.isPlaceholderData && <p role="status" className="sr-only">{t.facts.updating}</p>}
               <ul className="divide-y divide-line/35">
                 {facts.map(({ fact, validity }) => {
                   const createdFull = formatDateTime(fact.created_at)
@@ -182,7 +181,7 @@ export default function Facts() {
                             dateTime={fact.created_at}
                             className="shrink-0 tabular-nums text-ghost/75"
                           >
-                            记录于 {createdDate}
+                            {t.facts.createdAt(createdDate)}
                           </time>
                         )}
                       </div>
@@ -213,7 +212,7 @@ export default function Facts() {
                               {factContent}
                             </div>
                           )}
-                          <div className="flex shrink-0 items-center justify-end transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-has-[:focus-visible]:opacity-100">
+                          <div className="flex shrink-0 items-center justify-end transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-has-[:focus-visible]:opacity-100">
                             <button
                               type="button"
                               disabled={isCollapsing}
@@ -263,7 +262,7 @@ export default function Facts() {
             <span>{t.facts.sourceTitle}</span>
             {sourceMessages.length > 0 && (
               <span className="rounded-full bg-ink-700 px-2.5 py-0.5 text-xs font-normal tabular-nums text-ghost">
-                {sourceMessages.length} 段对话
+                {t.facts.sourceCount(sourceMessages.length)}
               </span>
             )}
           </span>
@@ -327,7 +326,7 @@ export default function Facts() {
         title={t.facts.deleteTitle}
         danger
         minimal
-        confirmLabel="永久删除"
+        confirmLabel={t.facts.deleteConfirmLabel}
         loading={deleteFact.isPending}
         body={
           confirmFact && (

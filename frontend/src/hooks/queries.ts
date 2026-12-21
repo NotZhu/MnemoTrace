@@ -23,7 +23,6 @@ import {
   type MessageItem,
   type RecallRequest,
   type RecallResponse,
-  type RememberOptions,
   type Space,
   type SpacePatch,
 } from '../lib/api'
@@ -109,7 +108,7 @@ export function useTimeline() {
   })
   const { pages = [], pageParams = [] } = query.data ?? {}
   const next = pages[pages.length - 1]?.next_cursor ?? null
-  const paginationError = repeatsFactCursor(next, pageParams) ? t.facts.paginationError : null
+  const paginationError = repeatsFactCursor(next, pageParams) ? t.timeline.paginationError : null
   return { ...query, paginationError }
 }
 
@@ -118,7 +117,46 @@ interface FactSourcesResult {
   failedMessageIds: string[]
 }
 
-const FACT_SOURCE_CONCURRENCY = 4
+const BATCH_FETCH_CONCURRENCY = 4
+
+async function fetchBatchByIds<T>({
+  uniqueIds,
+  pending,
+  existing,
+  fetcher,
+  signal,
+}: {
+  uniqueIds: readonly string[]
+  pending: readonly string[]
+  existing: Map<string, T>
+  fetcher: (id: string, signal: AbortSignal) => Promise<T>
+  signal: AbortSignal
+}): Promise<{ items: T[]; failedIds: string[] }> {
+  const failed = new Set<string>()
+  let next = 0
+  async function worker() {
+    while (next < pending.length) {
+      signal.throwIfAborted()
+      const id = pending[next++]
+      try {
+        existing.set(id, await fetcher(id, signal))
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof StaleSessionError) {
+          next = pending.length
+          throw error
+        }
+        if (!(error instanceof ApiError && error.status === 404)) failed.add(id)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(BATCH_FETCH_CONCURRENCY, pending.length) }, worker))
+  signal.throwIfAborted()
+  return {
+    items: uniqueIds.flatMap((id) => existing.get(id) ?? []),
+    failedIds: pending.filter((id) => failed.has(id)),
+  }
+}
 
 export function useFactSources(messageIds: readonly string[], enabled: boolean) {
   const spaceId = useAuth((s) => s.spaceId)
@@ -135,32 +173,14 @@ export function useFactSources(messageIds: readonly string[], enabled: boolean) 
       const requested = retryRequest.current
       retryRequest.current = null
       const partial = requested === client.getQueryData(queryKey) ? requested : null
-      const pending = partial?.failedMessageIds ?? uniqueIds
-      const messages = new Map(partial?.messages.map(message => [message.message_id, message]))
-      const failed = new Set<string>()
-      let next = 0
-      async function readSources() {
-        while (next < pending.length) {
-          signal.throwIfAborted()
-          const messageId = pending[next++]
-          try {
-            messages.set(messageId, await api.message(messageId, signal))
-          } catch (error) {
-            signal.throwIfAborted()
-            if (error instanceof StaleSessionError) {
-              next = pending.length
-              throw error
-            }
-            if (!(error instanceof ApiError && error.status === 404)) failed.add(messageId)
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(FACT_SOURCE_CONCURRENCY, pending.length) }, readSources))
-      signal.throwIfAborted()
-      return {
-        messages: uniqueIds.flatMap(messageId => messages.get(messageId) ?? []),
-        failedMessageIds: pending.filter(messageId => failed.has(messageId)),
-      }
+      const { items, failedIds } = await fetchBatchByIds({
+        uniqueIds,
+        pending: partial?.failedMessageIds ?? uniqueIds,
+        existing: new Map(partial?.messages.map((message) => [message.message_id, message])),
+        fetcher: api.message,
+        signal,
+      })
+      return { messages: items, failedMessageIds: failedIds }
     },
   })
   const validatingSources = canRead && !query.isFetchedAfterMount
@@ -254,32 +274,14 @@ export function useProfileFacts(factIds: readonly string[], enabled: boolean) {
       const requested = retryRequest.current
       retryRequest.current = null
       const partial = requested === client.getQueryData(queryKey) ? requested : null
-      const pending = partial?.failedFactIds ?? uniqueIds
-      const facts = new Map(partial?.facts.map(fact => [fact.fact_id, fact]))
-      const failed = new Set<string>()
-      let next = 0
-      async function readFacts() {
-        while (next < pending.length) {
-          signal.throwIfAborted()
-          const factId = pending[next++]
-          try {
-            facts.set(factId, await api.fact(factId, signal))
-          } catch (error) {
-            signal.throwIfAborted()
-            if (error instanceof StaleSessionError) {
-              next = pending.length
-              throw error
-            }
-            if (!(error instanceof ApiError && error.status === 404)) failed.add(factId)
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(FACT_SOURCE_CONCURRENCY, pending.length) }, readFacts))
-      signal.throwIfAborted()
-      return {
-        facts: uniqueIds.flatMap(factId => facts.get(factId) ?? []),
-        failedFactIds: pending.filter(factId => failed.has(factId)),
-      }
+      const { items, failedIds } = await fetchBatchByIds({
+        uniqueIds,
+        pending: partial?.failedFactIds ?? uniqueIds,
+        existing: new Map(partial?.facts.map((fact) => [fact.fact_id, fact])),
+        fetcher: api.fact,
+        signal,
+      })
+      return { facts: items, failedFactIds: failedIds }
     },
   })
   const retryFailed = async () => {
@@ -326,14 +328,6 @@ export function useRefreshProfile() {
       await client.cancelQueries({ queryKey })
       if (isCurrentSession(session)) await client.invalidateQueries({ queryKey })
     },
-  })
-}
-
-export function useRemember() {
-  const invalidate = useInvalidateMemory()
-  return useMutation({
-    mutationFn: (req: RememberOptions) => api.remember(req),
-    onSuccess: invalidate,
   })
 }
 

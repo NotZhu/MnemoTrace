@@ -555,14 +555,6 @@
     text-decoration-color: rgb(var(--memory-focus));
   }
 
-  .fact-blue-tag {
-    @apply rounded bg-brand-cyan/15 px-1.5 py-px text-brand-cyan;
-  }
-
-  [data-theme='light'] .fact-blue-tag {
-    @apply bg-blue-50 text-blue-600;
-  }
-
   /* 时间轴标记与 Diff 对比块，兼顾深浅色主题对比度。 */
   .timeline-live-dot {
     background-color: rgb(var(--memory-mint));

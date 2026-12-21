@@ -1,6 +1,7 @@
 import { isSessionId } from './sessionId'
 import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
+import { formatDateTime } from './format'
 import { isValidApiKey } from './apiKey'
 import { readSseEvents } from './sse'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
@@ -317,7 +318,7 @@ export interface TimelineQuery {
 
 export type GraphQuery = NonNullable<operations['getGraph']['parameters']['query']>
 
-export function graphView(data: GraphResponse): GraphView {
+function graphView(data: GraphResponse): GraphView {
   if (!Array.isArray(data?.nodes) || !Array.isArray(data.edges) || typeof data.has_more !== 'boolean'
     || typeof data.evaluated_at !== 'string' || !isOptionalDateTime(data.evaluated_at)
     || data.nodes.some(node => !isEntityId(node?.entity_id) || typeof node.name !== 'string'
@@ -339,8 +340,8 @@ export function graphView(data: GraphResponse): GraphView {
     edges: data.edges.map(edge => ({
       source: edge.subject_entity_id, target: edge.object_entity_id, predicate: edge.predicate,
       fact_id: edge.fact_id, fact_text: edge.text, status: edge.status, live: edge.status === 'current',
-      valid_at_h: edge.valid_at ? new Date(edge.valid_at).toLocaleString() : undefined,
-      invalid_at_h: edge.invalid_at ? new Date(edge.invalid_at).toLocaleString() : null,
+      valid_at_h: edge.valid_at ? formatDateTime(edge.valid_at) : undefined,
+      invalid_at_h: edge.invalid_at ? formatDateTime(edge.invalid_at) : null,
     })),
   }
 }
