@@ -867,12 +867,26 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
         assert (
             "For assistant-only content, retain only conversation-specific recommendations, "
             "plans, analyses, solutions, or creations useful in later interactions. "
+            "A concrete output requested by the user for practical use also qualifies, "
+            "even when it relies on common knowledge. "
             "Record the concrete output with the key details needed to reuse it. "
             "Explicitly attribute it to the assistant."
         ) in system
         assert (
             "keep each option paired with its distinguishing features, reasons, "
             "or conditions in the fact text."
+        ) in system
+        assert (
+            "User: What is time blocking? Assistant: Time blocking is a method of dividing the day "
+            "into dedicated periods for specific activities. Extract no facts."
+        ) in system
+        assert (
+            'Extract: "The assistant suggested a study routine of 45-minute study sessions, '
+            '10-minute breaks, and a review of key points after each session."'
+        ) in system
+        assert (
+            "Preserve explicitly expressed feelings, evaluations, and motivations "
+            "associated with these facts in the same assertion."
         ) in system
         assert (
             "Write one fact for the whole list, pairing each option with its "

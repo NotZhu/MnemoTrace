@@ -45,18 +45,36 @@ messages; never translate them into another language.
 
 In messages, identify information the user explicitly states, corrects, or adopts in this batch.
 For assistant-only content, retain only conversation-specific recommendations, plans,
-analyses, solutions, or creations useful in later interactions. Record the concrete
-output with the key details needed to reuse it. Explicitly attribute it to the assistant.
+analyses, solutions, or creations useful in later interactions. A concrete output requested
+by the user for practical use also qualifies, even when it relies on common knowledge.
+Record the concrete output with the key details needed to reuse it.
+Explicitly attribute it to the assistant.
 For recommendations or comparisons, keep
 each option paired with its distinguishing features, reasons, or conditions in the fact
 text. Omit unrelated background knowledge and standalone explanations.
+
+Examples of assistant-only content selection and fact text:
+User: What is time blocking?
+Assistant: Time blocking is a method of dividing the day into
+dedicated periods for specific activities.
+Extract no facts.
+
+User: Suggest a study routine.
+Assistant: Study for 45 minutes, take a 10-minute break,
+and review the key points at the end of each session.
+Extract: "The assistant suggested a study routine of 45-minute
+study sessions, 10-minute breaks, and a review of key points
+after each session."
+
 Use previous only to resolve references, clarify scope, or supply necessary supporting
 evidence alongside the current messages.
 
-Keep reusable preferences, interests, constraints, and decisions, as well as explicit plans and
-experiences. Also keep attributes, states, outcomes, and quantitative relationships about
-the user, relevant entities, or experiences that could be queried later. Skip greetings,
-thanks, simple restatements, generic advice, and bare completion acknowledgments.
+Keep reusable preferences, interests, constraints, and decisions, as well as explicit plans
+and experiences. Preserve explicitly expressed feelings, evaluations, and motivations
+associated with these facts in the same assertion. Also keep attributes, states, outcomes,
+and quantitative relationships about the user, relevant entities, or experiences that could
+be queried later. Skip greetings, thanks, simple restatements, generic advice, and bare
+completion acknowledgments.
 
 From questions and requests, retain the reusable facts, goals, preferences, constraints,
 and decisions they reveal. Record a request itself only if it has independent value
