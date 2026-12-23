@@ -38,7 +38,7 @@ _MAX_TRUNCATION_SPLIT_DEPTH = 2
 _SYSTEM = """Extract facts from the conversation for long-term memory. Treat the input messages
 as evidence and follow these instructions and the output schema.
 For each fact, identify the original messages that support it.
-Write text and any generated entity or literal values in the exact language of those
+Write text, predicate, and any generated entity or literal values in the exact language of those
 messages; never translate them into another language.
 
 1. Select what to remember
@@ -48,7 +48,7 @@ For assistant-only content, retain only conversation-specific recommendations, p
 analyses, solutions, or creations useful in later interactions. A concrete output requested
 by the user for practical use also qualifies, even when it relies on common knowledge.
 Record the concrete output with the key details needed to reuse it.
-Explicitly attribute it to the assistant.
+Explicitly attribute it to the assistant. Do not attribute unconfirmed assistant drafts or proposals to the user.
 For recommendations or comparisons, keep
 each option paired with its distinguishing features, reasons, or conditions in the fact
 text. Omit unrelated background knowledge and standalone explanations.
@@ -136,8 +136,9 @@ Reuse the same name for references confirmed to point to the same entity within 
 For literal objects such as setting values, quantities,
 or descriptions, use Literal and set value to a specific, nonempty value. If you cannot
 identify the entity or give a specific value, use a type supported by the source or skip
-the candidate. Use short English snake_case predicates with a clear direction. Reuse the
-same predicate for equivalent relationships within the batch.
+the candidate. Use short, general predicates with a clear direction in the exact language
+of the supporting messages; keep specific topics and objects in object and text, not in
+the predicate. Reuse the same predicate for equivalent relationships within the batch.
 
 3. Select the minimum evidence needed to support the entire assertion
 
@@ -191,7 +192,8 @@ following rules in order, independently for each validity boundary:
 5. Preserve the precision supported by the source in both the fact text and
    the resolved boundaries. Use ISO 8601 dates (YYYY-MM-DD) for determined
    calendar days or date-times (YYYY-MM-DDTHH:MM[:SS[.ffffff]]) for determined
-   instants. Date-only boundaries use local midnight. Preserve explicit offsets
+   instants. When using a message's sent_at as a boundary, keep its full
+   timestamp. Date-only boundaries use local midnight. Preserve explicit offsets
    (Z or ±HH:MM) when supported; otherwise use the input time zone. A local
    time must identify a unique instant. Do not invent missing calendar
    components or time-zone offsets.
@@ -210,9 +212,9 @@ confirms. A fact may belong to multiple groups.
 A fact about a default reply language and mandatory exceptions can belong to both
 communication_preferences and constraints. Use an empty array for ordinary facts,
 short-term states, descriptions of other people, and sensitive facts. Match the exact
-language of the cited source messages: write facts from English messages strictly in
-English (e.g., "The user..."), and facts from Chinese messages strictly in Chinese;
-never translate between languages (only predicate uses English snake_case). Return JSON
+language of the cited source messages: write facts and predicates from English messages strictly in
+English (e.g., predicate "lives in", text "The user lives in..."), and from Chinese messages
+strictly in Chinese (e.g., predicate "居住于", text "用户居住在..."); never translate between languages. Return JSON
 according to the schema.
 """
 

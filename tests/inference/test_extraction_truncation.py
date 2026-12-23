@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from mnemotrace.application import extraction
 from mnemotrace.application.extraction import extract_facts
 from mnemotrace.application.operations import (
     ClaimedOperation,
@@ -367,7 +368,7 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
     filler = "a" * 1500
     context_budget = _seq_messages("bg", 3, content_suffix=filler)
     new_budget = _seq_messages("nw", 4, content_suffix=filler)
-    summary = "summary " * 100
+    summary = "summary " * 180
     budget_payloads: list[_ExtractionPromptPayload] = []
 
     def respond_budget(request: httpx.Request) -> httpx.Response:
@@ -391,12 +392,13 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
             batch[1].content,
         ]
 
-        # 精确选取上下文窗口：父窗口（4 条长新消息）放不下 bg-1 和摘要（只保留 bg-2、bg-3）；
+        # 按当前系统提示字节数动态卡紧预算，使父窗口（4 条长新消息）放不下全部 3 条背景和摘要；
         # 拆成左 2 条后可装回全部 3 条背景和摘要；右 2 条再截断拆成单条后，
-        # 深度 2 右左窗口（nw-3）因省去 nw-4 的空间，能重新装回被父窗口裁掉的 bg-1。
+        # 深度 2 右左窗口（nw-3）因省去 nw-4 的空间，能重新装回被父窗口和右窗口裁掉的背景。
+        system_bytes = len(extraction._SYSTEM.encode("utf-8"))
         tight_env = {
             **CHAT_ENV,
-            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": "26000",
+            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": str(15_600 + system_bytes),
         }
         async with configured_chat(respond_budget, env=tight_env) as llm:
             assert (
@@ -413,16 +415,15 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
         right_prev = [row["content"] for row in right_payload["previous"]]
         right_left_prev = [row["content"] for row in right_left_payload["previous"]]
 
-        assert parent_prev == [context_budget[1].content, context_budget[2].content]
+        assert 0 < len(parent_prev) < len(context_budget)
         assert "session_summary" not in parent_payload
+        pruned_bg = context_budget[-(len(parent_prev) + 1)].content
+        assert pruned_bg not in parent_prev
+        assert pruned_bg not in right_prev
         assert left_prev == [m.content for m in context_budget]
         assert left_payload.get("session_summary") == summary
-        assert context_budget[0].content not in right_prev
-        assert right_left_prev == [
-            *(m.content for m in context_budget),
-            new_budget[0].content,
-            new_budget[1].content,
-        ]
+        assert pruned_bg in right_left_prev
+        assert right_left_prev[-2:] == [new_budget[0].content, new_budget[1].content]
 
     asyncio.run(exercise())
 
