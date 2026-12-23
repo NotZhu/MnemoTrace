@@ -62,7 +62,7 @@ class _Model(FakeLLM):
         payload = json.loads(prompt)
         (message,) = payload["messages"]
         text = message["content"]
-        source = message["number"]
+        source = message["message_number"]
         item = _ASSERTIONS[text]
         return {
             "facts": [
@@ -74,14 +74,9 @@ class _Model(FakeLLM):
                         "value": item.object_value,
                     },
                     "text": text,
-                    "valid_at_evidence": {
-                        "kind": "message_time",
-                        "source_number": source,
-                        "value": None,
-                        "days": None,
-                    },
-                    "invalid_at_evidence": None,
-                    "source_numbers": [source],
+                    "valid_at": message["sent_at"],
+                    "invalid_at": None,
+                    "source_message_numbers": [source],
                     "profile_groups": [],
                     "labels": [],
                     "sensitive": text == self.sensitive_text,

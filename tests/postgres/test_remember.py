@@ -111,7 +111,8 @@ class _Model(FakeLLM):
             await self.extraction_hook(len(self.extraction_calls))
         if self.empty:
             return {"facts": []}
-        source = payload["messages"][0]["number"]
+        message = payload["messages"][0]
+        source = message["message_number"]
         return {
             "facts": [
                 {
@@ -119,14 +120,9 @@ class _Model(FakeLLM):
                     "predicate": _PREDICATE.value,
                     "object": {"kind": "Literal", "value": "英文"},
                     "text": _CURRENT,
-                    "valid_at_evidence": {
-                        "kind": "message_time",
-                        "source_number": source,
-                        "value": None,
-                        "days": None,
-                    },
-                    "invalid_at_evidence": None,
-                    "source_numbers": [source],
+                    "valid_at": message["sent_at"],
+                    "invalid_at": None,
+                    "source_message_numbers": [source],
                     "profile_groups": [],
                     "labels": [],
                     "sensitive": self.sensitive,
@@ -251,7 +247,7 @@ def test_remember_commits_messages_facts_indexes_and_audit(
             assert embedder.calls == [(_CURRENT,)]
             (extraction,) = model.extraction_calls
             rows = cast(list[dict[str, object]], extraction["previous"])
-            assert [row["number"] for row in rows] == list(range(1, 11))
+            assert [row["message_number"] for row in rows] == list(range(1, 11))
             assert [row["content"] for row in rows] == [
                 item.content for item in history[-10:]
             ]
@@ -754,24 +750,14 @@ def test_remember_writes_disjoint_facts_without_comparison(
             if "facts" not in response:
                 return response
             (template,) = cast(list[dict[str, object]], response["facts"])
-            (source,) = cast(list[int], template["source_numbers"])
-
-            def time_evidence(seconds: int) -> dict[str, object]:
-                return {
-                    "kind": "absolute",
-                    "source_number": source,
-                    "value": f"1970-01-01T00:00:{seconds:02d}Z",
-                    "days": None,
-                }
-
             return {
                 "facts": [
                     {
                         **template,
                         "object": {"kind": "Literal", "value": language},
                         "text": f"星河项目在第 {start} 至 {end} 秒使用{language}",
-                        "valid_at_evidence": time_evidence(start),
-                        "invalid_at_evidence": time_evidence(end),
+                        "valid_at": f"1970-01-01T00:00:{start:02d}Z",
+                        "invalid_at": f"1970-01-01T00:00:{end:02d}Z",
                     }
                     for language, start, end in (("中文", 10, 20), ("英文", 20, 30))
                 ]

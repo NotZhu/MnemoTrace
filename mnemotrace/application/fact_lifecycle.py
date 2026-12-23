@@ -95,7 +95,7 @@ def calculate_fact_writes(
         if source == target or target in uncertain_representatives:
             continue
         final_fact = updated.get(target, facts[target])
-        if not _covers_interval(incoming[source], final_fact):
+        if not _covers_interval(incoming[source].fact, final_fact):
             continue
         accepted.add(source)
         evidence = incoming[source].fact
@@ -183,16 +183,13 @@ def _select_representatives(
     return targets, set(retained)
 
 
-def _covers_interval(item: PreparedFact, target: Fact) -> bool:
-    fact = item.fact
-    if item.valid_at_evidence is not None and fact.valid_at is None:
-        return False
+def _covers_interval(fact: Fact, target: Fact) -> bool:
     if target.valid_at is not None and (
         fact.valid_at is None or fact.valid_at > target.valid_at
     ):
         return False
     if target.invalid_at is None:
-        return fact.invalid_at is None and item.invalid_at_evidence is None
+        return fact.invalid_at is None
     return fact.invalid_at is not None and fact.invalid_at >= target.invalid_at
 
 
@@ -219,7 +216,7 @@ def _resolve_cutoffs(
     direct_conflict_targets: dict[FactId, FactId] = {}
     pending_support_targets: dict[FactId, FactId] = {}
     for source, target in targets.items():
-        if source == target or _covers_interval(incoming[source], facts[target]):
+        if source == target or _covers_interval(incoming[source].fact, facts[target]):
             direct_conflict_targets[source] = target
         elif source not in suspended and incoming[source].fact.invalid_at is not None:
             pending_support_targets[source] = target
@@ -254,7 +251,7 @@ def _resolve_cutoffs(
             for source, target in pending_support_targets.items()
             if target not in uncertain_representatives
             and target in closed
-            and _covers_interval(incoming[source], closed[target])
+            and _covers_interval(incoming[source].fact, closed[target])
         }
         if rechecked_support_targets == confirmed_support_targets:
             return closed, triggers, uncertain_representatives
@@ -362,7 +359,7 @@ def _apply_cutoffs(
                     incoming[source_id]
                     for source_id in cutoff.compared_trigger_fact_ids
                     if source_id == later_id
-                    or _covers_interval(incoming[source_id], later)
+                    or _covers_interval(incoming[source_id].fact, later)
                 ),
                 None,
             )

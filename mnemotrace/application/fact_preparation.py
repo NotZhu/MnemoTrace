@@ -10,7 +10,7 @@ from ..domain.ids import SpaceId
 from ..domain.values import EntityRef, LiteralValue
 from ..ports.inference import Embedder, validate_embedding_batch
 from ..ports.runtime import IdGenerator
-from .extraction import EntityMention, ExtractedFact, TimeEvidence, UserMention
+from .extraction import EntityMention, ExtractedFact, UserMention
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,6 @@ class PreparedFact:
     fact: Fact
     entities: tuple[Entity, ...]
     vector: tuple[float, ...]
-    valid_at_evidence: TimeEvidence | None
-    invalid_at_evidence: TimeEvidence | None
 
 
 async def prepare_facts(
@@ -57,8 +55,6 @@ async def prepare_facts(
             entities = (subject, target)
             object_value = EntityRef(target.id)
 
-        valid_at = item.valid_at_evidence.at if item.valid_at_evidence else None
-        invalid_at = item.invalid_at_evidence.at if item.invalid_at_evidence else None
         fact = Fact(
             id=ids.new_fact_id(),
             space_id=space_id,
@@ -66,10 +62,10 @@ async def prepare_facts(
             predicate=item.predicate,
             object=object_value,
             text=item.text,
-            valid_at=valid_at,
-            invalid_at=invalid_at,
+            valid_at=item.valid_at,
+            invalid_at=item.invalid_at,
             created_at=received_at,
-            expired_at=received_at if invalid_at is not None else None,
+            expired_at=received_at if item.invalid_at is not None else None,
             provenance=item.provenance,
             labels=item.labels,
             sensitive=item.sensitive,
@@ -82,16 +78,8 @@ async def prepare_facts(
         vectors, expected_count=len(bound), dimension=embedder.dim
     )
     return tuple(
-        PreparedFact(
-            fact,
-            entities,
-            vector,
-            item.valid_at_evidence,
-            item.invalid_at_evidence,
-        )
-        for (fact, entities), item, vector in zip(
-            bound, extracted, validated, strict=True
-        )
+        PreparedFact(fact, entities, vector)
+        for (fact, entities), vector in zip(bound, validated, strict=True)
     )
 
 

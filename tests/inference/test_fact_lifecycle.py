@@ -128,6 +128,31 @@ def test_later_confirmation_cannot_support_original_start() -> None:
 
 
 @pytest.mark.parametrize(
+    ("old_start", "new_start", "adds_support"),
+    [(None, None, True), (None, 10.0, True), (10.0, None, False)],
+    ids=["both-unknown", "unknown-target", "known-target"],
+)
+def test_duplicate_evidence_with_unknown_start(
+    old_start: float | None, new_start: float | None, adds_support: bool
+) -> None:
+    """未知起点统一为空，候选不能用未知时间支持目标的已知起点。"""
+    old, repeat = _prepare(
+        candidate("old", start=old_start),
+        candidate("repeat", start=new_start),
+    )
+    result = _decide(
+        (repeat,),
+        (old.fact,),
+        FactComparison((repeat.fact.id, old.fact.id), "duplicate"),
+    )
+    expected = (
+        replace(old.fact, provenance=(*old.fact.provenance, *repeat.fact.provenance)),
+    )
+    assert result.facts == (expected if adds_support else ())
+    assert not result.cutoff_triggers
+
+
+@pytest.mark.parametrize(
     ("old_end", "new_end", "adds_support"),
     [
         (30.0, None, False),

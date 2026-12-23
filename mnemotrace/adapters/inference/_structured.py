@@ -88,7 +88,10 @@ def _schema_errors(error: ValidationError) -> Iterator[ValidationError]:
     if error.validator == "anyOf":
         # 端口只支持可空 anyOf。非空输入应收到实际分支的字段错误。
         for child in error.context:
-            if child.schema != {"type": "null"}:
+            if (
+                not isinstance(child.schema, Mapping)
+                or child.schema.get("type") != "null"
+            ):
                 yield from _schema_errors(child)
     else:
         yield error
@@ -111,6 +114,12 @@ def _schema_node(value: object) -> dict[str, object]:
         # 端口将所有不受支持的 schema 统一报告为 ValueError。
         raise ValueError("每个 schema 节点须为对象")  # noqa: TRY004
     node = cast(Mapping[str, object], value)
+    if "description" in node:
+        description = node["description"]
+        if not isinstance(description, str):
+            raise ValueError("schema 的 description 须为字符串")
+        constraints = {key: item for key, item in node.items() if key != "description"}
+        return {**_schema_node(constraints), "description": description}
     kind = node.get("type")
     if set(node) == {"anyOf"}:
         branches = node["anyOf"]

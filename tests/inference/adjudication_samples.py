@@ -3,7 +3,6 @@
 from mnemotrace.application.extraction import (
     EntityMention,
     ExtractedFact,
-    TimeEvidence,
     UserMention,
 )
 from mnemotrace.domain.ids import MessageId, SpaceId
@@ -32,12 +31,8 @@ def candidate(
         predicate=Predicate(predicate),
         object=target,
         text=text,
-        valid_at_evidence=TimeEvidence("message_time", source, start)
-        if start is not None
-        else None,
-        invalid_at_evidence=TimeEvidence("absolute", source, end)
-        if end is not None
-        else None,
+        valid_at=start,
+        invalid_at=end,
         provenance=(source, *other_evidence),
         labels=(),
         sensitive=False,

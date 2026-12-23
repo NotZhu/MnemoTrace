@@ -59,9 +59,9 @@ _FACT = "项目 Atlas-903 默认导出 XLSX"
 
 
 class _Model(FakeLLM):
-    def __init__(self, *, relative_day: int | None = None) -> None:
+    def __init__(self, *, starts_today: bool = False) -> None:
         self.prompts: list[dict[str, object]] = []
-        self._relative_day = relative_day
+        self._starts_today = starts_today
 
     async def _structured_response(
         self, *, system: str, prompt: str, schema: Mapping[str, object]
@@ -69,7 +69,7 @@ class _Model(FakeLLM):
         request = json.loads(prompt)
         self.prompts.append(request)
         (message,) = request["messages"]
-        expected_text = _FACT if self._relative_day is None else f"今天起，{_FACT}"
+        expected_text = f"今天起，{_FACT}" if self._starts_today else _FACT
         if message["content"] != expected_text:
             return {"facts": []}
         return {
@@ -79,16 +79,13 @@ class _Model(FakeLLM):
                     "predicate": "export_format",
                     "object": {"kind": "Literal", "value": "XLSX"},
                     "text": _FACT,
-                    "valid_at_evidence": {
-                        "kind": "message_time"
-                        if self._relative_day is None
-                        else "relative_date",
-                        "source_number": message["number"],
-                        "value": None,
-                        "days": self._relative_day,
-                    },
-                    "invalid_at_evidence": None,
-                    "source_numbers": [message["number"]],
+                    "valid_at": (
+                        datetime.fromisoformat(message["sent_at"]).date().isoformat()
+                        if self._starts_today
+                        else message["sent_at"]
+                    ),
+                    "invalid_at": None,
+                    "source_message_numbers": [message["message_number"]],
                     "profile_groups": [],
                     "labels": [],
                     "sensitive": False,
@@ -399,10 +396,10 @@ def test_http_admission_idempotency_capacity_and_publication(
             assert await runner.run_once()
             assert model.prompts[1]["previous"] == [
                 {
-                    "number": 1,
+                    "message_number": 1,
                     "role": "user",
                     "content": _FACT,
-                    "reference_time": datetime.fromisoformat(
+                    "sent_at": datetime.fromisoformat(
                         original.json()["sent_at"]
                     ).isoformat(),
                 }
@@ -444,7 +441,9 @@ def test_http_write_worker_uses_extraction_timezone(
         _env: Mapping[str, str], *, decision: bool, llm: bool, embed: bool
     ) -> AsyncIterator[InferenceClients]:
         yield InferenceClients(
-            decision=FakeDecision(), llm=_Model(relative_day=0), embedder=FakeEmbedder()
+            decision=FakeDecision(),
+            llm=_Model(starts_today=True),
+            embedder=FakeEmbedder(),
         )
 
     async def consume_one(

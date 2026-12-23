@@ -14,7 +14,6 @@ from mnemotrace.adapters.inference._http import InferenceRequestError
 from mnemotrace.application.adjudication import compare_facts
 from mnemotrace.application.extraction import (
     EntityMention,
-    TimeEvidence,
     UserMention,
     extract_facts,
 )
@@ -92,14 +91,9 @@ def _fact(**overrides: object) -> dict[str, object]:
         "predicate": "default_reply_language",
         "object": {"kind": "Literal", "value": "英文"},
         "text": "用户从 2026 年 11 月 23 日开始默认用英文回复。",
-        "valid_at_evidence": {
-            "kind": "relative_date",
-            "source_number": 1,
-            "value": None,
-            "days": 7,
-        },
-        "invalid_at_evidence": None,
-        "source_numbers": [3, 1],
+        "valid_at": "2026-11-23",
+        "invalid_at": None,
+        "source_message_numbers": [3, 1],
         "profile_groups": [],
         "labels": ["user_preferences"],
         "sensitive": False,
@@ -112,7 +106,17 @@ def test_extraction_bounds_enum_arrays_and_deduplicates_at_limit() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
-        fields = schema["properties"]["facts"]["items"]["properties"]
+        fact_schema = schema["properties"]["facts"]["items"]
+        fields = fact_schema["properties"]
+        for field in ("valid_at", "invalid_at"):
+            assert fields[field]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+            assert fields[field]["description"]
+        assert fields["source_message_numbers"] == {
+            "type": "array",
+            "items": {"type": "integer"},
+        }
+        assert set(fact_schema["required"]) == set(_fact())
+        assert fact_schema["additionalProperties"] is False
         assert fields["labels"]["maxItems"] == len(KNOWN_LABELS)
         assert fields["profile_groups"]["maxItems"] == len(ProfileGroup)
         fact = _fact(
@@ -145,16 +149,16 @@ def test_extraction_keeps_a_contiguous_suffix_with_new_evidence_numbers(
         nonlocal calls
         calls += 1
         prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
-        assert [(row["number"], row["content"]) for row in prompt["previous"]] == [
-            (1, recent.content)
-        ]
-        assert [(row["number"], row["content"]) for row in prompt["messages"]] == [
-            (2, new.content)
-        ]
+        assert [
+            (row["message_number"], row["content"]) for row in prompt["previous"]
+        ] == [(1, recent.content)]
+        assert [
+            (row["message_number"], row["content"]) for row in prompt["messages"]
+        ] == [(2, new.content)]
         assert "session_summary" not in prompt
         refs = [2, 1] if calls == 2 else [3]
         return chat_response(
-            json.dumps({"facts": [_fact(source_numbers=refs, valid_at_evidence=None)]})
+            json.dumps({"facts": [_fact(source_message_numbers=refs, valid_at=None)]})
         )
 
     async def exercise() -> None:
@@ -264,7 +268,9 @@ def test_upstream_correction_input_limit_preserves_validation_error() -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
-            return chat_response(json.dumps({"facts": [_fact(source_numbers=[99])]}))
+            return chat_response(
+                json.dumps({"facts": [_fact(source_message_numbers=[99])]})
+            )
         return httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})
 
     async def exercise() -> None:
@@ -325,13 +331,8 @@ def test_extraction_anchors_relative_date_to_evidence(
                     "facts": [
                         _fact(
                             text=fact_text,
-                            source_numbers=[3.0, 1.0],
-                            valid_at_evidence={
-                                "kind": "relative_date",
-                                "source_number": 1.0,
-                                "value": None,
-                                "days": 7.0,
-                            },
+                            source_message_numbers=[3.0, 1.0],
+                            valid_at="2026-11-23" if known_time else None,
                         )
                     ]
                 },
@@ -350,25 +351,21 @@ def test_extraction_anchors_relative_date_to_evidence(
         assert fact.text == fact_text
         assert fact.provenance == (MessageId("proposal"), MessageId("confirmation"))
         assert fact.labels == (Label("user_preferences"),)
-        assert not fact.sensitive and fact.invalid_at_evidence is None
+        assert not fact.sensitive and fact.invalid_at is None
         expected = datetime(2026, 11, 23, tzinfo=_ZONE).timestamp()
-        assert fact.valid_at_evidence == TimeEvidence(
-            "relative_date",
-            MessageId("proposal"),
-            expected if known_time else None,
-        )
+        assert fact.valid_at == (expected if known_time else None)
         (request,) = calls
         sent = json.loads(request.content)
         payload = json.loads(sent["messages"][-1]["content"])
-        assert [row["number"] for row in payload["previous"]] == [1, 2]
-        assert [row["number"] for row in payload["messages"]] == [3, 4]
+        assert [row["message_number"] for row in payload["previous"]] == [1, 2]
+        assert [row["message_number"] for row in payload["messages"]] == [3, 4]
         assert payload["previous"][0] == {
-            "number": 1,
+            "message_number": 1,
             "role": "assistant",
             "content": "建议从下周一开始默认用英文。",
-            "reference_time": "2026-11-16T00:30:00+08:00" if known_time else None,
+            "sent_at": "2026-11-16T00:30:00+08:00" if known_time else None,
         }
-        assert payload["messages"][0]["reference_time"] == "2026-11-17T10:00:00+08:00"
+        assert payload["messages"][0]["sent_at"] == "2026-11-17T10:00:00+08:00"
 
     asyncio.run(exercise())
 
@@ -378,19 +375,9 @@ def test_extraction_separates_message_time_and_calendar_end() -> None:
     response = _fact(
         object={"kind": "Entity", "value": "星河项目"},
         text="用户从现在起负责星河项目，直到 12 月 1 日。",
-        valid_at_evidence={
-            "kind": "message_time",
-            "source_number": 3,
-            "value": None,
-            "days": None,
-        },
-        invalid_at_evidence={
-            "kind": "absolute",
-            "source_number": 3,
-            "value": "2026-12-01",
-            "days": None,
-        },
-        source_numbers=[3],
+        valid_at="2026-11-17T10:00:00+08:00",
+        invalid_at="2026-12-01",
+        source_message_numbers=[3],
         sensitive=True,
     )
 
@@ -402,14 +389,8 @@ def test_extraction_separates_message_time_and_calendar_end() -> None:
             (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
         assert fact.object == EntityMention("星河项目")
         assert fact.sensitive
-        assert fact.valid_at_evidence == TimeEvidence(
-            "message_time", MessageId("confirmation"), _CONFIRMED_AT
-        )
-        assert fact.invalid_at_evidence == TimeEvidence(
-            "absolute",
-            MessageId("confirmation"),
-            datetime(2026, 12, 1, tzinfo=_ZONE).timestamp(),
-        )
+        assert fact.valid_at == _CONFIRMED_AT
+        assert fact.invalid_at == datetime(2026, 12, 1, tzinfo=_ZONE).timestamp()
 
     asyncio.run(exercise())
 
@@ -426,31 +407,23 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
         "termination", Role.USER, "从 11 月 10 日 9 点起我不再值班。", _RECEIVED_AT
     )
 
-    def absolute(source: int, value: str) -> dict[str, object]:
-        return {
-            "kind": "absolute",
-            "source_number": source,
-            "value": value,
-            "days": None,
-        }
-
     extraction = {
         "facts": [
             _fact(
                 predicate=predicate,
                 text="用户从 11 月 1 日 9 点到 11 月 10 日 9 点值班。",
                 object={"kind": "Literal", "value": "值班"},
-                valid_at_evidence=absolute(1, first),
-                invalid_at_evidence=absolute(1, last),
-                source_numbers=[1],
+                valid_at=first,
+                invalid_at=last,
+                source_message_numbers=[1],
                 labels=[],
             ),
             _fact(
                 predicate=predicate,
                 text="用户从 11 月 10 日 9 点起不再值班。",
                 object={"kind": "Literal", "value": "不值班"},
-                valid_at_evidence=absolute(2, last),
-                source_numbers=[2],
+                valid_at=last,
+                source_message_numbers=[2],
                 labels=[],
             ),
         ],
@@ -458,7 +431,7 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        assert [row["number"] for row in payload["messages"]] == [1, 2]
+        assert [row["message_number"] for row in payload["messages"]] == [1, 2]
         return chat_response(json.dumps(extraction))
 
     async def exercise() -> None:
@@ -541,19 +514,14 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
                 predicate="plans_to_visit",
                 object={"kind": "Location", "value": "上海"},
                 text=plan_text,
-                valid_at_evidence={
-                    "kind": "message_time",
-                    "source_number": 1,
-                    "value": None,
-                    "days": None,
-                },
-                source_numbers=[1],
+                valid_at="2026-11-17T02:00:00Z",
+                source_message_numbers=[1],
             ),
             _fact(
                 object={"kind": "Literal", "value": "中文"},
                 text="用户以前默认用中文，起始时间未知。",
-                valid_at_evidence=None,
-                source_numbers=[2],
+                valid_at=None,
+                source_message_numbers=[2],
             ),
         ]
     }
@@ -565,97 +533,111 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
             plan, historical = await extract_facts(llm, (), messages)
         assert plan.text == plan_text
         assert plan.object == EntityMention("上海", EntityType.LOCATION)
-        assert plan.valid_at_evidence == TimeEvidence(
-            "message_time", MessageId("plan"), _CONFIRMED_AT
-        )
-        assert plan.invalid_at_evidence is None and historical.valid_at_evidence is None
+        assert plan.valid_at == _CONFIRMED_AT
+        assert plan.invalid_at is None and historical.valid_at is None
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("value", ["2026", "9:00", "09:00.5", "09:00+08:00", "24:00"])
-def test_extraction_rejects_invalid_relative_clock(value: str) -> None:
-    """相对日期的本地时间只接受 HH:MM 或 HH:MM:SS。"""
-    invalid = _fact(
-        valid_at_evidence={
-            "kind": "relative_date",
-            "source_number": 1,
-            "value": value,
-            "days": 7,
-        },
-    )
-
-    async def exercise() -> None:
-        async with configured_chat(
-            lambda _: chat_response(json.dumps({"facts": [_fact(), invalid]}))
-        ) as llm:
-            with pytest.raises(
-                InvalidStructuredOutput, match="time format or evidence is invalid"
-            ):
-                await extract_facts(llm, *_batch(), timezone=_ZONE)
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("value", ["09:00", "09:00:30"])
-def test_extraction_accepts_relative_clock(value: str) -> None:
-    """相对日期能解析精确到分或秒的本地时间。"""
+@pytest.mark.parametrize("period", ["2025年", "2026年10月", "上周"])
+def test_extraction_keeps_imprecise_dates_in_fact_text(period: str) -> None:
+    """原文没有确定生效日时，保留粗精度时间并接受空边界。"""
+    text = f"用户于{period}搬到上海居住。"
+    message = _message("move", Role.USER, text, _CONFIRMED_AT)
     response = _fact(
-        valid_at_evidence={
-            "kind": "relative_date",
-            "source_number": 1,
-            "value": value,
-            "days": 7,
-        },
+        text=text,
+        predicate="lives_in",
+        object={"kind": "Location", "value": "上海"},
+        valid_at=None,
+        source_message_numbers=[1],
     )
 
     async def exercise() -> None:
         async with configured_chat(
             lambda _: chat_response(json.dumps({"facts": [response]}))
         ) as llm:
-            (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
-        seconds = 30 if value == "09:00:30" else 0
-        assert fact.valid_at_evidence == TimeEvidence(
-            "relative_date",
-            MessageId("proposal"),
-            datetime(2026, 11, 23, 9, 0, seconds, tzinfo=_ZONE).timestamp(),
-        )
+            (fact,) = await extract_facts(llm, (), (message,), timezone=_ZONE)
+        assert fact.text == text
+        assert fact.valid_at is None and fact.invalid_at is None
+        assert fact.provenance == (message.id,)
 
     asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(
-    ("reference_time", "clock_time"),
+    "value",
     [
-        (datetime(2026, 3, 7, 12, tzinfo=UTC), "02:30"),
-        (datetime(2026, 10, 31, 12, tzinfo=UTC), "01:30"),
+        "2026",
+        "2026-11",
+        "2026-W48",
+        "09:00",
+        "2026-11-23T09:00.5",
+        "2026-11-23T24:00",
+        "2026-02-29",
+        "2026-11-23T09:00+08:60",
+    ],
+)
+def test_extraction_rejects_invalid_calendar_time(value: str) -> None:
+    """结构化边界必须为合法、完整的日期或日期时间。"""
+    invalid = _fact(valid_at=value)
+
+    async def exercise() -> None:
+        async with configured_chat(
+            lambda _: chat_response(json.dumps({"facts": [_fact(), invalid]}))
+        ) as llm:
+            with pytest.raises(InvalidStructuredOutput, match="time format is invalid"):
+                await extract_facts(llm, *_batch(), timezone=_ZONE)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-11-23T09:00", datetime(2026, 11, 23, 9, tzinfo=_ZONE)),
+        ("2026-11-23T09:00:30", datetime(2026, 11, 23, 9, 0, 30, tzinfo=_ZONE)),
+        (
+            "2026-11-23T09:00:30.123456+08:00",
+            datetime(2026, 11, 23, 9, 0, 30, 123456, tzinfo=_ZONE),
+        ),
+        ("2028-02-29", datetime(2028, 2, 29, tzinfo=_ZONE)),
+        ("2027-01-01", datetime(2027, 1, 1, tzinfo=_ZONE)),
+    ],
+)
+def test_extraction_accepts_calendar_time(value: str, expected: datetime) -> None:
+    """日期、精确时刻、闰日及跨年日期均使用既有时区和时间戳规则。"""
+    response = _fact(valid_at=value)
+
+    async def exercise() -> None:
+        async with configured_chat(
+            lambda _: chat_response(json.dumps({"facts": [response]}))
+        ) as llm:
+            (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
+        assert fact.valid_at == expected.timestamp()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("sent_at", "value"),
+    [
+        (datetime(2026, 3, 7, 12, tzinfo=UTC), "2026-03-08T02:30"),
+        (datetime(2026, 10, 31, 12, tzinfo=UTC), "2026-11-01T01:30"),
     ],
     ids=["skipped-hour", "repeated-hour"],
 )
-@pytest.mark.parametrize("kind", ["absolute", "relative_date"])
-def test_extraction_rejects_nonunique_local_time(
-    kind: str, reference_time: datetime, clock_time: str
-) -> None:
-    """绝对时间与相对日期都须拒绝跳过或重复的本地时刻。"""
-    target_date = reference_time.date() + timedelta(days=1)
-    value = (
-        f"{target_date.isoformat()}T{clock_time}" if kind == "absolute" else clock_time
-    )
+def test_extraction_rejects_nonunique_local_time(sent_at: datetime, value: str) -> None:
+    """拒绝经过模型解析后仍不存在或重复的本地时刻。"""
     response = _fact(
-        valid_at_evidence={
-            "kind": kind,
-            "source_number": 1,
-            "value": value,
-            "days": None if kind == "absolute" else 1,
-        },
-        source_numbers=[1],
+        valid_at=value,
+        source_message_numbers=[1],
     )
     messages = (
         _message(
             "change",
             Role.USER,
-            f"从 {target_date.isoformat()} {clock_time} 起默认用英文。",
-            reference_time.timestamp(),
+            f"从 {value} 起默认用英文。",
+            sent_at.timestamp(),
         ),
     )
 
@@ -663,9 +645,7 @@ def test_extraction_rejects_nonunique_local_time(
         async with configured_chat(
             lambda _: chat_response(json.dumps({"facts": [response]}))
         ) as llm:
-            with pytest.raises(
-                InvalidStructuredOutput, match="time format or evidence is invalid"
-            ):
+            with pytest.raises(InvalidStructuredOutput, match="time format is invalid"):
                 await extract_facts(llm, (), messages, timezone=_NEW_YORK)
 
     asyncio.run(exercise())
@@ -685,13 +665,8 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
 ) -> None:
     """普通本地时刻与明确偏移的时刻都能解析到正确的 UTC 时间。"""
     response = _fact(
-        valid_at_evidence={
-            "kind": "absolute",
-            "source_number": 1,
-            "value": value,
-            "days": None,
-        },
-        source_numbers=[1],
+        valid_at=value,
+        source_message_numbers=[1],
     )
     messages = (
         _message("change", Role.USER, f"从 {value} 起默认用英文。", _CONFIRMED_AT),
@@ -702,10 +677,8 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
             lambda _: chat_response(json.dumps({"facts": [response]}))
         ) as llm:
             (fact,) = await extract_facts(llm, (), messages, timezone=_NEW_YORK)
-        assert fact.valid_at_evidence == TimeEvidence(
-            "absolute",
-            MessageId("change"),
-            datetime(2026, 11, 1, utc_hour, 30, tzinfo=UTC).timestamp(),
+        assert (
+            fact.valid_at == datetime(2026, 11, 1, utc_hour, 30, tzinfo=UTC).timestamp()
         )
 
     asyncio.run(exercise())
@@ -714,44 +687,14 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"source_numbers": [1, 99]}, "valid message numbers"),
-        ({"source_numbers": []}, "valid message numbers"),
-        ({"source_numbers": [1, 2]}, "message from the current batch"),
-        ({"source_numbers": [3]}, "one of this fact's source messages"),
+        ({"source_message_numbers": [1, 99]}, "valid message numbers"),
+        ({"source_message_numbers": []}, "valid message numbers"),
+        ({"source_message_numbers": [1, 2]}, "message from the current batch"),
         ({"text": " "}, "nonempty text"),
-        (
-            {
-                "valid_at_evidence": {
-                    "kind": "absolute",
-                    "source_number": 3,
-                    "value": "2026-W48",
-                    "days": None,
-                }
-            },
-            "time format or evidence is invalid",
-        ),
-        (
-            {
-                "valid_at_evidence": {
-                    "kind": "relative_date",
-                    "source_number": 1,
-                    "value": None,
-                    "days": None,
-                }
-            },
-            "time format or evidence is invalid",
-        ),
-        (
-            {
-                "invalid_at_evidence": {
-                    "kind": "absolute",
-                    "source_number": 3,
-                    "value": "2026-11-01",
-                    "days": None,
-                }
-            },
-            "must precede the end time",
-        ),
+        ({"valid_at": "2026-W48"}, "time format is invalid"),
+        ({"valid_at": 42}, "JSON Schema"),
+        ({"invalid_at": "2026-11-01"}, "must precede the end time"),
+        ({"invalid_at": "2026-11-23"}, "must precede the end time"),
         ({"labels": [42]}, "JSON Schema"),
         ({"labels": ["unlisted"]}, "JSON Schema enum rule"),
         ({"labels": [" sports "]}, "JSON Schema enum rule"),
@@ -771,38 +714,18 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         ({"subject": {"kind": "User", "value": "其他人"}}, "Set value to null"),
         ({"object": {"kind": "Literal", "value": "  "}}, "nonempty text"),
         ({"sensitive": "false"}, "JSON Schema type rule"),
-        (
-            {
-                "valid_at_evidence": {
-                    "kind": "relative_date",
-                    "source_number": 3,
-                    "value": " ",
-                    "days": 0,
-                }
-            },
-            "time format or evidence is invalid",
-        ),
-        (
-            {
-                "valid_at_evidence": {
-                    "kind": "message_time",
-                    "source_number": 3,
-                    "value": "",
-                    "days": 0,
-                }
-            },
-            "time format or evidence is invalid",
-        ),
+        ({"valid_at": " "}, "time format is invalid"),
+        ({"invalid_at": ""}, "time format is invalid"),
     ],
     ids=[
         "unknown-reference",
         "no-reference",
         "only-history",
-        "unreferenced-anchor",
         "blank-text",
         "week-only-date",
-        "invalid-time",
+        "nonstring-time",
         "invalid-interval",
+        "empty-interval",
         "nonstring-label",
         "unknown-label",
         "padded-label",
@@ -813,8 +736,8 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         "conflicting-user-value",
         "blank-literal",
         "nonboolean-sensitive",
-        "blank-relative-time",
-        "message-time-with-days",
+        "blank-start",
+        "blank-end",
     ],
 )
 def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
@@ -846,16 +769,16 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
     )
     user_backed = _fact(
         text="用户确认的偏好事实。",
-        source_numbers=[3, 1],
+        source_message_numbers=[3, 1],
         profile_groups=["preferences"],
     )
     assistant_only = _fact(
         predicate="received_release_checklist",
         object={"kind": "Literal", "value": "发布清单的第一步是运行单元测试"},
         text="助手给出的发布清单将运行单元测试列为第一步。",
-        source_numbers=[4],
+        source_message_numbers=[4],
         profile_groups=["preferences", "basic"],
-        valid_at_evidence=None,
+        valid_at=None,
     )
     calls = 0
 
@@ -927,8 +850,9 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
     ("mode", "overrides", "feedback"),
     [
         ("json_object", {"object": {"kind": "Literal", "value": None}}, "object.value"),
-        ("prompt", {"source_numbers": [1, 99]}, "source_numbers"),
-        ("json_schema", {"source_numbers": [3]}, "valid_at_evidence.source_number"),
+        ("prompt", {"source_message_numbers": [1, 99]}, "source_message_numbers"),
+        ("json_schema", {"valid_at": "2026-11"}, "valid_at"),
+        ("json_schema", {"invalid_at": "2026-11"}, "invalid_at"),
         ("json_schema", {"text": " "}, "text"),
     ],
 )
@@ -1016,7 +940,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
     second_answer = json.dumps(
         {
             "facts": [
-                _fact(source_numbers=[99], text=" "),
+                _fact(source_message_numbers=[99], text=" "),
                 _fact(object={"kind": "Literal", "value": None}),
             ]
         }
@@ -1060,7 +984,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
             "- Field path facts[1].text: Provide valid, nonempty text.",
         ]
         assert retry_two[3]["content"].splitlines()[1:] == [
-            "- Field path facts[0].source_numbers: Use only valid message numbers for evidence.",
+            "- Field path facts[0].source_message_numbers: Use only valid message numbers for evidence.",
             "- Field path facts[0].text: Provide valid, nonempty text.",
             "- Field path facts[1].object.value: Provide valid, nonempty text.",
         ]
@@ -1081,7 +1005,9 @@ def test_extraction_http_retry_limit_is_shared_between_rounds() -> None:
     def respond(_: httpx.Request) -> httpx.Response:
         if next(statuses) == 503:
             return httpx.Response(503, headers={"Retry-After": "0"})
-        return chat_response(json.dumps({"facts": [_fact(source_numbers=[99])]}))
+        return chat_response(
+            json.dumps({"facts": [_fact(source_message_numbers=[99])]})
+        )
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
@@ -1093,7 +1019,9 @@ def test_extraction_http_retry_limit_is_shared_between_rounds() -> None:
     asyncio.run(exercise())
 
 
-def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
+def test_extraction_normalizes_equivalent_fields_on_the_first_answer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """字段规整保留原始正文、身份、实际证据集合以及区间。"""
     user = _fact(
         subject={"kind": "User", "value": " \t"},
@@ -1101,30 +1029,15 @@ def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
         text=" 合成用户事实。 ",
         labels=["user_preferences", "sports", "sports"],
         profile_groups=["preferences", "basic", "basic"],
-        source_numbers=[3, 1, 3.0],
-        valid_at_evidence={
-            "kind": "message_time",
-            "source_number": 3,
-            "value": " ",
-            "days": None,
-        },
-        invalid_at_evidence={
-            "kind": "absolute",
-            "source_number": 3,
-            "value": " 2026-11-23 09:00+08:00 ",
-            "days": None,
-        },
+        source_message_numbers=[3, 1, 3.0],
+        valid_at=" 2026-11-17T10:00:00+08:00 ",
+        invalid_at=" 2026-11-23 09:00+08:00 ",
     )
     entity = _fact(
         subject={"kind": "Entity", "value": " 合成实体 "},
         object={"kind": "Literal", "value": " 合成值 "},
         profile_groups=["basic"],
-        valid_at_evidence={
-            "kind": "relative_date",
-            "source_number": 1,
-            "value": " 10:00 ",
-            "days": 7,
-        },
+        valid_at=" 2026-11-23T10:00 ",
     )
     sensitive = _fact(sensitive=True, profile_groups=["preferences"])
     calls = 0
@@ -1143,25 +1056,19 @@ def test_extraction_normalizes_equivalent_fields_on_the_first_answer() -> None:
         assert first.labels == (Label("sports"), Label("user_preferences"))
         assert first.profile_groups == (ProfileGroup.BASIC, ProfileGroup.PREFERENCES)
         assert first.provenance == (MessageId("proposal"), MessageId("confirmation"))
-        assert first.valid_at_evidence == TimeEvidence(
-            "message_time", MessageId("confirmation"), _CONFIRMED_AT
-        )
-        assert first.invalid_at_evidence == TimeEvidence(
-            "absolute",
-            MessageId("confirmation"),
-            datetime(2026, 11, 23, 1, tzinfo=UTC).timestamp(),
-        )
+        assert first.valid_at == _CONFIRMED_AT
+        assert first.invalid_at == datetime(2026, 11, 23, 1, tzinfo=UTC).timestamp()
         assert second.subject == EntityMention(" 合成实体 ")
         assert second.object == LiteralValue(" 合成值 ")
-        assert second.valid_at_evidence == TimeEvidence(
-            "relative_date",
-            MessageId("proposal"),
-            datetime(2026, 11, 23, 2, tzinfo=UTC).timestamp(),
-        )
+        assert second.valid_at == datetime(2026, 11, 23, 2, tzinfo=UTC).timestamp()
         assert third.sensitive is True
         assert second.profile_groups == third.profile_groups == ()
 
+    caplog.set_level("INFO")
     asyncio.run(exercise())
+    assert "field=valid_at rule=trimmed count=2" in caplog.text
+    assert "field=invalid_at rule=trimmed count=1" in caplog.text
+    assert "field=invalid_at rule=date_time_separator count=1" in caplog.text
 
 
 @pytest.mark.parametrize("corrected", [True, False], ids=["commit", "reject"])
@@ -1171,13 +1078,13 @@ def test_remember_publishes_only_after_valid_extraction(
     """worker 只提交完整通过校验的结果，失败日志只记录规则和字段。"""
     private_input = "合成用户输入"
     private_output = "合成的无效端点名称"
-    valid = _fact(source_numbers=[1], valid_at_evidence=None)
+    valid = _fact(source_message_numbers=[1], valid_at=None)
     second = _fact(
         subject={"kind": "Entity", "value": "合成实体"},
         predicate="fictional_preference",
         text="合成实体偏好第二种选项。",
-        source_numbers=[1],
-        valid_at_evidence=None,
+        source_message_numbers=[1],
+        valid_at=None,
     )
     invalid = {
         **second,
@@ -1253,9 +1160,10 @@ def test_remember_publishes_only_after_valid_extraction(
 def test_extraction_deduplicates_only_equal_facts() -> None:
     """完整字段相同的事实去重，正文、时间或来源有差异的事实保留。"""
     original = _fact()
+    equivalent_time = _fact(valid_at="2026-11-22T16:00:00Z")
     different_text = _fact(text="另一条有独立证据支持的合成断言。")
-    different_time = _fact(valid_at_evidence=None)
-    different_source = _fact(source_numbers=[1, 2, 3])
+    different_time = _fact(valid_at=None)
+    different_source = _fact(source_message_numbers=[1, 2, 3])
 
     def respond(_: httpx.Request) -> httpx.Response:
         return chat_response(
@@ -1264,7 +1172,7 @@ def test_extraction_deduplicates_only_equal_facts() -> None:
                     "facts": [
                         original,
                         different_text,
-                        original,
+                        equivalent_time,
                         different_time,
                         different_source,
                         different_text,
@@ -1280,7 +1188,7 @@ def test_extraction_deduplicates_only_equal_facts() -> None:
             )
         assert first.text == original["text"]
         assert second.text == different_text["text"]
-        assert third.valid_at_evidence is None
+        assert third.valid_at is None
         assert fourth.provenance == (
             MessageId("proposal"),
             MessageId("context"),
@@ -1366,7 +1274,9 @@ def test_summary_is_optional_background_and_leaves_original_evidence_numbering_i
 
 def test_summary_cannot_be_referenced_as_an_extra_source_message() -> None:
     def respond(_: httpx.Request) -> httpx.Response:
-        return chat_response(json.dumps({"facts": [_fact(source_numbers=[3, 5])]}))
+        return chat_response(
+            json.dumps({"facts": [_fact(source_message_numbers=[3, 5])]})
+        )
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
@@ -1386,8 +1296,8 @@ def test_assistant_only_batch_extracts_deliverable() -> None:
         predicate="received_meeting_agenda",
         object={"kind": "Literal", "value": "复核上周待办"},
         text="助手给出的例会议程第一项是复核上周待办。",
-        source_numbers=[2],
-        valid_at_evidence=None,
+        source_message_numbers=[2],
+        valid_at=None,
         profile_groups=["constraints"],
     )
 

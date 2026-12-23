@@ -217,6 +217,7 @@ class LLM(Protocol):
         可用非负整数 maxItems 限制元素数量。
         标量支持 string、integer、number、boolean、null 及标量 enum。
         可空字段用两项 anyOf 表达，一项为 null，另一项为受支持的非空 schema。
+        各 schema 节点可用 description 字符串说明字段含义，不参与实例校验。
         适配器在返回前验证模型输出的结构、字段类型和字符串的 UTF-8 合法性。
 
         Args:

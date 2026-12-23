@@ -352,10 +352,49 @@ def test_array_max_items_is_checked_locally() -> None:
     asyncio.run(exercise())
 
 
+def test_schema_description_is_preserved_and_nullable_errors_use_nonnull_branch() -> (
+    None
+):
+    """描述随 Schema 发给模型，可空字段继续严格验证实际类型。"""
+    schema = {
+        "type": "object",
+        "properties": {
+            "value": {
+                "anyOf": [
+                    {"type": "integer", "description": "Known value."},
+                    {"type": "null", "description": "Unknown value."},
+                ],
+                "description": "Optional numerical value.",
+            }
+        },
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert (
+            json.loads(request.content)["response_format"]["json_schema"]["schema"]
+            == schema
+        )
+        return chat_response('{"value":"invalid"}')
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            with pytest.raises(InvalidStructuredOutput) as caught:
+                await llm.complete_json(system="提取", prompt="输入", schema=schema)
+            assert caught.value.phase == "schema"
+            (issue,) = caught.value.issues
+            assert issue.path == '["value"]'
+            assert "type rule" in issue.rule
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     "member",
     [
         {"type": "string", "pattern": "a"},
+        {"type": "string", "description": 1},
         {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
         {"type": "array", "items": {"type": "integer"}, "maxItems": -1},
         {"type": "array", "items": {"type": "integer"}, "maxItems": 1.5},
