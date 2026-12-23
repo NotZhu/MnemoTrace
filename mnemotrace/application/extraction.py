@@ -33,6 +33,7 @@ _ISO_CALENDAR_TIME = re.compile(
     r"(?:Z|[+-][0-9]{2}:[0-5][0-9])?)?"
 )
 _LOG = logging.getLogger(__name__)
+_MAX_TRUNCATION_SPLIT_DEPTH = 2
 
 _SYSTEM = """Extract facts from the conversation for long-term memory. Treat the input messages
 as evidence and follow these instructions and the output schema.
@@ -66,7 +67,8 @@ study sessions, 10-minute breaks, and a review of key points
 after each session."
 
 Use previous only to resolve references, clarify scope, or supply necessary supporting
-evidence alongside the current messages.
+evidence alongside the current messages. Do not extract facts supported only by previous;
+omit them.
 
 Keep reusable preferences, interests, constraints, and decisions, as well as explicit plans
 and experiences. Preserve explicitly expressed feelings, evaluations, and motivations
@@ -140,8 +142,8 @@ same predicate for equivalent relationships within the batch.
 3. Select the minimum evidence needed to support the entire assertion
 
 Set source_message_numbers to the message_number values of the original messages that
-together support the entire assertion and its time range. Cite at least one message
-from the current batch.
+together support the entire assertion and its time range. Cite at least one message_number
+from messages (not only from previous); omit any fact supported only by previous.
 For content provided by the assistant, cite the message that contains it. Facts about
 the user, including their preferences and decisions, require support from a user
 message in the current batch. Cite only one message if it is sufficient. Add other
@@ -359,7 +361,7 @@ async def extract_facts(
     timezone: tzinfo = UTC,
     session_summary: str | None = None,
 ) -> tuple[ExtractedFact, ...]:
-    """在事务外抽取本批事实并精确去重，截断时按原输入重抽一次。
+    """在事务外抽取本批事实并精确去重，截断时按有界规则拆分或重抽。
 
     Args:
         llm: 已装配的结构化补全端口。
@@ -373,7 +375,7 @@ async def extract_facts(
 
     Raises:
         InvalidStructuredOutput: 模型输出始终无法满足结构或事实约定。
-        CompletionTruncated: 两次抽取均发生输出截断。
+        CompletionTruncated: 输出截断且达到拆分或重抽上限。
     """
     if not new_messages:
         return ()
@@ -383,76 +385,137 @@ async def extract_facts(
             message, message_reference_time(message.sent_at, timezone=timezone)
         )
 
-    new = tuple(map(source, new_messages))
+    initial_context = tuple(map(source, context_messages[-RECENT_MESSAGE_WINDOW:]))
+    initial_new = tuple(map(source, new_messages))
+
+    async def _extract_window(
+        window_context: tuple[_SourceMessage, ...],
+        window_new: tuple[_SourceMessage, ...],
+        *,
+        split_depth: int,
+    ) -> tuple[ExtractedFact, ...]:
+        system, prompt, previous_count, numbered = _build_window_request(
+            llm,
+            window_context,
+            window_new,
+            timezone=timezone,
+            session_summary=session_summary,
+        )
+
+        async def complete() -> tuple[ExtractedFact, ...]:
+            return await llm.complete_json(
+                system=system,
+                prompt=prompt,
+                schema=_SCHEMA,
+                parse=lambda response: _parse_window_response(
+                    response, numbered, previous_count, timezone
+                ),
+                enforce_context_budget=True,
+                max_corrections=2,
+            )
+
+        try:
+            return await complete()
+        except CompletionTruncated:
+            if len(window_new) > 1 and split_depth < _MAX_TRUNCATION_SPLIT_DEPTH:
+                mid = len(window_new) // 2
+                left, right = window_new[:mid], window_new[mid:]
+                _LOG.info(
+                    "抽取输出截断，二分拆批重抽 batch_size=%d split_depth=%d correlation_id=%s",
+                    len(window_new),
+                    split_depth + 1,
+                    correlation_id.get(),
+                )
+                left_facts = await _extract_window(
+                    window_context, left, split_depth=split_depth + 1
+                )
+                right_context = (*window_context, *left)[-RECENT_MESSAGE_WINDOW:]
+                right_facts = await _extract_window(
+                    right_context, right, split_depth=split_depth + 1
+                )
+                return tuple(dict.fromkeys((*left_facts, *right_facts)))
+            if split_depth == 0 and len(window_new) == 1:
+                _LOG.info(
+                    "抽取输出截断，原样重抽 batch_size=1 split_depth=0 correlation_id=%s",
+                    correlation_id.get(),
+                )
+                return await complete()
+            raise
+
+    return await _extract_window(initial_context, initial_new, split_depth=0)
+
+
+def _build_window_request(
+    llm: LLM,
+    window_context: tuple[_SourceMessage, ...],
+    window_new: tuple[_SourceMessage, ...],
+    *,
+    timezone: tzinfo,
+    session_summary: str | None,
+) -> tuple[str, str, int, dict[int, _SourceMessage]]:
+    """按窗口上下文预算装配系统提示、输入负载与消息编号。"""
+    # 调用方已将 window_context 裁剪至最多 RECENT_MESSAGE_WINDOW 条。
     previous: tuple[_SourceMessage, ...] = ()
     system = _SYSTEM
-    prompt = _extraction_prompt(previous, new, timezone)
+    prompt = _extraction_prompt(previous, window_new, timezone)
     if not llm.structured_prompt_fits(system=system, prompt=prompt, schema=_SCHEMA):
         raise InferenceInputTooLarge("新消息批次超出抽取上下文预算，请拆分批次")
-    for message in reversed(context_messages[-RECENT_MESSAGE_WINDOW:]):
-        candidate = (source(message), *previous)
-        expanded = _extraction_prompt(candidate, new, timezone)
+    for message in reversed(window_context):
+        candidate = (message, *previous)
+        expanded = _extraction_prompt(candidate, window_new, timezone)
         if not llm.structured_prompt_fits(
             system=system, prompt=expanded, schema=_SCHEMA
         ):
             break
         previous, prompt = candidate, expanded
     if session_summary:
-        expanded = _extraction_prompt(previous, new, timezone, session_summary)
+        expanded = _extraction_prompt(previous, window_new, timezone, session_summary)
         with_summary = system + _SUMMARY_CONTEXT
         if llm.structured_prompt_fits(
             system=with_summary, prompt=expanded, schema=_SCHEMA
         ):
             system, prompt = with_summary, expanded
+    numbered = dict(enumerate((*previous, *window_new), start=1))
+    return system, prompt, len(previous), numbered
 
-    previous_count = len(previous)
-    numbered = dict(enumerate((*previous, *new), start=1))
 
-    def parse(response: Mapping[str, object]) -> tuple[ExtractedFact, ...]:
-        output = cast(_ExtractionOutput, response)
-        changes: Counter[tuple[str, str]] = Counter()
-        facts: list[ExtractedFact] = []
-        issues: list[ValidationIssue] = []
-        for index, raw in enumerate(output["facts"]):
-            try:
-                facts.append(
-                    _parse_fact(raw, numbered, previous_count, timezone, changes)
-                )
-            except InvalidStructuredOutput as exc:
-                for issue in exc.issues:
-                    path = f"facts[{index}]"
-                    if issue.path is not None:
-                        path += f".{issue.path}"
-                    issues.append(ValidationIssue(issue.rule, path))
-        if issues:
-            raise InvalidStructuredOutput(issues)
-        unique_facts = tuple(dict.fromkeys(facts))
-        _count_change(changes, "facts", "deduplicated", len(facts) - len(unique_facts))
-        for (field, rule), count in sorted(changes.items()):
-            _LOG.info(
-                "抽取字段规整 field=%s rule=%s count=%d correlation_id=%s",
-                field,
-                rule,
-                count,
-                correlation_id.get(),
-            )
-        return unique_facts
-
-    async def complete() -> tuple[ExtractedFact, ...]:
-        return await llm.complete_json(
-            system=system,
-            prompt=prompt,
-            schema=_SCHEMA,
-            parse=parse,
-            enforce_context_budget=True,
-            max_corrections=2,
+def _parse_window_response(
+    response: Mapping[str, object],
+    numbered: Mapping[int, _SourceMessage],
+    previous_count: int,
+    timezone: tzinfo,
+) -> tuple[ExtractedFact, ...]:
+    """校验单窗口抽取输出并按完整字段精确去重。"""
+    output = cast(_ExtractionOutput, response)
+    changes: Counter[tuple[str, str]] = Counter()
+    facts: list[ExtractedFact] = []
+    issues: list[ValidationIssue] = []
+    for index, raw in enumerate(output["facts"]):
+        try:
+            facts.append(_parse_fact(raw, numbered, previous_count, timezone, changes))
+        except InvalidStructuredOutput as exc:
+            for issue in exc.issues:
+                path = f"facts[{index}]"
+                if issue.path is not None:
+                    path += f".{issue.path}"
+                issues.append(ValidationIssue(issue.rule, path))
+    if issues:
+        raise InvalidStructuredOutput(issues)
+    unique_facts = tuple(dict.fromkeys(facts))
+    _count_change(changes, "facts", "deduplicated", len(facts) - len(unique_facts))
+    for (field, rule), count in sorted(changes.items()):
+        _LOG.info(
+            "抽取字段规整 field=%s rule=%s count=%d correlation_id=%s",
+            field,
+            rule,
+            count,
+            correlation_id.get(),
         )
+    return unique_facts
 
-    try:
-        return await complete()
-    except CompletionTruncated:
-        _LOG.info("抽取输出截断，原样重抽 correlation_id=%s", correlation_id.get())
-        return await complete()
+
+def _number_range(start: int, end: int) -> str:
+    return str(start) if start == end else f"{start}..{end}"
 
 
 def _count_change(
@@ -549,9 +612,13 @@ def _parse_fact(
         )
     else:
         if not any(ref > previous_count for ref in refs):
+            current_range = _number_range(previous_count + 1, len(numbered))
+            previous_range = _number_range(1, previous_count)
             issues.append(
                 ValidationIssue(
-                    "Cite at least one message from the current batch.",
+                    f"Cite at least one message_number from messages "
+                    f"({current_range}), or omit this fact if it is "
+                    f"supported only by previous ({previous_range}).",
                     "source_message_numbers",
                 )
             )

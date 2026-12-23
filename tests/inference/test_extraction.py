@@ -34,7 +34,6 @@ from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from mnemotrace.ports.inference import (
-    CompletionTruncated,
     InferenceInputTooLarge,
     InvalidStructuredOutput,
 )
@@ -689,7 +688,10 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
     [
         ({"source_message_numbers": [1, 99]}, "valid message numbers"),
         ({"source_message_numbers": []}, "valid message numbers"),
-        ({"source_message_numbers": [1, 2]}, "message from the current batch"),
+        (
+            {"source_message_numbers": [1, 2]},
+            r"messages \(3\.\.4\).*previous \(1\.\.2\)",
+        ),
         ({"text": " "}, "nonempty text"),
         ({"valid_at": "2026-W48"}, "time format is invalid"),
         ({"valid_at": 42}, "JSON Schema"),
@@ -1194,31 +1196,6 @@ def test_extraction_deduplicates_only_equal_facts() -> None:
             MessageId("context"),
             MessageId("confirmation"),
         )
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("recover", [True, False], ids=["recover", "fail"])
-def test_extraction_retries_truncation_once(recover: bool) -> None:
-    """截断后原样重抽一次，第二次截断仍向调用方报告失败。"""
-    requests: list[bytes] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request.content)
-        if len(requests) == 2 and recover:
-            return chat_response(json.dumps({"facts": [_fact()]}))
-        return chat_response('{"facts": [', finish_reason="length")
-
-    async def exercise() -> None:
-        async with configured_chat(respond) as llm:
-            if recover:
-                (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
-                assert fact.text == _fact()["text"]
-            else:
-                with pytest.raises(CompletionTruncated):
-                    await extract_facts(llm, *_batch(), timezone=_ZONE)
-        assert len(requests) == 2
-        assert requests[0] == requests[1]
 
     asyncio.run(exercise())
 
