@@ -82,7 +82,6 @@ const STAT_TONE_CLASSES: Record<'cyan' | 'violet' | 'mint' | 'amber', string> = 
   mint: 'stat-tone-mint',
   amber: 'stat-tone-amber',
 }
-const STAT_CARD_AUTO_RETURN_MS = 3000
 
 /* ---------- StatCard ---------- */
 export function StatCard({
@@ -90,84 +89,32 @@ export function StatCard({
   value,
   accent = 'cyan',
   meta,
-  description,
-  progress,
 }: {
   label: string
   value: ReactNode
   accent?: 'cyan' | 'violet' | 'mint' | 'amber'
   meta?: string
-  description?: string
-  progress?: number
 }) {
-  const [flipTurns, setFlipTurns] = useState(0)
-  const flipped = flipTurns % 2 === 1
-  const clampedProgress = typeof progress === 'number' ? Math.max(0, Math.min(100, progress)) : null
-  const toggleFlip = () => setFlipTurns((prev) => prev + 1)
-
-  useEffect(() => {
-    if (!flipped) return
-    const timer = window.setTimeout(() => {
-      setFlipTurns((current) => current === flipTurns ? current + 1 : current)
-    }, STAT_CARD_AUTO_RETURN_MS)
-    return () => window.clearTimeout(timer)
-  }, [flipped, flipTurns])
-
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-pressed={flipped}
-      onClick={toggleFlip}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault()
-        toggleFlip()
-      }}
       className={cx(
-        'stat-flip-scene block h-[110px] w-full cursor-pointer select-none rounded-[20px] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-cyan',
+        'card flex h-[110px] w-full flex-col justify-between px-[18px] py-4',
         STAT_TONE_CLASSES[accent],
       )}
     >
-      <div className="stat-flip-inner" style={{ transform: `rotateY(${flipTurns * 180}deg)` }}>
-        <div className="stat-flip-face stat-flip-front flex flex-col justify-between px-[18px] py-4">
-          <div className="flex items-center gap-2 text-[12.5px] font-medium text-ghost">
-            <span aria-hidden="true" className="stat-flip-bar h-1.5 w-1.5 shrink-0 rounded-full" />
-            <span className="truncate">{label}</span>
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-medium leading-none tracking-[-0.03em] tabular-nums text-foreground">
-              {value}
-            </span>
-            {meta && (
-              <span className="truncate text-[11.5px] tabular-nums text-ghost/80">
-                {meta}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="stat-flip-face stat-flip-back flex flex-col justify-between px-[17px] py-3.5">
-          <div className="stat-flip-accent flex items-center gap-1.5 text-xs font-semibold">
-            <span aria-hidden="true" className="stat-flip-bar h-1.5 w-1.5 shrink-0 rounded-full" />
-            <span className="truncate">
-              {label} · <span className="tabular-nums">{value}</span>
-            </span>
-          </div>
-          {clampedProgress !== null && (
-            <div className="h-[3px] w-full overflow-hidden rounded-full bg-ink-700">
-              <div
-                className="stat-flip-bar stat-flip-progress h-full rounded-full"
-                style={{ width: `${clampedProgress}%` }}
-              />
-            </div>
-          )}
-          {description && (
-            <p className="line-clamp-2 text-xs leading-[1.55] text-ghost">
-              {description}
-            </p>
-          )}
-        </div>
+      <div className="flex items-center gap-2 text-[12.5px] font-medium text-ghost">
+        <span aria-hidden="true" className="stat-card-dot h-1.5 w-1.5 shrink-0 rounded-full" />
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[30px] font-medium leading-none tracking-[-0.03em] tabular-nums text-foreground">
+          {value}
+        </span>
+        {meta && (
+          <span className="truncate text-[11.5px] tabular-nums text-ghost/80">
+            {meta}
+          </span>
+        )}
       </div>
     </div>
   )

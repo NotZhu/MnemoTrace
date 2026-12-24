@@ -101,7 +101,7 @@ function setup(state = 'ready') {
       }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
       if (name === '../hooks/queries') return { useHealth: () => health, useSpaces: moduleData.exports.useSpaces }
-      if (name === 'react-router-dom') return { Outlet, useMatch: () => null }
+      if (name === 'react-router-dom') return { Outlet, useLocation: () => ({ pathname: '/' }), useMatch: () => null }
       if (name === '@tanstack/react-query') return {
         useQuery(options) { spaceQuery = options; return spaces },
         useMutation: ({ mutationFn }) => ({

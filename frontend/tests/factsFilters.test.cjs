@@ -125,10 +125,12 @@ test('全部状态用服务端参考时间区分尚未生效、生效时刻和�
     s.fact({ fact_id: 'd'.repeat(32), invalid_at: '2026-12-05T08:00:00.000501Z' }),
   ]
   s.setResult({ data: { pages: [{ items, evaluated_at, next_cursor: null }] } })
-  const statuses = nodes(s.render()).filter(node => node.type === 'li').map(row =>
-    nodes(row).find(node => node.type === 'span' && node.props.children?.some?.(value =>
-      ['尚未生效', '有效', '已失效'].includes(value)))?.props.children[1])
-  assert.deepEqual(statuses, ['尚未生效', undefined, '已失效', undefined])
+  const spans = nodes(s.render()).filter(node => node.type === 'li').map(row =>
+    nodes(row).find(node => node.type === 'span' && 'data-validity' in (node.props ?? {})))
+  assert.deepEqual(spans.map(node => node.props['data-validity']), ['upcoming', 'current', 'expired', 'current'])
+  assert.ok(spans[0].props.className.includes('text-ghost/75') && !spans[0].props.className.includes('line-through'))
+  assert.ok(spans[2].props.className.includes('text-ghost/75') && spans[2].props.className.includes('line-through'))
+  assert.ok(spans[1].props.className.includes('text-foreground'))
 })
 
 test('循环游标保留已加载事实并提供重新加载入口', () => {
@@ -163,8 +165,8 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
   for (const route of ['/dashboard', '/facts', '/timeline', '/ask', '/profile', '/graph', '/settings']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null
     vm.runInNewContext(layout, { module: moduleData, exports: moduleData.exports, require(name) {
-      if (name === 'react') return { ...React, useState: () => [false, () => {}], useRef: current => ({ current }) }
-      if (name === 'react-router-dom') return { Outlet, useMatch: pattern => route === pattern }
+      if (name === 'react') return { ...React, useEffect() {}, useState: () => [false, () => {}], useRef: current => ({ current }) }
+      if (name === 'react-router-dom') return { Outlet, useLocation: () => ({ pathname: route }), useMatch: pattern => route === pattern }
       if (name === './GlobalErrorBanner') return { GlobalErrorBanner }
       if (name === '../store/auth') return {useAuth: select => select({spaceId:'synthetic-space'})}
       if (name === '../store/queryErrors') return { useQueryErrors: selector => selector({ failures: [{ message: 'synthetic failure' }] }) }

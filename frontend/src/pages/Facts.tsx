@@ -18,7 +18,7 @@ import type { FactItem, FactState } from '../lib/api'
 import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
 import { factTimestamp, factValidity } from '../lib/factValidity'
-import { formatDateTime, formatSourceLoadError, splitStamp } from '../lib/format'
+import { formatDateTime, formatSourceLoadError } from '../lib/format'
 import { useSpacePreference } from '../store/preferences'
 
 const FACT_COLLAPSE_MS = 240
@@ -126,65 +126,34 @@ export default function Facts() {
               {list.isPlaceholderData && <p role="status" className="sr-only">{t.facts.updating}</p>}
               <ul className="divide-y divide-line/35">
                 {facts.map(({ fact, validity }) => {
-                  const createdFull = formatDateTime(fact.created_at)
-                  const createdDate = splitStamp(createdFull).date
-                  const validDate = fact.valid_at ? splitStamp(formatDateTime(fact.valid_at)).date : ''
-                  const showOccurred = Boolean(validDate && validDate !== createdDate)
-                  const invalidFull = formatDateTime(fact.invalid_at)
-                  const invalidDate = splitStamp(invalidFull).date
                   const labels = savedCategories(fact.labels)
                   const hasSources = fact.source_message_ids.length > 0
                   const factContent = (
-                    <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3.5 gap-y-[5px] max-[480px]:gap-2">
-                      <div className="min-w-0 flex-[1_1_14rem]">
-                        <div className="flex min-w-0 items-center gap-2">
-                          {validity !== 'current' && (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-ghost/70">
-                              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-                              {t.facts.validity[validity]}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          data-validity={validity}
+                          className={
+                            validity === 'expired'
+                              ? 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-ghost/75 line-through'
+                              : validity === 'upcoming'
+                                ? 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-ghost/75'
+                                : 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-foreground'
+                          }
+                        >
+                          {fact.text}
+                        </span>
+                      </div>
+                      {(fact.sensitive || labels.length > 0) && (
+                        <div className="mt-[5px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+                          {fact.sensitive && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
+                              <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
                             </span>
                           )}
-                          <span
-                            className={
-                              validity === 'expired'
-                                ? 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-ghost/70 line-through'
-                                : 'min-w-0 flex-1 break-words text-[13.5px] leading-relaxed text-foreground'
-                            }
-                          >
-                            {fact.text}
-                          </span>
+                          <CategoryBadges categories={labels} />
                         </div>
-                        {(fact.sensitive || labels.length > 0) && (
-                          <div className="mt-[5px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
-                            {fact.sensitive && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-brand-rose/15 px-2 py-px text-[11px] text-brand-rose">
-                                <ShieldAlert className="h-3 w-3" /> {t.facts.sensitive}
-                              </span>
-                            )}
-                            <CategoryBadges categories={labels} />
-                          </div>
-                        )}
-                      </div>
-                      <div className="ml-auto flex max-w-full shrink-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap pt-0.5 text-[11.5px] text-ghost/80 max-[480px]:gap-[5px] max-[480px]:text-[10px]">
-                        {showOccurred && (
-                          <time dateTime={fact.valid_at ?? undefined} className="shrink-0 tabular-nums text-ghost/65">
-                            {t.facts.occurredAt(validDate)}
-                          </time>
-                        )}
-                        {invalidDate && (
-                          <span className="shrink-0 tabular-nums text-ghost/65">
-                            {t.facts.invalidAt(invalidDate)}
-                          </span>
-                        )}
-                        {createdDate && (
-                          <time
-                            dateTime={fact.created_at}
-                            className="shrink-0 tabular-nums text-ghost/75"
-                          >
-                            {t.facts.createdAt(createdDate)}
-                          </time>
-                        )}
-                      </div>
+                      )}
                     </div>
                   )
                   const isCollapsing = collapsingIds.includes(fact.fact_id)

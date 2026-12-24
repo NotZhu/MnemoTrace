@@ -1045,11 +1045,11 @@
   }
 
   .brand-wordmark-en {
-    font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
-    font-size: 18.5px;
+    font-family: 'Inter', 'PingFang SC', system-ui, sans-serif;
+    font-size: 17.5px;
     font-weight: 600;
     line-height: 1.05;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.025em;
     color: rgb(var(--memory-accent));
   }
 
@@ -1187,14 +1187,12 @@
     transform: translate(-100%, calc(-100% - 7px));
   }
   .activity-mode-btn {
-    @apply relative grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[10px] border transition-[background-color,border-color,color,transform] duration-150;
+    @apply relative grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg transition-[background-color,color,transform] duration-150;
     color: rgb(var(--memory-muted));
-    background: rgb(var(--memory-surface));
-    border-color: rgb(var(--memory-border) / 85%);
+    background: rgb(var(--memory-selected) / 60%);
   }
   .activity-mode-btn:hover {
-    background: rgb(var(--memory-selected) / 82%);
-    border-color: rgb(var(--memory-control-border) / 70%);
+    background: rgb(var(--memory-secondary-hover));
     color: rgb(var(--memory-text));
   }
   .activity-mode-btn:active {
@@ -1318,91 +1316,13 @@
     color: #ffffff;
   }
 
-  /* 总览统计卡（C1-B 极简磨砂 + 点击顺向 360° 3D 翻转） */
-  .stat-flip-scene {
-    perspective: 900px;
-    transition: transform 180ms ease-out;
-  }
-  .stat-flip-scene:not([aria-pressed='true']):hover {
-    transform: translateY(-2px);
-  }
+  /* 总览统计卡色板 */
   .stat-tone-cyan { --stat-tone: var(--memory-accent); }
   .stat-tone-violet { --stat-tone: var(--memory-violet); }
   .stat-tone-mint { --stat-tone: var(--memory-mint); }
   .stat-tone-amber { --stat-tone: var(--memory-amber); }
-
-  .stat-flip-inner {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    transform-style: preserve-3d;
-    transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform;
-  }
-  .stat-flip-face {
-    position: absolute;
-    inset: 0;
-    backface-visibility: hidden;
-    -webkit-backface-visibility: hidden;
-    border-radius: 20px;
-    border: 1px solid rgb(var(--memory-border) / 62%);
-    background: rgb(var(--memory-surface));
-    box-shadow: var(--memory-card-shadow);
-    overflow: hidden;
-  }
-  .stat-flip-front {
-    transform: rotateY(0deg);
-  }
-  .stat-flip-back {
-    transform: rotateY(180deg);
-    border-color: rgb(var(--memory-control-border) / 60%);
-  }
-  .stat-flip-accent {
-    color: rgb(var(--stat-tone));
-  }
-  .stat-flip-bar {
+  .stat-card-dot {
     background: rgb(var(--stat-tone));
-  }
-  .stat-flip-progress {
-    position: relative;
-    overflow: hidden;
-    transform-origin: left center;
-    transform: scaleX(0);
-    transition: transform 180ms ease-in 0ms;
-    will-change: transform;
-  }
-  .stat-flip-scene[aria-pressed='true'] .stat-flip-progress {
-    transform: scaleX(1);
-    transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1) 240ms;
-  }
-  .stat-flip-progress::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgb(255 255 255 / 45%) 50%,
-      transparent 100%
-    );
-    transform: translateX(-110%);
-    opacity: 0;
-  }
-  .stat-flip-scene[aria-pressed='true'] .stat-flip-progress::after {
-    animation: stat-progress-sheen 720ms cubic-bezier(0.22, 1, 0.36, 1) 360ms 1 both;
-  }
-  @keyframes stat-progress-sheen {
-    0% {
-      transform: translateX(-110%);
-      opacity: 0;
-    }
-    25% {
-      opacity: 0.9;
-    }
-    100% {
-      transform: translateX(120%);
-      opacity: 0;
-    }
   }
 
   /* 总览页：记忆分类分布进度条错峰入场与微光扫过 */
@@ -1632,8 +1552,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stat-flip-inner,
-  .stat-flip-progress,
   .profile-pill,
   .profile-refresh-btn,
   .profile-refresh-icon,
@@ -1654,7 +1572,6 @@
   .profile-popover,
   .profile-pill,
   .profile-refresh-check,
-  .stat-flip-progress::after,
   .category-bar-fill,
   .category-bar-fill::after,
   .ask-shimmer-dot,

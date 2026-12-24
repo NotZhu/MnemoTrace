@@ -34,15 +34,11 @@ export default function Dashboard() {
               label={t.dashboard.statLive}
               value={counts.current_fact_count}
               meta={totalFacts > 0 ? t.dashboard.statShare(liveShare) : t.dashboard.statEmptyFacts}
-              progress={liveShare}
-              description={t.dashboard.descLive}
             />
             <StatCard
               label={t.dashboard.statHistorical}
               value={counts.historical_fact_count}
               meta={totalFacts > 0 ? t.dashboard.statShare(historicalShare) : t.dashboard.statArchived}
-              progress={historicalShare}
-              description={t.dashboard.descHistorical}
             />
             <StatCard
               label={t.dashboard.statSessions}
@@ -52,7 +48,6 @@ export default function Dashboard() {
                   ? t.dashboard.statAvgFacts(Math.round(totalFacts / counts.session_count))
                   : t.dashboard.statEmptySessions
               }
-              description={t.dashboard.descSessions}
             />
             <StatCard
               label={t.dashboard.statMessages}
@@ -62,7 +57,6 @@ export default function Dashboard() {
                   ? t.dashboard.statAvgMessages(Math.round(counts.message_count / counts.session_count))
                   : t.dashboard.statRawArchive
               }
-              description={t.dashboard.descMessages}
             />
           </div>
 

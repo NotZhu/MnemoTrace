@@ -187,9 +187,6 @@ test('总览近期事实加载失败时透传错误与重试处理器', () => {
   assert.equal(highlights.props.recentFactsError, '近期事实读取失败')
   highlights.props.onRetryRecentFacts()
   assert.deepEqual(s.retries, ['useFacts'])
-  const statCards = s.nodes().filter(n => n.type === 'StatCard')
-  assert.equal(statCards.find(n => n.props.label === '会话数').props.progress, undefined)
-  assert.equal(statCards.find(n => n.props.label === '消息总数').props.progress, undefined)
 })
 
 test('Profile 缓存读取失败提供独立重试', () => {
