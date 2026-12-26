@@ -1,9 +1,10 @@
-import { LogOut } from 'lucide-react'
+import { Calendar, List, LogOut } from 'lucide-react'
 import { useRef, useState, type MouseEventHandler } from 'react'
 import { useLocation } from 'react-router-dom'
 
 import { copy as t } from '../lib/copy'
 import { api } from '../lib/api'
+import { useTimelineView } from '../store/timelineView'
 
 import { SidebarToggleIcon } from './Sidebar'
 import { ThemeToggle } from './ThemeToggle'
@@ -21,6 +22,9 @@ const ROUTE_TITLES: Record<string, string> = {
 export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEventHandler<HTMLButtonElement> }) {
   const { pathname } = useLocation()
   const pageTitle = ROUTE_TITLES[pathname] ?? ''
+  const isTimelinePage = pathname === '/timeline'
+  const timelineMode = useTimelineView((s) => s.mode)
+  const toggleTimelineMode = useTimelineView((s) => s.toggleMode)
   const logoutPending = useRef(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutFailed, setLogoutFailed] = useState(false)
@@ -40,7 +44,7 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
   }
 
   return (
-    <header className="sticky top-0 z-20 border-b border-line bg-ink">
+    <header className="z-20 shrink-0 border-b border-line bg-ink">
       <div className="mx-auto flex h-[var(--topbar-height)] max-w-[1600px] items-center gap-3 px-4 sm:px-6 lg:px-8">
         <button
           type="button"
@@ -57,6 +61,23 @@ export function Topbar({ navOpen, onMenu }: { navOpen: boolean; onMenu: MouseEve
           <span className="truncate text-[17px] font-semibold tracking-[-0.02em] text-foreground">
             {pageTitle}
           </span>
+        )}
+
+        {isTimelinePage && (
+          <button
+            type="button"
+            className="timeline-topbar-switch"
+            data-mode={timelineMode}
+            aria-label={timelineMode === 'calendar' ? t.timeline.switchToList : t.timeline.switchToCalendar}
+            onClick={toggleTimelineMode}
+          >
+            <span className="timeline-switch-ic timeline-switch-ic-list" aria-hidden="true">
+              <List className="h-[15px] w-[15px]" />
+            </span>
+            <span className="timeline-switch-ic timeline-switch-ic-cal" aria-hidden="true">
+              <Calendar className="h-[15px] w-[15px]" />
+            </span>
+          </button>
         )}
 
         <div className="flex-1" />

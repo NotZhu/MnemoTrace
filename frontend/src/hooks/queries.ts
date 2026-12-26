@@ -25,6 +25,7 @@ import {
   type RecallResponse,
   type Space,
   type SpacePatch,
+  type TimelineEntry,
 } from '../lib/api'
 import type { Category } from '../types'
 import { copy as t } from '../lib/copy'
@@ -39,6 +40,8 @@ export const qk = {
   facts: (params: FactsFilterParams = {}) => ['facts', ns(), params] as const,
   factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
   timelineRoot: () => ['timeline', ns()] as const,
+  timelineMonths: (tz: string) => ['timeline', ns(), 'months', { tz, include_sensitive: false }] as const,
+  timelineMonth: (year: number, month: number) => ['timeline', ns(), 'month', browserTimeZone(), year, month] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
@@ -93,23 +96,112 @@ export function useFacts(params: FactsFilterParams = {}) {
   return { ...query, paginationError }
 }
 
-export function useTimeline() {
+type TimelinePageParam =
+  | { kind: 'initial' }
+  | { kind: 'older'; cursor: string }
+  | { kind: 'newer'; prevCursor: string }
+
+function repeatsTimelineCursor(
+  next: string | null | undefined,
+  kind: 'older' | 'newer',
+  params: ReadonlyArray<unknown>,
+): boolean {
+  if (!next) return false
+  return params.some((raw) => {
+    if (!raw || typeof raw !== 'object' || !('kind' in raw)) return false
+    const param = raw as TimelinePageParam
+    return kind === 'older'
+      ? param.kind === 'older' && param.cursor === next
+      : param.kind === 'newer' && param.prevCursor === next
+  })
+}
+
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+export function useTimeline(enabled = true) {
   const spaceId = useAuth((s) => s.spaceId)
   const query = useInfiniteQuery({
-    queryKey: qk.timelineRoot(),
-    enabled: !!spaceId,
+    queryKey: [...qk.timelineRoot(), 'list'] as const,
+    enabled: enabled && !!spaceId,
     retry: false,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api.timeline({ cursor: pageParam, limit: 60 }, signal),
-    getNextPageParam: (lastPage, _pages, _lastCursor, loadedCursors) => {
+    initialPageParam: { kind: 'initial' } as TimelinePageParam,
+    queryFn: ({ pageParam, signal }) => {
+      if (pageParam.kind === 'older') {
+        return api.timeline({ cursor: pageParam.cursor, limit: 60 }, signal)
+      }
+      if (pageParam.kind === 'newer') {
+        return api.timeline({ prev_cursor: pageParam.prevCursor, limit: 60 }, signal)
+      }
+      return api.timeline({ limit: 60 }, signal)
+    },
+    getNextPageParam: (lastPage, _pages, _lastParam, allParams): TimelinePageParam | undefined => {
       const next = lastPage.next_cursor
-      return repeatsFactCursor(next, loadedCursors) ? undefined : next ?? undefined
+      return !next || repeatsTimelineCursor(next, 'older', allParams)
+        ? undefined
+        : { kind: 'older', cursor: next }
+    },
+    getPreviousPageParam: (firstPage, _pages, _firstParam, allParams): TimelinePageParam | undefined => {
+      const prev = firstPage.prev_cursor
+      return !prev || repeatsTimelineCursor(prev, 'newer', allParams)
+        ? undefined
+        : { kind: 'newer', prevCursor: prev }
     },
   })
   const { pages = [], pageParams = [] } = query.data ?? {}
   const next = pages[pages.length - 1]?.next_cursor ?? null
-  const paginationError = repeatsFactCursor(next, pageParams) ? t.timeline.paginationError : null
+  const prev = pages[0]?.prev_cursor ?? null
+  const paginationError =
+    repeatsTimelineCursor(next, 'older', pageParams) || repeatsTimelineCursor(prev, 'newer', pageParams)
+      ? t.timeline.paginationError
+      : null
   return { ...query, paginationError }
+}
+
+export function useTimelineMonths(enabled: boolean) {
+  const spaceId = useAuth((s) => s.spaceId)
+  const tz = browserTimeZone()
+  return useQuery({
+    queryKey: qk.timelineMonths(tz),
+    enabled: enabled && !!spaceId,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: ({ signal }) => api.timelineMonths(tz, signal),
+  })
+}
+
+export function useTimelineMonth(year: number, month: number, enabled: boolean) {
+  const spaceId = useAuth((s) => s.spaceId)
+  return useQuery({
+    queryKey: qk.timelineMonth(year, month),
+    enabled: enabled && !!spaceId,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      // 分别取本地月初，跨夏令时的月份也能覆盖完整自然月。
+      const since = new Date(year, month - 1, 1).toISOString()
+      const before = new Date(year, month, 1).toISOString()
+      const items: TimelineEntry[] = []
+      const seen = new Set<string>()
+      let cursor: string | null = null
+      let evaluatedAt: string | undefined
+      do {
+        signal.throwIfAborted()
+        const page = await api.timeline({ since, before, cursor, limit: 100 }, signal)
+        evaluatedAt ??= page.evaluated_at
+        items.push(...page.items)
+        cursor = page.next_cursor
+        if (cursor && seen.has(cursor)) throw new Error(t.timeline.paginationError)
+        if (cursor) seen.add(cursor)
+      } while (cursor)
+      return { items, evaluated_at: evaluatedAt }
+    },
+  })
 }
 
 interface FactSourcesResult {

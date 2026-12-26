@@ -8,7 +8,7 @@ const rq = require('@tanstack/react-query')
 
 const apiSource = esbuild.buildSync({
   stdin: {
-    contents: "export { api, ApiError } from './lib/api'; export * from './store/auth'; export { useTimeline } from './hooks/queries'",
+    contents: "export { api, ApiError } from './lib/api'; export * from './store/auth'; export { qk, useDeleteFact, usePurgeSpace, useTimeline, useTimelineMonth } from './hooks/queries'",
     resolveDir: path.resolve(__dirname, '../src'),
     loader: 'ts',
   },
@@ -27,7 +27,7 @@ const pageSource = esbuild.buildSync({
   format: 'cjs',
   write: false,
   jsx: 'automatic',
-  external: ['react', 'react/jsx-runtime', '../components/ui', '../components/PageEmptyState', '../hooks/queries'],
+  external: ['react', 'react/jsx-runtime', '../components/ui', '../components/PageEmptyState', '../hooks/queries', '../store/auth', '../store/timelineView'],
 }).outputFiles[0].text
 
 function makeFact(id, text, overrides = {}) {
@@ -52,6 +52,8 @@ function setupApi() {
   const requests = []
   const mod = { exports: {} }
   let capturedOptions = null
+  let capturedMutationOptions = null
+  const queryClient = new rq.QueryClient()
   vm.runInNewContext(apiSource, {
     module: mod,
     exports: mod.exports,
@@ -61,6 +63,7 @@ function setupApi() {
           ...React,
           useCallback: (fn) => fn,
           useDebugValue: () => {},
+          useEffect: () => {},
           useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
           useRef: (initial) => ({ current: initial }),
         }
@@ -68,6 +71,12 @@ function setupApi() {
       if (name === '@tanstack/react-query') {
         return {
           ...rq,
+          useQueryClient: () => queryClient,
+          useMutation: (options) => {
+            capturedMutationOptions = options
+            return options
+          },
+          useQuery: (options) => options,
           useInfiniteQuery: (options) => {
             capturedOptions = options
             return { data: undefined, isFetching: false }
@@ -95,10 +104,19 @@ function setupApi() {
     ...mod.exports,
     spaceId,
     requests,
+    queryClient,
     respond(fn) { handler = fn },
     infiniteOptions() {
       mod.exports.useTimeline()
       return capturedOptions
+    },
+    deleteMutationOptions() {
+      mod.exports.useDeleteFact()
+      return capturedMutationOptions
+    },
+    purgeMutationOptions() {
+      mod.exports.usePurgeSpace()
+      return capturedMutationOptions
     },
   }
 }
@@ -111,39 +129,104 @@ function nodes(tree) {
   return [...rendered, ...children.flatMap(nodes)]
 }
 
-function setupPage(listState, viewport = {}) {
-  const states = []
-  const effects = []
+function setupPage(listState, viewport = {}, options = {}) {
+  const componentStates = new Map()
+  let activeOwner = null
   let cursor = 0
+  const effects = []
+  const layoutEffects = []
+  const focusHistory = []
   const mod = { exports: {} }
   let currentList = listState
+  let currentMonthQuery = options.monthQuery
+  let currentSpaceId = 'space-a'
+  let currentViewMode = options.initialView ?? 'list'
+  const storage = new Map([['mnemotrace.timeline.view', currentViewMode]])
+  const ownerStates = () => {
+    let bucket = componentStates.get(activeOwner)
+    if (!bucket) {
+      bucket = []
+      componentStates.set(activeOwner, bucket)
+    }
+    return bucket
+  }
   const react = {
     ...React,
     useState(initial) {
+      const states = ownerStates()
       const idx = cursor++
       if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
       return [states[idx], (value) => { states[idx] = typeof value === 'function' ? value(states[idx]) : value }]
     },
     useEffect(effect) { effects.push(effect) },
+    useLayoutEffect(effect) { layoutEffects.push(effect) },
     useMemo(build) { return build() },
     useRef(initial) {
+      const states = ownerStates()
       const idx = cursor++
       if (!(idx in states)) states[idx] = { current: initial }
       return states[idx]
     },
+  }
+  const walk = (tree) => {
+    if (!tree || typeof tree !== 'object') return []
+    if (Array.isArray(tree)) return tree.flatMap(walk)
+    const children = [].concat(tree.props?.children ?? [])
+    if (typeof tree.type === 'function') {
+      const prevOwner = activeOwner
+      const prevCursor = cursor
+      activeOwner = tree.type
+      cursor = 0
+      const out = tree.type(tree.props)
+      activeOwner = prevOwner
+      cursor = prevCursor
+      return [tree, ...walk(out), ...children.flatMap(walk)]
+    }
+    return [tree, ...children.flatMap(walk)]
   }
   const stub = (name) => Object.defineProperty(
     (props) => React.createElement(name, props, props.children),
     'name',
     { value: name },
   )
+  const baseWindow = viewport.window ?? {
+    matchMedia: () => ({ matches: true }),
+    scrollTo: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  if (!baseWindow.localStorage) {
+    baseWindow.localStorage = {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => { storage.set(k, String(v)) },
+    }
+  }
   vm.runInNewContext(pageSource, {
     module: mod,
     exports: mod.exports,
     ...viewport,
+    window: baseWindow,
     require(name) {
       if (name === 'react') return react
-      if (name === '../hooks/queries') return { useTimeline: () => currentList }
+      if (name === '../store/auth') {
+        return { useAuth: (selector) => selector({ spaceId: currentSpaceId }) }
+      }
+      if (name === '../store/timelineView') {
+        return {
+          useTimelineView: (selector) => selector({
+            mode: currentViewMode,
+            setMode: (next) => { currentViewMode = next },
+            toggleMode: () => { currentViewMode = currentViewMode === 'calendar' ? 'list' : 'calendar' },
+          }),
+        }
+      }
+      if (name === '../hooks/queries') {
+        return {
+          useTimeline: () => currentList,
+          useTimelineMonths: () => ({ data: currentList.data?.pages[0]?.months, isSuccess: Boolean(currentList.data) }),
+          useTimelineMonth: () => currentMonthQuery ?? { data: currentList.data?.pages[0], isFetching: false, isSuccess: Boolean(currentList.data) },
+        }
+      }
       if (name === '../components/ui') {
         return {
           Button: stub('Button'),
@@ -158,14 +241,28 @@ function setupPage(listState, viewport = {}) {
     },
   })
   const render = () => {
-    cursor = 0
     effects.length = 0
-    return nodes(mod.exports.default())
+    activeOwner = mod.exports.default
+    cursor = 0
+    layoutEffects.length = 0
+    const tree = walk(mod.exports.default())
+    // React 在布局副作用前绑定 DOM 引用。
+    for (const node of tree) {
+      if (typeof node.type === 'string' && node.ref && typeof node.ref === 'object') {
+        node.ref.current = { focus: () => focusHistory.push(node) }
+      }
+    }
+    layoutEffects.forEach(effect => effect())
+    return tree
   }
   return {
     render,
+    focusHistory,
     runEffects() { return effects.map(effect => effect()) },
     setList(next) { currentList = next },
+    setMonthQuery(next) { currentMonthQuery = next },
+    setSpace(next) { currentSpaceId = next },
+    setViewMode(next) { currentViewMode = next },
   }
 }
 
@@ -177,33 +274,76 @@ test('时间线接口遵循 /v1/spaces/{space_id}/timeline 契约并拒绝无发
   s.respond(async () => Response.json({
     items: [{ fact: latest, superseded: [old] }],
     next_cursor: 'cursor_2',
+    prev_cursor: null,
     evaluated_at: '2026-12-07T08:00:00Z',
   }))
   const page = await s.api.timeline({ limit: 60 })
   assert.equal(s.requests[0].url, `/v1/spaces/${s.spaceId}/timeline?limit=60`)
   assert.equal(page.items.length, 1)
   assert.equal(page.items[0].superseded[0].fact_id, old.fact_id)
+  s.respond(async () => Response.json({ months: ['2026-11'] }))
+  assert.deepEqual([...await s.api.timelineMonths('Asia/Shanghai')], ['2026-11'])
+  assert.equal(s.requests[1].url, `/v1/spaces/${s.spaceId}/timeline/months?tz=Asia%2FShanghai`)
+  s.respond(async () => Response.json({ months: ['2026-13'] }))
+  await assert.rejects(s.api.timelineMonths('UTC'), { status: 502 })
 
   s.respond(async () => Response.json({
     items: [{ fact: makeFact('3'.repeat(32), '无发生时间', { valid_at: null }), superseded: [] }],
     next_cursor: null,
+    prev_cursor: null,
     evaluated_at: '2026-12-07T08:00:00Z',
   }))
   await assert.rejects(s.api.timeline(), { status: 502 })
 })
 
-test('useTimeline 遇到 A -> B -> A 循环游标时停止翻页', () => {
+test('月查询读取超过 1000 条，所有续页保留本地月份边界，循环游标和取消均中止', async () => {
+  const s = setupApi()
+  const controller = new AbortController()
+  const query = s.useTimelineMonth(2026, 12, true)
+  const load = () => query.queryFn({ signal: controller.signal })
+  let page = 0
+  s.respond(async (url) => {
+    const params = new URL(url, 'http://test').searchParams
+    assert.equal(params.get('since'), new Date(2026, 11, 1).toISOString())
+    assert.equal(params.get('before'), new Date(2027, 0, 1).toISOString())
+    assert.equal(params.get('cursor'), page ? String(page) : null)
+    const items = Array.from({ length: page === 10 ? 1 : 100 }, (_, i) => ({
+      fact: makeFact(String(page * 100 + i + 1).padStart(32, '0'), '记忆', { valid_at: '2026-12-04T12:00:00Z' }),
+      superseded: [],
+    }))
+    page++
+    return Response.json({ items, next_cursor: page === 11 ? null : String(page),
+      prev_cursor: null, evaluated_at: '2026-12-07T08:00:00Z' })
+  })
+  assert.equal((await load()).items.length, 1001)
+  assert.equal(page, 11)
+  s.respond(async () => Response.json({ items: [], next_cursor: 'loop', prev_cursor: null,
+    evaluated_at: '2026-12-07T08:00:00Z' }))
+  await assert.rejects(load(), /游标|分页/)
+  controller.abort()
+  await assert.rejects(load(), { name: 'AbortError' })
+})
+
+test('useTimeline 遇到 A -> B -> A 循环游标时停止翻页并支持双向分页', () => {
   const s = setupApi()
   const options = s.infiniteOptions()
-  const pageA = { items: [], next_cursor: 'cursor_A', evaluated_at: '2026-12-07T08:00:00Z' }
-  const pageB = { items: [], next_cursor: 'cursor_B', evaluated_at: '2026-12-07T08:00:00Z' }
-  const pageLoop = { items: [], next_cursor: 'cursor_A', evaluated_at: '2026-12-07T08:00:00Z' }
-  assert.equal(options.getNextPageParam(pageA, [pageA], null, [null]), 'cursor_A')
-  assert.equal(options.getNextPageParam(pageB, [pageA, pageB], 'cursor_A', [null, 'cursor_A']), 'cursor_B')
+  const initParam = { kind: 'initial' }
+  const olderA = { kind: 'older', cursor: 'cursor_A' }
+  const olderB = { kind: 'older', cursor: 'cursor_B' }
+  const pageA = { items: [], next_cursor: 'cursor_A', prev_cursor: null, evaluated_at: '2026-12-07T08:00:00Z' }
+  const pageB = { items: [], next_cursor: 'cursor_B', prev_cursor: null, evaluated_at: '2026-12-07T08:00:00Z' }
+  const pageLoop = { items: [], next_cursor: 'cursor_A', prev_cursor: null, evaluated_at: '2026-12-07T08:00:00Z' }
+  assert.deepEqual({ ...options.getNextPageParam(pageA, [pageA], initParam, [initParam]) }, olderA)
+  assert.deepEqual({ ...options.getNextPageParam(pageB, [pageA, pageB], olderA, [initParam, olderA]) }, olderB)
   assert.equal(
-    options.getNextPageParam(pageLoop, [pageA, pageB, pageLoop], 'cursor_B', [null, 'cursor_A', 'cursor_B']),
+    options.getNextPageParam(pageLoop, [pageA, pageB, pageLoop], olderB, [initParam, olderA, olderB]),
     undefined,
   )
+
+  const newerP = { kind: 'newer', prevCursor: 'prev_A' }
+  const pageWithPrev = { items: [], next_cursor: null, prev_cursor: 'prev_A', evaluated_at: '2026-12-07T08:00:00Z' }
+  assert.deepEqual({ ...options.getPreviousPageParam(pageWithPrev, [pageWithPrev], initParam, [initParam]) }, newerP)
+  assert.equal(options.getPreviousPageParam(pageWithPrev, [pageWithPrev], newerP, [initParam, newerP]), undefined)
 })
 
 test('时间线区分三态并在默认收起下点击展开完整 Diff 对比块', () => {
@@ -237,10 +377,10 @@ test('时间线区分三态并在默认收起下点击展开完整 Diff 对比�
     },
   })
 
-  // 初始渲染：三态标签准确，Diff 块默认收起，无旧记录条目不显示按钮。
+  // 初始渲染：三态通过文本样式区分（无状态圆点），Diff 块默认收起，无旧记录条目不显示按钮。
   let tree = p.render()
-  const dots = tree.filter(n => n.type === 'span' && n.props?.role === 'img').map(n => n.props['aria-label'])
-  assert.deepEqual(dots, ['尚未生效', '有效', '已失效'])
+  const rows = tree.filter(n => n.type === 'li' && 'data-validity' in (n.props ?? {}))
+  assert.deepEqual(rows.map(n => n.props['data-validity']), ['upcoming', 'current', 'expired'])
   const toggles = tree.filter(n => n.type === 'button' && 'aria-expanded' in (n.props ?? {}))
   assert.equal(toggles.length, 1)
   assert.equal(toggles[0].props['aria-expanded'], false)
@@ -305,7 +445,7 @@ function textContent(node) {
   return textContent(node.props?.children)
 }
 
-test('时间线按年月与同日分组、年份不重复展示，并生成右侧年月导航尺', () => {
+test('时间线列表采用 L2 杂志双栏无框排版且不含右侧导航尺', () => {
   const evalAt = '2026-12-20T00:00:00Z'
   // 使用不带 Z 的本地时间字符串，确保在不同时区下年月日与时分完全确定。
   const p = setupPage({
@@ -340,15 +480,14 @@ test('时间线按年月与同日分组、年份不重复展示，并生成右�
     ['2026 年 12 月', '2026 年 11 月', '2025 年 10 月'],
   )
 
-  // 每个分组标题仅展示月份，年份只在首组和跨年时出现一次，不重复拼接年月。
-  const headers = sections.map(s => textContent(s.props.children[0]))
-  assert.deepEqual(headers, ['12月2026年', '11月', '10月2025年'])
+  const monthBars = tree.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('timeline-l2-month-bar'))
+  assert.deepEqual(monthBars.map(textContent), ['2026年 12月', '2026年 11月', '2025年 10月'])
 
-  // 同一天的三条记录聚合到一张日卡中，共 3 个日历小方块（13日 / 15日 / 01日）。
-  const dateTiles = tree.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('timeline-date-tile'))
-  assert.deepEqual(dateTiles.map(textContent), ['周日13', '周日15', '周三01'])
-  const dayCards = tree.filter(n => n.type === 'ul' && n.props?.className === 'timeline-day-card')
-  assert.equal(dayCards.length, 3)
+  // 同一天的三条记录聚合到一行双栏，共 3 个左侧无框日期块（13 周日 / 15 周日 / 01 周三）。
+  const dates = tree.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('timeline-l2-date'))
+  assert.deepEqual(dates.map(textContent), ['13周日', '15周日', '01周三'])
+  const dayLists = tree.filter(n => n.type === 'ul' && n.props?.className === 'timeline-l2-list')
+  assert.equal(dayLists.length, 3)
 
   // 右侧 <time> 展示精简时分（00:00:00 留空），气泡保留完整时间戳。
   const times = tree.filter(n => n.type === 'time')
@@ -357,75 +496,271 @@ test('时间线按年月与同日分组、年份不重复展示，并生成右�
   assert.equal(times[1].props['data-tooltip'], '2026/12/13 14:32:45')
   assert.equal(times[3].props['data-tooltip'], '2026/11/15 00:00:00')
 
-  // 右侧年月导航尺包含 3 个月份入口，默认激活最新月份。
-  const nav = tree.find(n => n.type === 'nav' && n.props?.['aria-label'] === '年月导航')
-  assert.ok(nav)
-  const navButtons = nodes(nav).filter(n => n.type === 'button')
-  assert.deepEqual(navButtons.map(textContent), ['12月', '11月', '10月'])
-  assert.equal(navButtons[0].props['data-active'], 'true')
-  assert.equal(navButtons[1].props['data-active'], 'false')
+  // 已彻底移除右侧年月导航尺。
+  assert.equal(tree.find(n => n.type === 'nav'), undefined)
 })
 
-test('跳转到短月份时保留高亮，手动滚动到页底时选中最后一个月', () => {
-  const scrollingElement = { scrollHeight: 1350, clientHeight: 600 }
-  const listeners = new Map()
-  const timers = new Map()
-  let nextTimer = 0
-  const requests = []
-  const window = {
-    scrollY: 0,
-    getComputedStyle() { return { scrollMarginTop: '92px' } },
-    matchMedia() { return { matches: false } },
-    scrollTo(options) { requests.push(options) },
-    addEventListener(name, callback) { listeners.set(name, callback) },
-    removeEventListener(name) { listeners.delete(name) },
-    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer },
-    clearTimeout(timer) { timers.delete(timer) },
-  }
-  const scroll = (top) => {
-    window.scrollY = top
-    listeners.get('scroll')()
-  }
+test('切换空间重置日历目标月份且不向空空间残留旧月份', () => {
   const p = setupPage({
-    data: { pages: [{
-      evaluated_at: '2026-12-20T00:00:00Z',
-      items: ['2026-12-12', '2026-11-12', '2026-10-12'].map((date, index) => ({
-        fact: makeFact(String(index), date, { valid_at: `${date}T12:00:00` }),
-        superseded: [],
-      })),
-    }] },
-  }, { window, document: { scrollingElement } })
-  const tree = p.render()
-  const sections = tree.filter(node => node.type === 'section')
-  sections.forEach((section, index) => section.ref({
-    getBoundingClientRect: () => ({ top: [240, 680, 1160][index] - window.scrollY }),
+    data: {
+      pages: [{
+        evaluated_at: '2026-12-20T00:00:00Z',
+        next_cursor: null,
+        prev_cursor: null,
+        months: ['2026-12', '2025-03'],
+        items: [{
+          fact: makeFact('1'.repeat(32), '十二月记录', { valid_at: '2026-12-10T12:00:00Z' }),
+          superseded: [],
+        }],
+      }],
+    },
+  }, {}, { initialView: 'calendar' })
+
+  let tree = p.render()
+  tree.find(n => n.type === 'button' && n.props?.['aria-label'] === '选择年月').props.onClick()
+  tree = p.render()
+  tree.filter(n => n.props?.role === 'option')[1].props.onClick()
+  tree = p.render()
+  tree.find(n => n.type === 'button' && textContent(n) === '03月').props.onClick()
+  tree = p.render()
+  assert.equal(textContent(tree.find(n => n.props?.['aria-label'] === '选择年月')), '2025/03')
+
+  // 切换到空空间 B：不残留空间 A 的日历月份与记录。
+  p.setSpace('space-b')
+  p.setList({
+    data: {
+      pages: [{
+        evaluated_at: '2026-12-20T00:00:00Z',
+        next_cursor: null,
+        prev_cursor: null,
+        months: [],
+        items: [],
+      }],
+    },
+  })
+  const spaceBTree = p.render()
+  assert.ok(spaceBTree.some(n => n.type === 'PageEmptyState'))
+})
+
+test('月历与单日视图交替禁用隐藏区域，返回时聚焦当前日期', () => {
+  const items = [2, 4].map(day => ({
+    fact: makeFact(String(day).repeat(32), `日期${day}`, { valid_at: `2026-12-0${day}T12:00:00` }),
+    superseded: [],
   }))
-  const [cleanup] = p.runEffects()
-  const currentMonth = () => textContent(p.render().find(node => node.props?.['aria-current'] === 'true'))
-  const nav = tree.find(node => node.type === 'nav')
-  const buttons = nodes(nav).filter(node => node.type === 'button')
+  let keydown
+  const p = setupPage({
+    data: { pages: [{ items, months: ['2026-12'], evaluated_at: '2026-12-20T00:00:00Z' }] },
+  }, { window: {
+    addEventListener(name, handler) { if (name === 'keydown') keydown = handler },
+    removeEventListener() {},
+  } }, { initialView: 'calendar' })
+  let tree = p.render()
+  const scene = name => tree.find(n => n.props?.className?.split?.(' ').includes(name))
+  const button = label => tree.find(n => n.type === 'button' && n.props['aria-label'] === label)
+  const day = number => tree.find(n => n.type === 'button' && textContent(n).includes(`日期${number}`))
+  const checkScenes = open => {
+    assert.equal(scene('cal-month-scene').ref.current.inert, open)
+    assert.equal(scene('cal-day-scene').ref.current.inert, !open)
+  }
+  checkScenes(false)
+  assert.equal(p.focusHistory.length, 0)
+  day(4).props.onClick()
+  tree = p.render()
+  checkScenes(true)
+  assert.equal(p.focusHistory.at(-1), button('返回月历'))
+  p.runEffects()
+  keydown({ key: 'ArrowLeft' })
+  tree = p.render()
+  assert.equal(p.focusHistory.length, 1)
+  p.runEffects()
+  keydown({ key: 'Escape' })
+  tree = p.render()
+  checkScenes(false)
+  assert.equal(p.focusHistory.at(-1), day(2))
+  day(4).props.onClick()
+  tree = p.render()
+  button('返回月历').props.onClick()
+  tree = p.render()
+  checkScenes(false)
+  assert.equal(p.focusHistory.at(-1), day(4))
+})
 
-  buttons[2].props.onClick()
-  assert.equal(requests[0].behavior, 'smooth')
-  assert.equal(requests[0].top, 750)
-  scroll(590)
-  assert.equal(currentMonth(), '10月')
-  scroll(750)
-  assert.equal(currentMonth(), '10月')
-  assert.equal(timers.size, 0)
+test('跨月跳转失败后重试定位目标月有记忆的日期，且加载期间不可再次跳转', () => {
+  const evaluated_at = '2026-12-24T00:00:00Z'
+  const entry = (id, text, valid_at) => ({
+    fact: makeFact(id.repeat(32), text, { valid_at }), superseded: [],
+  })
+  const december = { items: [
+    entry('d', '十二月较晚记录', '2026-12-24T12:00:00'),
+    entry('a', '十二月记录', '2026-12-04T12:00:00'),
+  ], evaluated_at }
+  const november = { items: [
+    entry('b', '十一月较晚记录', '2026-11-20T12:00:00'),
+    entry('c', '十一月较早记录', '2026-11-02T12:00:00'),
+  ], evaluated_at }
+  const months = ['2026-12', '2026-11', '2026-10']
+  let keydown
+  let retries = 0
+  const p = setupPage({ data: { pages: [{ ...december, months }] } }, { window: {
+    addEventListener(name, handler) { if (name === 'keydown') keydown = handler },
+    removeEventListener() {},
+  } }, { initialView: 'calendar', monthQuery: { data: december, isSuccess: true, isFetching: false } })
+  let tree = p.render()
+  const button = label => tree.find(n => n.type === 'button' && n.props?.['aria-label'] === label)
+  const title = () => textContent(tree.find(n => n.props?.className === 'cal-day-title'))
+  const monthTitle = () => textContent(button('选择年月'))
+  const render = () => { tree = p.render(); p.runEffects(); tree = p.render(); p.runEffects() }
 
-  scroll(700)
-  assert.equal(currentMonth(), '11月')
-  scroll(749.5)
-  assert.equal(currentMonth(), '10月')
+  tree.find(n => n.type === 'button' && textContent(n).includes('十二月记录')).props.onClick()
+  render()
+  assert.match(title(), /2026\/12\/04/)
+  button('上一个有记忆的日子').props.onClick()
+  p.setMonthQuery({ isFetching: true, isSuccess: false })
+  render()
+  assert.equal(title(), '')
+  assert.equal(button('上一个有记忆的日子').props.disabled, true)
+  keydown({ key: 'ArrowLeft' })
+  render()
+  assert.equal(monthTitle(), '2026/11')
 
-  buttons[0].props.onClick()
-  scroll(630)
-  assert.equal(currentMonth(), '12月')
-  const [timerId, finish] = [...timers.entries()][0]
-  timers.delete(timerId)
-  finish()
-  assert.equal(currentMonth(), '11月')
-  cleanup()
-  assert.equal(listeners.size, 0)
+  p.setMonthQuery({ isFetching: false, isSuccess: false, error: new Error('月份加载失败'), refetch: () => { retries++ } })
+  render()
+  assert.equal(title(), '')
+  assert.equal(button('上一个有记忆的日子').props.disabled, true)
+  keydown({ key: 'ArrowLeft' })
+  render()
+  assert.equal(monthTitle(), '2026/11')
+  tree.find(n => n.type === 'ErrorState').props.onRetry()
+  assert.equal(retries, 1)
+  p.setMonthQuery({ isFetching: true, isSuccess: false })
+  render()
+  p.setMonthQuery({ data: november, isFetching: false, isSuccess: true })
+  render()
+  assert.match(title(), /2026\/11\/20/)
+  assert.ok(tree.some(n => n.props?.children === '十一月较晚记录'))
+
+  button('上一个有记忆的日子').props.onClick()
+  render()
+  assert.match(title(), /2026\/11\/02/)
+  button('下一个有记忆的日子').props.onClick()
+  render()
+  button('下一个有记忆的日子').props.onClick()
+  p.setMonthQuery({ data: december, isFetching: false, isSuccess: true })
+  render()
+  assert.match(title(), /2026\/12\/04/)
+})
+
+test('跨月跳转取消或成功返回空月时返回月历，后续加载不会自动打开单日视图', () => {
+  const evaluated_at = '2026-12-24T00:00:00Z'
+  const entry = (id, text, valid_at) => ({
+    fact: makeFact(id.repeat(32), text, { valid_at }), superseded: [],
+  })
+  const december = { items: [entry('a', '十二月记录', '2026-12-04T12:00:00')], evaluated_at }
+  const november = { items: [entry('b', '十一月记录', '2026-11-20T12:00:00')], evaluated_at }
+  for (const cancel of [true, false]) {
+    const p = setupPage({ data: { pages: [{ ...december, months: ['2026-12', '2026-11'] }] } }, {}, {
+      initialView: 'calendar', monthQuery: { data: december, isSuccess: true, isFetching: false },
+    })
+    let tree = p.render()
+    const button = label => tree.find(n => n.type === 'button' && n.props?.['aria-label'] === label)
+    const render = () => { tree = p.render(); p.runEffects(); tree = p.render(); p.runEffects() }
+    const daySceneOpen = () => tree.find(n => n.props?.className === 'cal-day-scene open') !== undefined
+    tree.find(n => n.type === 'button' && textContent(n).includes('十二月记录')).props.onClick()
+    render()
+    button('上一个有记忆的日子').props.onClick()
+    p.setMonthQuery({ isFetching: true, isSuccess: false })
+    render()
+    if (cancel) {
+      button('返回月历').props.onClick()
+    } else {
+      p.setMonthQuery({ data: { items: [], evaluated_at }, isFetching: false, isSuccess: true })
+    }
+    render()
+    assert.equal(daySceneOpen(), false)
+    p.setMonthQuery({ data: november, isFetching: false, isSuccess: true })
+    render()
+    assert.equal(daySceneOpen(), false)
+    assert.ok(tree.some(n => n.type === 'button' && textContent(n).includes('十一月记录')))
+  }
+})
+
+test('日历视图支持年份切换至一月、点击进入单日视图（DH1-B）以及右上角切换列表视图', () => {
+  const evalAt = '2026-12-24T00:00:00Z'
+  const items = [
+    { fact: makeFact('a'.repeat(32), '第一条事实', { valid_at: '2026-12-04T11:05:00' }), superseded: [] },
+    { fact: makeFact('b'.repeat(32), '第二条事实', { valid_at: '2026-12-04T16:30:00' }), superseded: [] },
+    { fact: makeFact('c'.repeat(32), '更早记忆', { valid_at: '2026-12-02T09:40:00' }), superseded: [] },
+  ]
+  const p = setupPage({
+    isLoading: false,
+    isFetching: false,
+    error: null,
+    paginationError: null,
+    refetch: () => {},
+    data: {
+      pages: [{
+        evaluated_at: evalAt,
+        next_cursor: null,
+        prev_cursor: null,
+        months: ['2026-12', '2025-10'],
+        items,
+      }],
+    },
+  }, {}, { initialView: 'calendar' })
+
+  let tree = p.render()
+  const day4Btn = tree.find(n =>
+    n.type === 'button'
+    && typeof n.props?.className === 'string'
+    && n.props.className.includes('cal-day-cell has-facts')
+    && textContent(n).includes('第一条事实'),
+  )
+  assert.ok(day4Btn)
+  day4Btn.props.onClick()
+  tree = p.render()
+  const dayTitle = tree.find(n => n.props?.className === 'cal-day-title')
+  assert.equal(textContent(dayTitle), '2026/12/04周五')
+
+  const prevMemBtn = tree.find(n => n.type === 'button' && n.props?.['aria-label'] === '上一个有记忆的日子')
+  assert.ok(prevMemBtn && !prevMemBtn.props.disabled)
+  prevMemBtn.props.onClick()
+  tree = p.render()
+  assert.equal(textContent(tree.find(n => n.props?.className === 'cal-day-title')), '2026/12/02周三')
+
+  tree.find(n => n.type === 'button' && n.props?.['aria-label'] === '返回月历').props.onClick()
+  tree = p.render()
+  tree.find(n => n.type === 'button' && n.props?.['aria-label'] === '选择年月').props.onClick()
+  tree = p.render()
+  const yearOptions = tree.filter(n => n.props?.role === 'option')
+  assert.deepEqual(yearOptions.map(textContent), ['2026', '2025'])
+  yearOptions[1].props.onClick()
+  tree = p.render()
+  tree.find(n => n.type === 'button' && textContent(n) === '10月').props.onClick()
+  tree = p.render()
+  assert.equal(textContent(tree.find(n => n.props?.['aria-label'] === '选择年月')), '2025/10')
+
+  p.setViewMode('list')
+  tree = p.render()
+  assert.ok(tree.some(n => typeof n.props?.className === 'string' && n.props.className.includes('timeline-l2-wrap')))
+})
+
+test('删除事实或清空空间时会使时间线按月缓存失效', async () => {
+  const ctx = setupApi()
+  const monthKey = ctx.qk.timelineMonth(2026, 12)
+  const listKey = ctx.infiniteOptions().queryKey
+
+  ctx.queryClient.setQueryData(monthKey, { items: [], evaluated_at: '2026-12-20T00:00:00Z', months: ['2026-12'] })
+  ctx.queryClient.setQueryData(listKey, { pages: [], pageParams: [] })
+
+  ctx.deleteMutationOptions().onSuccess()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ctx.queryClient.getQueryState(monthKey)?.isInvalidated, true)
+  assert.equal(ctx.queryClient.getQueryState(listKey)?.isInvalidated, true)
+
+  ctx.queryClient.setQueryData(monthKey, { items: [], evaluated_at: '2026-12-21T00:00:00Z', months: ['2026-12'] })
+  assert.equal(ctx.queryClient.getQueryState(monthKey)?.isInvalidated, false)
+
+  ctx.purgeMutationOptions().onSuccess()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ctx.queryClient.getQueryState(monthKey)?.isInvalidated, true)
 })

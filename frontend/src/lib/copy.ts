@@ -143,8 +143,17 @@ export const copy = {
     paginationError: '时间线返回了重复游标，请重新加载。',
     showHistory: (n: number) => `${n} 条旧记录`,
     hideHistory: (n: number) => `收起 ${n} 条旧记录`,
-    navLabel: '年月导航',
     weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const,
+    calendarWeekdays: ['一', '二', '三', '四', '五', '六', '日'] as const,
+    switchToCalendar: '切换到日历视图',
+    switchToList: '切换到列表视图',
+    selectYear: '选择年份',
+    selectYearMonth: '选择年月',
+    prevMonth: '上个月',
+    nextMonth: '下个月',
+    backToCalendar: '返回月历',
+    prevMemoryDay: '上一个有记忆的日子',
+    nextMemoryDay: '下一个有记忆的日子',
   },
 
   graph: {

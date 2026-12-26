@@ -313,6 +313,9 @@ export interface FactsQuery {
 export interface TimelineQuery {
   include_sensitive?: boolean
   cursor?: string | null
+  prev_cursor?: string | null
+  since?: string | null
+  before?: string | null
   limit?: number
 }
 
@@ -521,10 +524,20 @@ export const api = {
     }
     return page
   },
+  async timelineMonths(tz: string, signal?: AbortSignal): Promise<string[]> {
+    const spaceId = requireSelectedSpaceId()
+    const data = await request<components['schemas']['TimelineMonths']>(
+      `/v1/spaces/${spaceId}/timeline/months${qs({ tz })}`, { signal },
+    )
+    if (!Array.isArray(data?.months) || data.months.some(
+      month => typeof month !== 'string' || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month),
+    )) throw new ApiError(502, t.errors.invalidResponse)
+    return data.months
+  },
   async timeline(params: TimelineQuery = {}, signal?: AbortSignal): Promise<TimelinePage> {
     const spaceId = requireSelectedSpaceId()
     const page = await request<TimelinePage>(`/v1/spaces/${spaceId}/timeline${qs(params)}`, { signal })
-    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor)
+    if (!Array.isArray(page?.items) || !isValidCursor(page.next_cursor) || !isValidCursor(page.prev_cursor)
       || typeof page.evaluated_at !== 'string' || !Number.isFinite(Date.parse(page.evaluated_at))
       || page.items.some(item => !item || !isFactItem(item.fact) || item.fact.valid_at === null
         || !Array.isArray(item.superseded) || item.superseded.some(old => !isFactItem(old)))) {
