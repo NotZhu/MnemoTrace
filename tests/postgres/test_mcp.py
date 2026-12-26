@@ -325,7 +325,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                     "code": "invalid_cursor"
                 }
 
-                search = {"query": _FACT, "as_of": "2025-01-02T00:00:00Z"}
+                search = {"query": _FACT, "reference_time": "2025-01-02T00:00:00Z"}
                 for invalid_source in (
                     {"source_top_k": 3},
                     {"include_source_messages": False, "source_top_k": 5},
@@ -351,7 +351,8 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                 schema = next(
                     t.input_schema for t in listed.tools if t.name == "recall"
                 )
-                for removed in ("max_source_chars", "max_evidence_chars"):
+                assert "reference_time" in schema["properties"]
+                for removed in ("as_of", "max_source_chars", "max_evidence_chars"):
                     assert removed not in schema["properties"]
                     invalid = await mcp.call_tool("recall", search | {removed: 1})
                     assert invalid.is_error and invalid.structured_content == {

@@ -61,7 +61,7 @@ MCP 的 `get_session` 在同一读取事务内查询会话登记和可选的原�
 | 系统记录时间 | `created_at` | 服务受理该事实所对应写入的时间。                       |
 | 系统记录时间 | `expired_at`  | 服务首次记录有效截止的时间。后续调整有效截止时保留此值。 |
 
-`as_of` 在当前已提交的数据上按业务有效时间筛选。补录的变更可以影响以后对同一历史时点的查询结果。每次发布事实变更时，审计用 `changed_at` 记录本次变更时间。 [事实时间规则](../../mnemotrace/domain/fact.py) · [发布实现](../../mnemotrace/application/remember.py) · [审计契约](../../mnemotrace/server/v1/audit_schemas.py)
+事实列表的 `as_of` 在当前已提交的数据上按业务有效时间筛选；补录的变更可以影响以后对同一历史时点的查询结果。召回则沿完整时间线检索相关事实，通过 `reference_time` 提供查询参考时刻。每次发布事实变更时，审计用 `changed_at` 记录本次变更时间。 [事实时间规则](../../mnemotrace/domain/fact.py) · [发布实现](../../mnemotrace/application/remember.py) · [审计契约](../../mnemotrace/server/v1/audit_schemas.py)
 
 ### 实体分类
 
@@ -107,14 +107,14 @@ MCP 的 `get_session` 在同一读取事务内查询会话登记和可选的原�
 | 11 月 3 日 09:00 | “从 11 月 1 日起，我工作日改骑车上班了。”             | 骑车事实从 11 月 1 日生效，坐地铁的事实在同一时点截止。     |
 | 11 月 5 日       | “确认一下，从 11 月 1 日起，我工作日一直是骑车上班。” | 裁决为重复且证据覆盖条件成立时，为骑车事实追加原文来源。 |
 
-假设第二次写入在 11 月 3 日 09:02 发布。骑车事实的 `created_at` 是 09:00，坐地铁事实的 `expired_at` 和这次截止审计的 `changed_at` 记录为 09:02。业务上的切换时间仍是 11 月 1 日。发布后，以通勤方式为查询内容，`as_of` 取 10 月 31 日可召回坐地铁，取 11 月 1 日的生效时点可召回骑车。
+假设第二次写入在 11 月 3 日 09:02 发布。骑车事实的 `created_at` 是 09:00，坐地铁事实的 `expired_at` 和这次截止审计的 `changed_at` 记录为 09:02。业务上的切换时间仍是 11 月 1 日。发布后，`GET /facts` 的 `as_of` 取 10 月 31 日可筛选出坐地铁，取 11 月 1 日可筛选出骑车；以通勤方式执行 `recall` 时，两条事实连同各自的有效区间一起返回，供调用方或问答模型结合 `reference_time` 区分。
 
 ## 召回运行视图
 
-1. **构造可见范围。** 在授权空间内按有效时点、来源、标签与敏感标记过滤事实。多个标签按交集非空匹配，HTTP 召回默认排除敏感事实。
-2. **生成候选。** 在同一快照内先用 pgvector 检索向量，再用 PGroonga 匹配事实正文。PGroonga 使用 `TokenBigram`、`NormalizerNFKC150` 和英文 `TokenFilterStem` 处理中英混合文本，查询词项按任一项命中。截取词法候选前，先按词法分数降序，同分时优先保留向量排名靠前的事实，避免双路命中仅因标识靠后而落选。未命中向量的同分项按事实标识升序排列。启用图召回时，可从指定实体或已有候选关联的实体沿出边扩展。跳数和边数受限，图候选遵循同样的时点与可见性条件。 [词法查询实现](../../mnemotrace/adapters/postgres/search.py) · [Hindsight PGroonga 路径](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/sql/postgresql.py#L365)
-3. **融合与排序。** 倒数排名融合（RRF）组合各路候选排名。同分时先比较最佳单路名次，再依次比较向量、词法和图名次，缺席的通道按末位处理，最后按事实标识升序排列。可选重排器对受限的候选集重新评估相关性。对未指定 `as_of` 的当前查询，可通过 `prefer_recent` 给近期生效的事实有限加分，也可通过空间 `memory_decay` 让随时间衰减的显著度参与排序。
-4. **裁剪与访问强化。** `top_k` 限制返回条数，内置问答与 MCP 召回根据[上下文预算](../reference/http-api.md#召回选项)保留能完整放入的排序前缀。启用显著度衰减并允许 `track_usage` 时，未降级的当前查询可由后台记录此次实际返回的证据，后续查询使用更新后的显著度。
+1. **构造可见范围。** 在授权空间内按来源、标签与敏感标记过滤事实，保留完整时间线（包含历史、当前、未来及未知起点的事实）。多个标签按交集非空匹配，HTTP 召回默认排除敏感事实。
+2. **生成候选。** 在同一快照内先用 pgvector 检索向量，再用 PGroonga 匹配事实正文。PGroonga 使用 `TokenBigram`、`NormalizerNFKC150` 和英文 `TokenFilterStem` 处理中英混合文本，查询词项按任一项命中。截取词法候选前，先按词法分数降序，同分时优先保留向量排名靠前的事实，避免双路命中仅因标识靠后而落选。未命中向量的同分项按事实标识升序排列。启用图召回时，可从指定实体或已有候选关联的实体沿出边扩展。跳数和边数受限，图候选遵循同样的可见性条件。 [词法查询实现](../../mnemotrace/adapters/postgres/search.py) · [Hindsight PGroonga 路径](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/sql/postgresql.py#L365)
+3. **融合与排序。** 倒数排名融合（RRF）组合各路候选排名。同分时先比较最佳单路名次，再依次比较向量、词法和图名次，缺席的通道按末位处理，最后按事实标识升序排列。可选重排器对受限的候选集重新评估相关性。可通过 `prefer_recent` 基于 `reference_time` 给近期生效的事实有限加分；对省略 `reference_time` 的在线查询，还可通过空间 `memory_decay` 让随时间衰减的显著度参与排序。
+4. **裁剪与访问强化。** `top_k` 限制返回条数，内置问答与 MCP 召回根据[上下文预算](../reference/http-api.md#召回选项)保留能完整放入的排序前缀。启用显著度衰减并允许 `track_usage` 时，未降级且未指定自定义 `reference_time` 的在线查询可由后台记录此次实际返回的当前有效证据，后续查询使用更新后的显著度。
 5. **按需补充原文。** 以最终可见事实的来源为索引，按排名去重后在同一授权空间批量读取完整消息，避免重排期间占用数据库连接。读取时已擦除的来源会跳过并标记缺失。原文使用独立的字符预算，补充内容不改变排名和访问统计。整条消息可能包含事实以外的信息，默认关闭。见[召回选项](../reference/http-api.md#召回选项)、[Hindsight 来源文本](https://hindsight.ai/oss/developer/api/recall)和 [Zep 原始记录](https://help.getzep.com/v4/episodes)。
 
 嵌入超时时保留词法检索和可用的图候选，并跳过重排。重排超时时继续使用融合所得的相关性分数。成功响应分别用 `degraded_reason`、`rerank_applied` 和 `truncated` 表明降级、重排执行和字符预算裁剪情况。 [召回实现](../../mnemotrace/application/recall.py) · [多跳图检索](../../mnemotrace/application/graph_recall.py)

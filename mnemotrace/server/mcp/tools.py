@@ -84,7 +84,7 @@ class SessionDetailInput(PageQuery):
 class RecallInput(_Input, SourceMessageOptions):
     query: Annotated[NonblankText, Field(max_length=MAX_QUERY_CHARS)]
     top_k: Annotated[int, Field(ge=1, le=MAX_TOP_K)] = DEFAULT_TOP_K
-    as_of: RFC3339 | None = None
+    reference_time: RFC3339 | None = None
     filters: RecallFilterRequest | None = None
 
 
@@ -130,7 +130,9 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> RecallRespon
     query = RecallQuery(
         body.query,
         top_k=body.top_k,
-        as_of=body.as_of.timestamp() if body.as_of is not None else None,
+        reference_time=(
+            body.reference_time.timestamp() if body.reference_time is not None else None
+        ),
         rerank=use_rerank,
         filters=body.filters.to_core() if body.filters is not None else None,
         sources=body.to_source_options(),

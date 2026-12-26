@@ -46,23 +46,28 @@ MnemoTrace accepts the November 3 write and records the biking fact as valid fro
 November 1. The write is recorded on November 3; the change is effective on
 November 1. The subway fact ends on November 1 but is not deleted.
 
-| `recall` with `as_of` | Returns                      | Evidence           |
-| --------------------- | ---------------------------- | ------------------ |
-| October 31            | Takes the subway on weekdays | October 1 message  |
-| November 1            | Bikes to work on weekdays    | November 3 message |
+| `GET /facts` with `as_of` | Returns                      | Evidence           |
+| ------------------------- | ---------------------------- | ------------------ |
+| October 31                | Takes the subway on weekdays | October 1 message  |
+| November 1                | Bikes to work on weekdays    | November 3 message |
 
-Both answers remain available, each with `source_message_ids`. The three
-questions below explain how that works; a fourth covers deletion.
+Both answers remain available with their validity intervals and
+`source_message_ids`: `recall` surfaces the full timeline so the agent or
+`answer` can resolve time against `reference_time`, while `GET /facts` with
+`as_of` returns an exact point-in-time slice. The three questions below explain
+how that works; a fourth covers deletion.
 
 ## Three questions
 
 **“What did they say last month?”**
 
-`as_of` filters by when a fact was valid, not by when it was written. In the
-example above, the November correction does not change the October 31 answer; the
-old fact keeps its ID and validity interval, and the audit trail records the
-change. This is a bitemporal model: business validity and record time are
-stored separately.
+Facts store business validity (`valid_at` / `invalid_at`) separately from
+record time (`created_at` / `expired_at`). In the example above, the November
+correction does not rewrite the October 31 record; the old fact keeps its ID
+and validity interval, and the audit trail records the change. `recall` returns
+relevant facts across the timeline with their validity intervals and uses
+`reference_time` as the query clock, while `GET /facts` with `as_of` filters to
+an exact point in time.
 
 **“Where did this conclusion come from?”**
 
@@ -85,9 +90,9 @@ remaining sources stay available. The four deletion scopes (fact, session, space
 purge, space deletion) are described in the
 [data lifecycle guide](docs/guides/data-lifecycle.md).
 
-The first three questions correspond to `as_of`, `source_message_ids`, and
-`Idempotency-Key`; the regression tests for writes, fact lifecycle, and erasure
-are listed in the
+The first three questions correspond to business-time intervals (`reference_time`
+/ `as_of`), `source_message_ids`, and `Idempotency-Key`; the regression tests for
+writes, fact lifecycle, and erasure are listed in the
 [memory engine architecture](docs/architecture/memory.md#验证依据).
 
 ## Architecture
@@ -234,10 +239,11 @@ curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
 are the business-time interval, while `degraded_reason`, `rerank_applied`, and
 `truncated` report how the result was produced.
 
-`as_of` queries a past point in time. `filters` narrows by source and labels,
-`graph` enables entity expansion, `rerank` controls the optional reranker, and
-`prefer_recent` gives a small boost to recently valid facts when `as_of` is
-omitted. The
+`reference_time` sets the query clock (for `answer`, `prefer_recent`, and
+replays) without cutting off historical or future facts. `filters` narrows by
+source and labels, `graph` enables entity expansion, `rerank` controls the
+optional reranker, and `prefer_recent` gives a small boost to recently valid
+facts relative to `reference_time`. The
 [HTTP API guide](docs/reference/http-api.md#召回选项) covers the full request
 contract, idempotent retry, pagination, and error codes. For Node.js, the
 repository includes a [TypeScript SDK](clients/typescript/README.md).

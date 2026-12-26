@@ -267,7 +267,7 @@ export interface paths {
         put?: never;
         /**
          * Recall
-         * @description 返回查询时点有效的可见事实证据。
+         * @description 按相关性召回空间内的可见事实证据。
          */
         post: operations["recall"];
         delete?: never;
@@ -584,8 +584,8 @@ export interface components {
              * @default 15
              */
             top_k?: number;
-            /** As Of */
-            as_of?: string | null;
+            /** Reference Time */
+            reference_time?: string | null;
             graph?: components["schemas"]["GraphOptions"] | null;
             /** Rerank */
             rerank?: boolean | null;
@@ -1001,8 +1001,8 @@ export interface components {
              * @default 15
              */
             top_k?: number;
-            /** As Of */
-            as_of?: string | null;
+            /** Reference Time */
+            reference_time?: string | null;
             graph?: components["schemas"]["GraphOptions"] | null;
             /** Rerank */
             rerank?: boolean | null;

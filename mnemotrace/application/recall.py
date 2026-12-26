@@ -114,10 +114,10 @@ class RecallQuery:
     Attributes:
         query: 去除首尾空白的查询文本，原文本最长 4096 个字符。
         top_k: 最多返回的证据条数，取 1 至 100。
-        as_of: 以 UTC epoch 秒表示的有效时点，省略时查询当前事实。
+        reference_time: 以 UTC epoch 秒表示的查询参考时刻，省略时使用当前时间。
         rerank: 是否使用已装配的重排器计算候选相关性。
         graph: 图召回设置，省略时使用普通召回。
-        prefer_recent: 是否在当前事实中小幅优先近期生效的候选。
+        prefer_recent: 是否小幅优先近期生效的候选。
         filters: 筛选候选事实的标签和来源。
         sources: 原文补充选项，省略时只返回事实。
 
@@ -128,7 +128,7 @@ class RecallQuery:
     query: str
     _: KW_ONLY
     top_k: int = DEFAULT_TOP_K
-    as_of: float | None = None
+    reference_time: float | None = None
     rerank: bool = False
     graph: GraphRecallOptions | None = None
     prefer_recent: bool = False
@@ -150,7 +150,9 @@ class RecallQuery:
         if self.filters is not None and not isinstance(self.filters, RecallFilters):
             raise ValueError("filters 须为 RecallFilters 或 None")
         object.__setattr__(
-            self, "as_of", optional_timestamp(self.as_of, "as_of", DomainError)
+            self,
+            "reference_time",
+            optional_timestamp(self.reference_time, "reference_time", DomainError),
         )
 
 
@@ -196,7 +198,7 @@ class RecallEvidence:
 
 @dataclass(frozen=True)
 class RecallResult:
-    """保存证据、超时降级原因、实际重排状态及正文是否因预算截断。"""
+    """保存证据、超时降级原因、实际重排状态、查询参考时刻及正文截断状态。"""
 
     evidence: tuple[RecallEvidence, ...]
     degraded_reason: RecallDegradedReason | None = None
@@ -204,6 +206,7 @@ class RecallResult:
     truncated: bool = False
     source_messages: tuple[Message, ...] | None = None
     source_messages_truncated: bool = False
+    reference_time: float | None = None
 
 
 @dataclass(frozen=True)
@@ -268,7 +271,7 @@ class Recall:
         self._vector_min_cosine = float(vector_min_cosine)
 
     async def recall(self, query: RecallQuery) -> RecallResult:
-        """按查询相关性召回指定时点有效的可见事实。
+        """按查询相关性召回空间内的可见事实。
 
         Args:
             query: 已校验的召回查询及选项。
@@ -300,13 +303,18 @@ class Recall:
             raise ValueError("开启重排需要装配重排器")
         filters = query.filters
         fact_filter = FactFilter(
-            valid_at=query.as_of,
+            state="all",
             exclude_sensitive=self._exclude_sensitive,
             labels=filters.labels if filters is not None else (),
             source=filters.source if filters is not None else None,
         )
-        reference_time = self._clock.now()
-        use_recency = query.prefer_recent and fact_filter.valid_at is None
+        if query.reference_time is None:
+            is_live_query = True
+            reference_time = self._clock.now()
+        else:
+            is_live_query = False
+            reference_time = query.reference_time
+        use_recency = query.prefer_recent
         top_k = query.top_k
 
         # 进入会话已经完成授权。先退出事务，再把查询发给嵌入端点。
@@ -327,9 +335,7 @@ class Recall:
         active_reranker = requested_reranker if query_vector is not None else None
         erasure_token = None
         async with self._storage.session(self._space_id) as reader:
-            use_salience = (
-                fact_filter.valid_at is None and (await reader.get_space()).memory_decay
-            )
+            use_salience = is_live_query and (await reader.get_space()).memory_decay
             rrf_ranking = await self._retrieve_candidates(
                 reader,
                 query,
@@ -344,6 +350,7 @@ class Recall:
                     (),
                     embedding_degraded_reason,
                     source_messages=() if query.sources is not None else None,
+                    reference_time=reference_time,
                 ), None
             rrf_scores_by_id = dict(rrf_ranking)
             candidate_fact_ids = tuple(rrf_scores_by_id)
@@ -411,6 +418,7 @@ class Recall:
             truncated,
             messages,
             sources_truncated,
+            reference_time=reference_time,
         ), usage
 
     async def _source_messages(
@@ -588,6 +596,8 @@ def _recency_bonus(valid_at: float | None, reference_time: float) -> float:
     if valid_at is None:
         return 0.0
     elapsed = reference_time - valid_at
+    if elapsed < 0:
+        return 0.0
     return _MAX_RANKING_BOOST * exp2(-elapsed / _RECENCY_HALF_LIFE_SECONDS)
 
 

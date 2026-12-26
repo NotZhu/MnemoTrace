@@ -1124,7 +1124,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
 
         recalled = await client.post(
             f"{path}/recall",
-            json={"query": "旧档案", "as_of": as_of},
+            json={"query": "旧档案", "reference_time": as_of},
         )
         assert recalled.status_code == 200
         evidence = recalled.json()["evidence"]
@@ -1136,7 +1136,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
         assert recalled.json()["source_messages"] is None
         options = {
             "query": "旧档案",
-            "as_of": as_of,
+            "reference_time": as_of,
             "track_usage": False,
             "include_source_messages": True,
         }

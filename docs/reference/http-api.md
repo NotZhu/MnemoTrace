@@ -336,11 +336,11 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | ---------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `query`              | string，≤4096 字符  | 必填。用于生成查询向量和词法检索。                                                                               |
 | `top_k`              | int，1–100，默认 15 | 限制返回的证据条数。                                                                                             |
-| `as_of`              | RFC 3339，可选       | 在当前已提交的数据中按业务有效时间筛选；省略时查询当前有效事实。                                                 |
+| `reference_time`     | RFC 3339，可选       | 指定本次查询的参考时刻（省略时使用服务端当前时间）。召回沿完整时间线检索，不按时间硬过滤历史或未来事实；显式传入时跳过显著度读取与使用写回。 |
 | `filters`            | object，可选         | `labels` 为标签数组，任一匹配即可；`source` 为 `extracted` 或 `manual`。                                         |
 | `graph`              | object，可选         | `origin_entity_ids` 最多 32 个；`predicates` 为 1–32 个谓词；`max_hops` 为 1–4，默认 2。省略起点时由服务选择。 |
 | `rerank`             | bool，可选           | 省略时使用已配置的重排器；`false` 跳过，`true` 要求服务端已配置重排器。                                          |
-| `prefer_recent`      | bool，默认 `false`   | 为近期生效的事实小幅加分，只对省略 `as_of` 的查询生效。                                                          |
+| `prefer_recent`      | bool，默认 `false`   | 基于 `reference_time` 为近期生效的事实小幅加分。                                                                 |
 | `track_usage`        | bool，默认 `true`    | 对启用了显著度衰减的空间，可设为 `false` 关闭此次召回的使用记录。                                                |
 | `include_sensitive`  | bool，默认 `false`   | 设为 `true` 可纳入带敏感标记的事实。                                                                             |
 | `include_source_messages` | bool，默认 `false` | 显式请求关联原文，问答时也会发送给回答模型。 |
@@ -357,7 +357,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 开启后，`source_messages` 按事实排名和引用顺序返回去重的完整消息，字段与单条原文接口一致。放不下的消息跳过，后续较短消息仍可返回。超出数量或字符上限、来源已缺失时 `source_messages_truncated` 为真。关闭时分别为 `null` 和 `false`，开启但无可用原文时返回空数组。
 
-**原文可见性**　原文按当前账号和空间权限读取。`as_of` 和 `include_sensitive` 只筛选事实，整条消息可能还包含已过期的信息或敏感内容。仅在允许接收原文时开启，调用问答前还应确认允许向配置的回答模型发送原文。
+**原文可见性**　原文按当前账号和空间权限读取。`include_sensitive` 只筛选事实，整条消息可能还包含已过期的信息或敏感内容。仅在允许接收原文时开启，调用问答前还应确认允许向配置的回答模型发送原文。
 
 召回证据字段：
 

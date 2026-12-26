@@ -45,7 +45,7 @@ api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID/facts/$FACT_ID"
 api -X DELETE "$BASE_URL/v1/spaces/$SPACE_ID/sessions/$SESSION_ID"
 ```
 
-擦除只移除目标会话的原文引用。还有来源的抽取事实继续保留，即使剩余消息单独不足以推导该事实。最后一个来源被擦除时撤下抽取事实。删除原文时推进擦除代际，阻止旧快照写回。擦除后的 `as_of` 查询遵循新数据范围，依赖已撤下事实的审计和画像条目退出可见结果。 [来源与审计回归](../../tests/postgres/test_erasure.py)
+擦除只移除目标会话的原文引用。还有来源的抽取事实继续保留，即使剩余消息单独不足以推导该事实。最后一个来源被擦除时撤下抽取事实。删除原文时推进擦除代际，阻止旧快照写回。擦除后的召回和 `as_of` 列表查询遵循新数据范围，依赖已撤下事实的审计和画像条目退出可见结果。 [来源与审计回归](../../tests/postgres/test_erasure.py)
 
 ## 清空空间
 

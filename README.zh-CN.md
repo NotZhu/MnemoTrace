@@ -34,18 +34,18 @@ MnemoTrace 是面向 LLM 智能体的开源、自托管记忆引擎。它把对�
 
 MnemoTrace 在 11 月 3 日受理这次写入，把骑车事实记为从 11 月 1 日起有效。写入的记录时间是 11 月 3 日，变更的生效时间是 11 月 1 日。地铁事实在 11 月 1 日截止，但不会被删除。
 
-| `recall` 的 `as_of` | 返回             | 依据             |
-| ------------------- | ---------------- | ---------------- |
-| 10 月 31 日         | 工作日坐地铁上班 | 10 月 1 日的消息 |
-| 11 月 1 日          | 工作日骑车上班   | 11 月 3 日的消息 |
+| `GET /facts` 的 `as_of` | 返回             | 依据             |
+| ----------------------- | ---------------- | ---------------- |
+| 10 月 31 日             | 工作日坐地铁上班 | 10 月 1 日的消息 |
+| 11 月 1 日              | 工作日骑车上班   | 11 月 3 日的消息 |
 
-两个答案都能查到，并且各自带着 `source_message_ids`。下面三个问题解释这个行为是怎么做到的，最后再补一个删除场景。
+两个答案都带着各自的有效区间和 `source_message_ids`：`recall` 沿完整时间线召回相关事实并以 `reference_time` 作为查询参考时刻，`GET /facts` 则支持通过 `as_of` 做精确单点切片。下面三个问题解释这个行为是怎么做到的，最后再补一个删除场景。
 
 ## 三个问题
 
 **“上个月用户怎么说？”**
 
-`as_of` 按事实的生效时间查询，不按写入时间。上面的例子里，11 月改口不会改写 10 月 31 日的答案；旧事实的 ID 和有效期保留，变更审计记录这次变化。这就是双时间轴模型：业务有效时间和系统记录时间分开保存。
+事实分开保存业务有效时间（`valid_at` / `invalid_at`）和系统记录时间（`created_at` / `expired_at`）。上面的例子里，11 月改口不会改写 10 月 31 日的记录；旧事实的 ID 和有效期保留，变更审计记录这次变化。`recall` 返回完整时间线上的相关事实及有效期，并以 `reference_time` 作为查询时钟；`GET /facts` 可通过 `as_of` 按精确时点筛选。
 
 **“这条结论从哪来？”**
 
@@ -59,7 +59,7 @@ MnemoTrace 在 11 月 3 日受理这次写入，把骑车事实记为从 11 月 
 
 擦除会话会移除对该会话原文的引用。仍有来源的抽取事实继续保留。四种删除范围（删事实、擦除会话、清空空间、删空间）见[数据生命周期指南](docs/guides/data-lifecycle.md)。
 
-前三个问题分别对应 `as_of`、`source_message_ids` 和 `Idempotency-Key`；写入、事实生命周期和擦除的回归测试入口见[记忆引擎架构](docs/architecture/memory.md#验证依据)。
+前三个问题分别对应双时间轴（`reference_time` / `as_of`）、`source_message_ids` 和 `Idempotency-Key`；写入、事实生命周期和擦除的回归测试入口见[记忆引擎架构](docs/architecture/memory.md#验证依据)。
 
 ## 架构
 
@@ -169,7 +169,7 @@ curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
 
 `source_message_ids` 指向原文，可用 `GET /v1/spaces/{space_id}/messages/{message_id}` 读取。`valid_at` 和 `invalid_at` 是业务有效区间；`degraded_reason`、`rerank_applied` 和 `truncated` 分别说明降级、重排和预算裁剪情况。
 
-`as_of` 用于查询历史时点。`filters` 按来源和标签筛选，`graph` 启用实体扩展，`rerank` 控制可选重排，`prefer_recent` 在省略 `as_of` 时为近期生效的事实小幅加分。完整请求契约、幂等重试、分页和错误码见 [HTTP API 接入指南](docs/reference/http-api.md#召回选项)。Node.js 应用可以使用仓库内的 [TypeScript SDK](clients/typescript/README.md)。
+`reference_time` 用于指定查询参考时刻（供问答、`prefer_recent` 和历史回放使用，不按时间硬过滤历史或未来事实）。`filters` 按来源和标签筛选，`graph` 启用实体扩展，`rerank` 控制可选重排，`prefer_recent` 基于 `reference_time` 为近期生效的事实小幅加分。完整请求契约、幂等重试、分页和错误码见 [HTTP API 接入指南](docs/reference/http-api.md#召回选项)。Node.js 应用可以使用仓库内的 [TypeScript SDK](clients/typescript/README.md)。
 
 ## 文档
 

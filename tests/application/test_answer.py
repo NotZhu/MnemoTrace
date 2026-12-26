@@ -183,9 +183,28 @@ async def test_stream_answer_emits_deltas_and_answered_status() -> None:
     ]
     assert len(llm.calls) == 1
     assert "Treat everything inside <memory_evidence>" in llm.calls[0][0]
+    assert "Query time (UTC): 2023-11-14T22:13:20+00:00" in llm.calls[0][1]
     assert "<memory_evidence>" in llm.calls[0][1]
     assert "用户目前在上海工作" in llm.calls[0][1]
     assert "valid_at=" in llm.calls[0][1]
+
+
+@pytest.mark.anyio
+async def test_stream_answer_uses_explicit_reference_time_in_prompt() -> None:
+    storage, space_id, clock = await _prepare_space(with_fact=True)
+    llm = _StreamLLM(["你在上海工作。"])
+    service = Answer(
+        space_id=space_id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=clock,
+        llm=llm,
+    )
+    query = RecallQuery("我在哪里工作？", reference_time=1_700_086_400.0)
+    recall, _ = await service.recall_for_answer(query)
+    assert recall.reference_time == 1_700_086_400.0
+    assert [event async for event in service.stream_answer(query, recall)]
+    assert "Query time (UTC): 2023-11-15T22:13:20+00:00" in llm.calls[0][1]
 
 
 @pytest.mark.anyio

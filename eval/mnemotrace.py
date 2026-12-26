@@ -13,6 +13,7 @@ from .config import Config, MemorySettings
 from .contracts import (
     EvaluationError,
     Evidence,
+    Query,
     Retrieval,
     Session,
     SourceMessage,
@@ -403,14 +404,16 @@ class MnemoTrace:
                 receipts.append(receipt)
         return PreparedSpace(space.space_id, source_ids, receipts)
 
-    def retrieve(self, prepared: PreparedSpace, query: str, top_k: int) -> Retrieval:
+    def retrieve(self, prepared: PreparedSpace, query: Query, top_k: int) -> Retrieval:
         """召回事实并映射到数据集既有来源标识。"""
         settings = self._settings
         body: dict[str, JsonValue] = {
-            "query": query,
+            "query": query.text,
             "top_k": top_k,
             "track_usage": False,
         }
+        if query.event_time is not None:
+            body["reference_time"] = query.event_time
         if settings.include_source_messages:
             body.update(
                 include_source_messages=True,

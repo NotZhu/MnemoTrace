@@ -388,8 +388,10 @@ def test_recall_filters_candidates_before_ranking(
                 assert response.status_code == 200, response.text
                 return [item["fact_id"] for item in response.json()["evidence"]]
 
-            as_of = "1970-01-01T00:00:10Z"
-            assert await recall("channellex", top_k=1, as_of=as_of) == ["z-lexical"]
+            reference_time = "1970-01-01T00:00:10Z"
+            assert await recall(
+                "channellex", top_k=1, reference_time=reference_time
+            ) == ["z-future"]
             assert await recall("semanticquery", top_k=1) == ["z-semantic"]
             graph = {"origin_entity_ids": [root.id.value]}
             assert await recall("graphquery", top_k=1, graph=graph) == ["z-path"]
@@ -408,13 +410,15 @@ def test_recall_filters_candidates_before_ranking(
             expected = await reader.recall(
                 RecallQuery(
                     "channellex",
-                    as_of=10.0,
+                    reference_time=10.0,
                     filters=RecallFilters((technology, professional), Source.EXTRACTED),
                 ),
             )
-            included = await recall("channellex", as_of=as_of, include_sensitive=True)
+            included = await recall(
+                "channellex", reference_time=reference_time, include_sensitive=True
+            )
             assert included == [item.fact_id.value for item in expected.evidence]
-            assert set(included) == {"z-hidden", "z-lexical"}
+            assert set(included) == {"z-future", "z-hidden", "z-lexical"}
 
     run(exercise())
 
@@ -642,7 +646,7 @@ def test_delete_fact_keeps_original_message_and_clears_search_and_history(
             )
             for recall in (
                 {"query": "dispatchtag"},
-                {"query": "dispatchtag", "as_of": "1970-01-01T00:00:21Z"},
+                {"query": "dispatchtag", "reference_time": "1970-01-01T00:00:21Z"},
             ):
                 result = await client.post(
                     corpus.path + "/recall", json=recall, headers=corpus.headers
@@ -854,8 +858,9 @@ def test_http_recall_matches_core_order_and_boundaries(
             assert embedder.calls == 0
             invalid_inputs: tuple[dict[str, object], ...] = (
                 {"query": "\x1c"},
-                {"as_of": 20},
-                {"as_of": "1970-01-01T00:00:20"},
+                {"as_of": "1970-01-01T00:00:20Z"},
+                {"reference_time": 20},
+                {"reference_time": "1970-01-01T00:00:20"},
                 {"top_k": True},
                 {"graph": {"predicates": []}},
                 {"graph": {"max_hops": 5}},
@@ -885,10 +890,10 @@ def test_http_recall_matches_core_order_and_boundaries(
                 assert response.status_code == 422
             assert embedder.calls == 0
 
-            for request, as_of, graph in (
+            for request, reference_time, graph in (
                 ({}, None, None),
-                ({"as_of": "1970-01-01T08:00:19+08:00"}, 19.0, None),
-                ({"as_of": "1970-01-01T00:00:20Z"}, 20.0, None),
+                ({"reference_time": "1970-01-01T08:00:19+08:00"}, 19.0, None),
+                ({"reference_time": "1970-01-01T00:00:20Z"}, 20.0, None),
                 ({"graph": {}}, None, GraphRecallOptions()),
                 (
                     {"graph": {"origin_entity_ids": []}},
@@ -909,7 +914,12 @@ def test_http_recall_matches_core_order_and_boundaries(
                 )
                 assert actual.status_code == 200, actual.text
                 expected = await reader.recall(
-                    RecallQuery("dispatchtag", as_of=as_of, graph=graph, rerank=True)
+                    RecallQuery(
+                        "dispatchtag",
+                        reference_time=reference_time,
+                        graph=graph,
+                        rerank=True,
+                    )
                 )
                 assert actual.json()["rerank_applied"] is expected.rerank_applied
                 evidence = actual.json()["evidence"]
@@ -941,14 +951,8 @@ def test_http_recall_matches_core_order_and_boundaries(
                             "object_entity_id": relation.object_entity_id.value,
                         }
                 assert actual.json()["degraded_reason"] is None
-                if as_of == 19:
-                    assert (
-                        resource_id("old") in ids and resource_id("current") not in ids
-                    )
-                if as_of == 20:
-                    assert (
-                        resource_id("current") in ids and resource_id("old") not in ids
-                    )
+                if reference_time in (19.0, 20.0):
+                    assert resource_id("old") in ids and resource_id("current") in ids
                 if graph == GraphRecallOptions():
                     assert (
                         next(
@@ -1006,7 +1010,12 @@ def test_http_recall_matches_core_order_and_boundaries(
                 (True, {"prefer_recent": True}, recent.id),
                 (
                     True,
-                    {"prefer_recent": True, "as_of": "1970-01-01T00:01:40Z"},
+                    {"prefer_recent": True, "reference_time": "1970-01-01T00:01:40Z"},
+                    recent.id,
+                ),
+                (
+                    True,
+                    {"prefer_recent": False, "reference_time": "1970-01-01T00:01:40Z"},
                     older.id,
                 ),
             ):
@@ -1266,7 +1275,7 @@ def test_calendar_bounds_round_trip_in_fact_reads(
             recalled = await client.post(
                 corpus.path + "/recall",
                 headers=corpus.headers,
-                json={"query": old.text, "as_of": "1970-01-01T00:00:21Z"},
+                json={"query": old.text, "reference_time": "1970-01-01T00:00:21Z"},
             )
             assert recalled.status_code == 200
             evidence = next(
@@ -1627,7 +1636,11 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             }
             assert evidence(await recall(track_usage=False)) == boosted
             assert (
-                evidence(await recall(as_of="1970-01-01T00:01:40Z", prefer_recent=True))
+                evidence(
+                    await recall(
+                        reference_time="1970-01-01T00:01:40Z", prefer_recent=True
+                    )
+                )
                 == basic
             )
             assert evidence(await recall(query="nohits")) == ()

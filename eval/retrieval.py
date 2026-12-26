@@ -9,6 +9,7 @@ from .contracts import (
     BackendName,
     Case,
     EvaluationError,
+    Query,
     Retrieval,
     Session,
 )
@@ -30,7 +31,7 @@ def record_retrievals(
     store: Store,
     backend: BackendName,
     cases: tuple[Case, ...],
-    recall: Callable[[str, int], Retrieval],
+    recall: Callable[[Query, int], Retrieval],
     *,
     work: EvaluationWork,
     space_id: ResourceId | None = None,
@@ -42,7 +43,7 @@ def record_retrievals(
             return
         start = monotonic()
         try:
-            retrieved = recall(case.query.text, top_k)
+            retrieved = recall(case.query, top_k)
         except EvaluationError as exc:
             store.event(
                 backend,

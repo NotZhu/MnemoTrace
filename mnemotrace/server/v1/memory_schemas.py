@@ -73,7 +73,7 @@ class RecallRequest(SourceMessageOptions):
 
     query: _QueryText
     top_k: Annotated[int, Field(strict=True, ge=1, le=MAX_TOP_K)] = DEFAULT_TOP_K
-    as_of: RFC3339 | None = None
+    reference_time: RFC3339 | None = None
     graph: GraphOptions | None = None
     rerank: Annotated[bool, Field(strict=True)] | None = None
     prefer_recent: Annotated[bool, Field(strict=True)] = False

@@ -91,7 +91,7 @@ async def graph_ranking(
         options: 已校验的图召回参数。
         lexical: 词法候选事实标识，按该路排名排列。
         semantic: 向量候选事实标识，按该路排名排列。
-        filters: 本次召回统一使用的时间和可见性条件。
+        filters: 本次召回统一使用的可见性条件。
         reference_time: 本次请求共用的 UTC epoch 秒。
         edge_budget: 各跳共用的非负关系边预算。
 

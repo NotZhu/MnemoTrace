@@ -140,22 +140,22 @@ def test_cross_session_change_is_visible_at_the_effective_boundary(
                 change.after for change in second.fact_changes if change.before is None
             )
             assert new.valid_at == 50.0
-            for at, expected, until, provenance in (
-                (49.0, old, 50.0, first.message_ids),
-                (50.0, new, None, second.message_ids),
-                (None, new, None, second.message_ids),
-            ):
+            for at in (49.0, 50.0, None):
                 result = await memory.recall(
-                    RecallQuery("星河项目 默认语言", top_k=5, as_of=at)
+                    RecallQuery("星河项目 默认语言", top_k=5, reference_time=at)
                 )
                 found = _matching(result.evidence, old, new)
-                assert set(found) == {expected.id}
-                evidence = found[expected.id]
-                assert (
-                    evidence.valid_at,
-                    evidence.invalid_at,
-                    evidence.source_message_ids,
-                ) == (expected.valid_at, until, provenance)
+                assert set(found) == {old.id, new.id}
+                for expected, until, provenance in (
+                    (old, 50.0, first.message_ids),
+                    (new, None, second.message_ids),
+                ):
+                    evidence = found[expected.id]
+                    assert (
+                        evidence.valid_at,
+                        evidence.invalid_at,
+                        evidence.source_message_ids,
+                    ) == (expected.valid_at, until, provenance)
 
     run(exercise())
 
@@ -215,7 +215,9 @@ def test_written_graph_and_session_erasure_close_through_recall(
                     )
                     assert evidence.source_message_ids == target_write.message_ids
 
-            before = await memory.recall(RecallQuery(_TARGET, top_k=5, as_of=40.0))
+            before = await memory.recall(
+                RecallQuery(_TARGET, top_k=5, reference_time=40.0)
+            )
             assert (
                 _matching(before.evidence, target)[target.id].source_message_ids
                 == target_write.message_ids
@@ -228,13 +230,17 @@ def test_written_graph_and_session_erasure_close_through_recall(
                 assert await writer.delete_session_data(erased) == {target.id}
 
             for at in (None, 40.0):
-                result = await memory.recall(RecallQuery(_TARGET, top_k=5, as_of=at))
-                assert not _matching(result.evidence, target)
                 result = await memory.recall(
-                    RecallQuery(_GRAPH_QUERY, top_k=5, graph=two, as_of=at)
+                    RecallQuery(_TARGET, top_k=5, reference_time=at)
                 )
                 assert not _matching(result.evidence, target)
-                result = await memory.recall(RecallQuery(_SHARED, top_k=5, as_of=at))
+                result = await memory.recall(
+                    RecallQuery(_GRAPH_QUERY, top_k=5, graph=two, reference_time=at)
+                )
+                assert not _matching(result.evidence, target)
+                result = await memory.recall(
+                    RecallQuery(_SHARED, top_k=5, reference_time=at)
+                )
                 assert (
                     _matching(result.evidence, shared)[shared.id].source_message_ids
                     == support.message_ids

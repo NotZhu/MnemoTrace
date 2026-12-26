@@ -14,7 +14,7 @@ from . import tokenizer
 from .benchmarks.definition import session_candidates
 from .benchmarks.registry import benchmark_definition
 from .config import Config
-from .contracts import BackendName, Evidence, Retrieval, Session
+from .contracts import BackendName, Evidence, Query, Retrieval, Session
 
 _WORD = re.compile(r"\w+")
 
@@ -48,13 +48,13 @@ class OriginalHistory:
         return PreparedOriginalHistory(evidence=evidence, index=index)
 
     def retrieve(
-        self, prepared: PreparedOriginalHistory, query: str, top_k: int
+        self, prepared: PreparedOriginalHistory, query: Query, top_k: int
     ) -> Retrieval:
         """返回全文或基于 BM25Okapi 的稳定排序。"""
         evidence = prepared.evidence
         if prepared.index is None:
             return Retrieval(evidence=evidence, is_ranked=False, sources_mappable=True)
-        scores = prepared.index.scores(query)
+        scores = prepared.index.scores(query.text)
         ranked = sorted(range(len(scores)), key=lambda index: (-scores[index], index))[
             :top_k
         ]

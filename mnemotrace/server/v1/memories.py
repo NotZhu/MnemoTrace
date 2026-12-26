@@ -110,7 +110,9 @@ async def _prepare_recall(
     query = RecallQuery(
         body.query,
         top_k=body.top_k,
-        as_of=body.as_of.timestamp() if body.as_of is not None else None,
+        reference_time=(
+            body.reference_time.timestamp() if body.reference_time is not None else None
+        ),
         graph=graph,
         prefer_recent=body.prefer_recent,
         rerank=use_rerank,
@@ -133,7 +135,7 @@ async def recall(
     clock: ClockDependency,
     dependencies: RecallDependency,
 ) -> RecallResponse:
-    """返回查询时点有效的可见事实证据。"""
+    """按相关性召回空间内的可见事实证据。"""
     space, embedder, reranker, query = await _prepare_recall(
         space_id, body, storage, dependencies
     )

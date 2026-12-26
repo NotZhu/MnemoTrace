@@ -78,9 +78,13 @@ def _format_evidence_line(index: int, item: RecallEvidence) -> str:
 
 def _build_answer_prompt(query: RecallQuery, recall: RecallResult) -> str:
     lines: list[str] = []
-    as_of = optional_utc_datetime(query.as_of)
-    if as_of is not None:
-        lines.append(f"Query time (UTC): {as_of.isoformat()}")
+    reference_time = optional_utc_datetime(
+        recall.reference_time
+        if recall.reference_time is not None
+        else query.reference_time
+    )
+    if reference_time is not None:
+        lines.append(f"Query time (UTC): {reference_time.isoformat()}")
     lines.append("<memory_evidence>")
     messages = recall.source_messages or ()
     refs = {m.id: f"M{i}" for i, m in enumerate(messages, 1)}

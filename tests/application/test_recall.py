@@ -184,10 +184,6 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
     salience_before = FactSalience(2.5, now)
     strong = replace(_fact("strong", text), valid_at=old)
     hidden = replace(_fact("0-hidden", text), valid_at=now, sensitive=True)
-    expired = replace(
-        _fact("0-expired", text), valid_at=old, invalid_at=now, expired_at=now
-    )
-    future = replace(_fact("0-future", text), valid_at=now + 1.0)
     reader = Memory.for_recall(
         space_id=_SPACE.id,
         storage=storage,
@@ -237,8 +233,6 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
                     sixth,
                     strong,
                     hidden,
-                    expired,
-                    future,
                 ),
                 changed_at=now,
             )
@@ -246,7 +240,7 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
                 ((strong.id, (1.0, 0.0)),), embedding_space=embedder.embedding_space
             )
             await writer.save_salience(
-                {item.id: salience_before for item in (recent, hidden, expired, future)}
+                {item.id: salience_before for item in (recent, hidden)}
             )
 
         baseline = await reader.recall(RecallQuery(text, top_k=3))
@@ -275,14 +269,72 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
             == preferred
         )
         assert salience_reads == [boost_ids, boost_ids]
-        assert await reader.recall(
-            RecallQuery(text, top_k=3, as_of=now, prefer_recent=True)
-        ) == await reader.recall(RecallQuery(text, top_k=3, as_of=now))
+        # 指定 reference_time 时跳过显著度读取，但 prefer_recent 仍基于 reference_time 生效。
+        assert (
+            await reader.recall(RecallQuery(text, top_k=3, reference_time=now))
+            == baseline
+        )
+        assert (
+            await reader.recall(
+                RecallQuery(text, top_k=3, reference_time=now, prefer_recent=True)
+            )
+            == preferred
+        )
         assert salience_reads == [boost_ids, boost_ids]
+        with_usage_result, usage = await reader.recall_with_usage(
+            RecallQuery(text, top_k=3, reference_time=now), track_usage=True
+        )
+        assert with_usage_result == baseline and usage is None
         async with storage.session(_SPACE.id) as session:
             assert await session.get_salience((recent.id,), exclude_sensitive=True) == {
                 recent.id: salience_before
             }
+
+    asyncio.run(exercise())
+
+
+def test_recall_includes_historical_future_and_unknown_start_facts() -> None:
+    """召回不按时间硬切，历史、未来与未知起点的可见事实均可进入候选。"""
+    storage, embedder, clock = FakeStorage(), FakeEmbedder(), FakeClock()
+    now = clock.now()
+    text = "发布规范"
+    unknown = _fact("a-unknown", text)
+    current = replace(_fact("b-current", text), valid_at=now - 10.0)
+    expired = replace(
+        _fact("c-expired", text),
+        valid_at=now - 100.0,
+        invalid_at=now - 10.0,
+        expired_at=now - 10.0,
+    )
+    future = replace(_fact("d-future", text), valid_at=now + 100.0)
+    reader = Memory.for_recall(
+        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=clock
+    )
+
+    async def exercise() -> None:
+        await storage.create_space(_SPACE)
+        async with storage.session(_SPACE.id, write=True) as writer:
+            await writer.upsert_entity(_SUBJECT)
+            await writer.save_facts((unknown, current, expired, future), changed_at=now)
+
+        live = await reader.recall(RecallQuery(text, top_k=10))
+        assert live.reference_time == now
+        assert {item.fact_id for item in live.evidence} == {
+            unknown.id,
+            current.id,
+            expired.id,
+            future.id,
+        }
+        replayed = await reader.recall(
+            RecallQuery(text, top_k=10, reference_time=now - 50.0)
+        )
+        assert replayed.reference_time == now - 50.0
+        assert {item.fact_id for item in replayed.evidence} == {
+            unknown.id,
+            current.id,
+            expired.id,
+            future.id,
+        }
 
     asyncio.run(exercise())
 
@@ -295,12 +347,13 @@ def test_ranking_cutoff_includes_the_exact_maximum_boost_boundary() -> None:
 
 
 @pytest.mark.parametrize(
-    ("age_days", "factor"), ((None, 1.0), (0, 1.05), (30, 1.025), (90, 1.00625))
+    ("age_days", "factor"),
+    ((None, 1.0), (-7, 1.0), (0, 1.05), (30, 1.025), (90, 1.00625)),
 )
 def test_recency_score_uses_a_thirty_day_half_life(
     age_days: int | None, factor: float
 ) -> None:
-    """未知起点为中性，已知起点的加成按半衰期变化。"""
+    """未知起点与未来起点为中性，已知历史起点的加成按半衰期变化。"""
     now = FakeClock().now()
     valid_at = None if age_days is None else now - age_days * 86_400
     assert _score_with_boosts(
@@ -378,12 +431,29 @@ def test_recall_boosts_after_scoring_the_bounded_rrf_pool(
         )
         assert result.degraded_reason is None
         assert result.rerank_applied
-        historical = await memory.recall(
+        replayed = await memory.recall(
             RecallQuery(
-                "发布规范", top_k=5, as_of=100.0, rerank=True, prefer_recent=True
+                "发布规范",
+                top_k=5,
+                reference_time=100.0,
+                rerank=True,
+                prefer_recent=True,
             )
         )
-        assert tuple(item.fact_id for item in historical.evidence) == tuple(
+        assert tuple(item.fact_id for item in replayed.evidence) == (
+            *(item.id for item in candidates[:4]),
+            candidates[5].id,
+        )
+        replayed_no_recency = await memory.recall(
+            RecallQuery(
+                "发布规范",
+                top_k=5,
+                reference_time=100.0,
+                rerank=True,
+                prefer_recent=False,
+            )
+        )
+        assert tuple(item.fact_id for item in replayed_no_recency.evidence) == tuple(
             item.id for item in candidates[:5]
         )
 
@@ -491,7 +561,7 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
             assert result.degraded_reason == "embedding_timeout"
             assert await reader.recall(
                 RecallQuery("未命中", rerank=True, prefer_recent=prefer_recent),
-            ) == RecallResult((), "embedding_timeout")
+            ) == RecallResult((), "embedding_timeout", reference_time=100.0)
         else:
             assert ids == [shared.id, lexical.id if boosted else semantic.id]
             assert result.degraded_reason == "reranker_timeout"
@@ -635,7 +705,7 @@ def test_recall_query_normalizes_text_and_uses_default_options() -> None:
     query = RecallQuery("  发布规范  ")
     assert query.query == "发布规范"
     assert query.top_k == 15
-    assert query.as_of is None
+    assert query.reference_time is None
     assert not query.rerank
     assert query.graph is None
     assert not query.prefer_recent
@@ -722,7 +792,7 @@ def test_recall_includes_vectors_at_the_configured_cosine_threshold() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "top_k", "as_of"),
+    ("query", "top_k", "reference_time"),
     [
         (" \t ", 1, None),
         ("带\x00空字符", 1, None),
@@ -751,10 +821,10 @@ def test_recall_includes_vectors_at_the_configured_cosine_threshold() -> None:
     ],
 )
 def test_recall_query_rejects_invalid_text_limit_and_time(
-    query: str, top_k: int, as_of: float | None
+    query: str, top_k: int, reference_time: float | None
 ) -> None:
     with pytest.raises(ValueError):
-        RecallQuery(query, top_k=top_k, as_of=as_of)
+        RecallQuery(query, top_k=top_k, reference_time=reference_time)
 
 
 def test_recall_query_requires_typed_graph_options_and_filters() -> None:

@@ -176,13 +176,21 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
             assert [
                 item.fact_id
                 for item in (await restricted.recall(RecallQuery("MT-042"))).evidence
-            ] == [current.id, unknown.id]
-            assert (
-                await restricted.recall(RecallQuery("MT-042", as_of=100.0))
-            ).evidence == (RecallEvidence(current.id, text, 100.0, None, (source.id,)),)
-            assert (
-                await restricted.recall(RecallQuery("MT-042", as_of=99.0))
-            ).evidence == (RecallEvidence(stopped.id, text, 10.0, 100.0, ()),)
+            ] == [current.id, stopped.id, future.id, unknown.id]
+            for reference_time in (100.0, 99.0):
+                recalled = await restricted.recall(
+                    RecallQuery("MT-042", reference_time=reference_time)
+                )
+                assert [item.fact_id for item in recalled.evidence] == [
+                    current.id,
+                    stopped.id,
+                    future.id,
+                    unknown.id,
+                ]
+                assert recalled.evidence[:2] == (
+                    RecallEvidence(current.id, text, 100.0, None, (source.id,)),
+                    RecallEvidence(stopped.id, text, 10.0, 100.0, ()),
+                )
             assert (
                 await restricted.recall(RecallQuery("上线前看哪些记录", top_k=1))
             ).evidence == (RecallEvidence(current.id, text, 100.0, None, (source.id,)),)
@@ -274,7 +282,9 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
             assert (await recall.recall(RecallQuery("发布规范"))).evidence == (
                 RecallEvidence(current.id, current.text, 10.0, None, ()),
             )
-            assert (await recall.recall(RecallQuery("发布规范"))).evidence == ()
+            assert (await recall.recall(RecallQuery("发布规范"))).evidence == (
+                RecallEvidence(current.id, current.text, 10.0, 50.0, ()),
+            )
 
     run(exercise())
 
@@ -408,22 +418,22 @@ def test_graph_recall_filters_every_bridge_before_expanding(
             graph = GraphRecallOptions(
                 origin_entity_ids=(foreign.id, root.id), predicates=(good.predicate,)
             )
-            result = await recall.recall(
-                RecallQuery("unmatchedtoken", graph=graph, as_of=20.0)
-            )
-            assert tuple(item.fact_id for item in result.evidence) == (
-                good.id,
-                good_tail.id,
-            )
-            historical = await recall.recall(
-                RecallQuery("unmatchedtoken", graph=graph, as_of=19.0)
-            )
-            assert tuple(item.fact_id for item in historical.evidence) == (
+            expected_ids = (
                 good.id,
                 ended.id,
+                FactId("unknown"),
                 good_tail.id,
                 ended_tail.id,
+                FactId("tail-2"),
             )
+            result = await recall.recall(
+                RecallQuery("unmatchedtoken", graph=graph, reference_time=20.0)
+            )
+            assert tuple(item.fact_id for item in result.evidence) == expected_ids
+            historical = await recall.recall(
+                RecallQuery("unmatchedtoken", graph=graph, reference_time=19.0)
+            )
+            assert tuple(item.fact_id for item in historical.evidence) == expected_ids
 
     run(exercise())
 

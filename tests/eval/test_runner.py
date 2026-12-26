@@ -15,6 +15,7 @@ from eval.contracts import (
     EvaluationError,
     Evidence,
     ModelCall,
+    Query,
     Retrieval,
     Session,
     SourceMessage,
@@ -100,11 +101,11 @@ def test_personamem_bm25_ranks_source_chunks_per_query(config: Config) -> None:
     )
     bm25 = backends.build_original_backend("bm25", config)
     prepared = bm25.prepare(history)
-    beginning = bm25.retrieve(prepared, "Mercury", 1)
-    ending = bm25.retrieve(prepared, "Neptune", 1)
-    all_chunks = bm25.retrieve(prepared, "", 20).evidence
+    beginning = bm25.retrieve(prepared, Query("Mercury"), 1)
+    ending = bm25.retrieve(prepared, Query("Neptune"), 1)
+    all_chunks = bm25.retrieve(prepared, Query(""), 20).evidence
     original = backends.build_original_backend("full-context", config)
-    full = original.retrieve(original.prepare(history), "Neptune", 1).evidence
+    full = original.retrieve(original.prepare(history), Query("Neptune"), 1).evidence
 
     assert beginning.evidence[0].turn_ids == ("first",)
     assert ending.evidence[0].turn_ids == ("last",)
@@ -189,13 +190,29 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
         "degraded_reason": None,
     }
 
-    def handle(_: httpx.Request) -> httpx.Response:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content))
         return httpx.Response(200, json=payload)
 
     prepared = PreparedSpace(sid, {mid: ("s1", "t1")}, [])
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         backend = MnemoTrace(Http(client, "mnemotrace", config.mnemotrace), config, "u")
-        retrieved = backend.retrieve(prepared, "museum", 10)
+        retrieved = backend.retrieve(
+            prepared, Query("museum", "2023-05-01T00:00:00Z"), 10
+        )
+        backend.retrieve(prepared, Query("museum"), 10)
+
+    assert seen_bodies == [
+        {
+            "query": "museum",
+            "top_k": 10,
+            "track_usage": False,
+            "reference_time": "2023-05-01T00:00:00Z",
+        },
+        {"query": "museum", "top_k": 10, "track_usage": False},
+    ]
 
     assert [item.text for item in retrieved.evidence] == [
         "[2023-01-08T12:49:00Z] Visited museum.",
@@ -273,12 +290,12 @@ def test_sources_follow_response_not_server_internal_limits(config: Config) -> N
             "owner",
         )
         space = PreparedSpace("d" * 32, mapping, [])
-        result = backend.retrieve(space, "问题", 1)
+        result = backend.retrieve(space, Query("问题"), 1)
         assert result.source_messages_truncated
         assert result.source_messages[0].message_id == mids[-1]
         raw["source_messages_truncated"] = False
         with pytest.raises(EvaluationError, match="原文截断"):
-            backend.retrieve(space, "问题", 1)
+            backend.retrieve(space, Query("问题"), 1)
 
 
 @pytest.mark.parametrize("invalid", ["outside_history", "outside_top_k", "duplicate"])
@@ -323,4 +340,4 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
             "owner",
         )
         with pytest.raises(EvaluationError, match="原文来源"):
-            backend.retrieve(PreparedSpace("d" * 32, mapping, []), "问题", 2)
+            backend.retrieve(PreparedSpace("d" * 32, mapping, []), Query("问题"), 2)

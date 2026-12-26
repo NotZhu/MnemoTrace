@@ -14,7 +14,7 @@
 
 同一运行中的各组共用题目清单、回答模型、提示模板、tokenizer 和评分规则。两个召回组共用候选上限 `top_k` 和回答证据预算 `evidence_tokens`，默认分别为 15 和 4,096 token。排名指标使用原始候选，证据覆盖使用实际进入回答提示的文本。
 
-MnemoTrace 召回固定使用 `track_usage=false` 并省略 `as_of`。缺少时区的原始日期按 UTC 解释。LoCoMo 日期使用固定的英文月份和 `AM/PM` 规则解析。PersonaMem v2 的召回只接收题干，回答阶段按固定顺序提供四个选项。历史中的 `system` 消息以 `[system]` 标记写入 MnemoTrace。
+MnemoTrace 召回固定使用 `track_usage=false`，并在题目带有 `event_time` 时将其作为 `reference_time` 传入。缺少时区的原始日期按 UTC 解释。LoCoMo 日期使用固定的英文月份和 `AM/PM` 规则解析。PersonaMem v2 的召回只接收题干，回答阶段按固定顺序提供四个选项。历史中的 `system` 消息以 `[system]` 标记写入 MnemoTrace。
 
 ## 快速开始
 
