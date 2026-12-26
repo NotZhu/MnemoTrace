@@ -1,6 +1,7 @@
 """验证任务、事实审计和会话原文的查询闭环。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 from psycopg.errors import ForeignKeyViolation
@@ -525,5 +526,112 @@ def test_publish_requires_matching_audit_rows_and_operation_space(
                     (scope.space_id.value, saved.id.value),
                 )
                 assert await cursor.fetchone() == (scope.space_id.value, None)
+
+    run(exercise())
+
+
+def test_timeline_bidirectional_pagination_jump_and_timezone(
+    database: PgDatabase,
+) -> None:
+    """真库验证时间线双向分页、按时间点跳转、时区分月及敏感隔离。"""
+
+    async def exercise() -> None:
+        async with _scope(database, configured=False) as scope:
+            storage = PostgresStorage(scope.connections, owner_id=scope.owner)
+            t_june = datetime(2026, 6, 10, 12, 0, tzinfo=UTC).timestamp()
+            t_boundary = datetime(2026, 3, 31, 20, 0, tzinfo=UTC).timestamp()
+            t_nov = datetime(2025, 11, 15, 12, 0, tzinfo=UTC).timestamp()
+            t_secret = datetime(2024, 1, 10, 12, 0, tzinfo=UTC).timestamp()
+            async with storage.session(scope.space_id, write=True) as writer:
+                subject = await writer.upsert_entity(Entity(scope.space_id, "用户"))
+                june = replace(fact(subject, "1" * 32, text="六月"), valid_at=t_june)
+                boundary = replace(
+                    fact(subject, "2" * 32, text="跨月"), valid_at=t_boundary
+                )
+                nov = replace(fact(subject, "3" * 32, text="十一月"), valid_at=t_nov)
+                secret = replace(
+                    fact(subject, "4" * 32, text="敏感"),
+                    valid_at=t_secret,
+                    sensitive=True,
+                )
+                await writer.save_facts(
+                    (june, boundary, nov, secret), changed_at=t_june
+                )
+
+            path = scope.path + "/timeline"
+            utc_page = (await scope.status(path + "/months?tz=UTC")).json()
+            assert utc_page["months"] == ["2026-06", "2026-03", "2025-11"]
+            assert "months" not in (await scope.status(path)).json()
+
+            shanghai_page = (
+                await scope.status(path + "/months?tz=Asia/Shanghai")
+            ).json()
+            assert shanghai_page["months"] == ["2026-06", "2026-04", "2025-11"]
+
+            sensitive_page = (
+                await scope.status(path + "/months?include_sensitive=true&tz=UTC")
+            ).json()
+            assert sensitive_page["months"] == [
+                "2026-06",
+                "2026-03",
+                "2025-11",
+                "2024-01",
+            ]
+
+            first = (await scope.status(path + "?limit=1")).json()
+            assert first["prev_cursor"] is None
+            jumped = (
+                await scope.status(path + f"?cursor={first['next_cursor']}&limit=1")
+            ).json()
+            bounded = (
+                await scope.status(
+                    path + "?since=2026-03-31T20:00:00Z&before=2026-05-01T00:00:00Z"
+                )
+            ).json()
+            assert bounded["items"] == jumped["items"]
+            assert bounded["next_cursor"] is bounded["prev_cursor"] is None
+            assert [item["fact"]["fact_id"] for item in jumped["items"]] == [
+                boundary.id.value
+            ]
+            assert jumped["next_cursor"] and jumped["prev_cursor"]
+
+            older = (
+                await scope.status(path + f"?cursor={jumped['next_cursor']}&limit=1")
+            ).json()
+            assert [item["fact"]["fact_id"] for item in older["items"]] == [
+                nov.id.value
+            ]
+            assert older["next_cursor"] is None
+            assert older["prev_cursor"]
+            back = (
+                await scope.status(
+                    path + f"?prev_cursor={older['prev_cursor']}&limit=1"
+                )
+            ).json()
+            assert back == jumped
+
+            newer = (
+                await scope.status(
+                    path + f"?prev_cursor={jumped['prev_cursor']}&limit=2"
+                )
+            ).json()
+            assert [item["fact"]["fact_id"] for item in newer["items"]] == [
+                june.id.value
+            ]
+            assert newer == first
+
+            bad_tz = await scope.client.get(
+                path + "/months", headers=scope.headers, params={"tz": "Invalid/Zone"}
+            )
+            assert bad_tz.status_code == 422
+            bad_combo = await scope.client.get(
+                path,
+                headers=scope.headers,
+                params={
+                    "cursor": jumped["next_cursor"],
+                    "prev_cursor": jumped["prev_cursor"],
+                },
+            )
+            assert bad_combo.status_code == 422
 
     run(exercise())

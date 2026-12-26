@@ -54,6 +54,8 @@ class TimelineListScope(BaseModel):
 
     space_id: NonblankText
     include_sensitive: bool
+    since: UtcDatetime | None
+    before: UtcDatetime | None
 
 
 class TimelinePageCursor(PageCursor):

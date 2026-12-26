@@ -14,7 +14,13 @@ from ..domain.profile import Profile
 from ..domain.salience import FactSalience
 from ..domain.space import Space
 from ..domain.values import Predicate
-from .queries import FactFilter, FactQuery, GraphQuery, GraphRelation, TimelineQuery
+from .queries import (
+    FactFilter,
+    FactQuery,
+    GraphQuery,
+    GraphRelation,
+    TimelineQuery,
+)
 
 MAX_EMBEDDING_DIMENSIONS = 16_000
 
@@ -410,11 +416,32 @@ class SpaceReader(Protocol):
         """按发生时间倒序分页读取带 valid_at 的主轴事实及其被替代的旧事实链。
 
         Args:
-            spec: 敏感过滤、分页游标与主轴条数上限。
+            spec: 敏感过滤、分页游标、时间截断与主轴条数上限。
 
         Returns:
             按 valid_at 倒序、FactId.value 升序排列的时间线条目序列。
         """
+        ...
+
+    async def query_timeline_months(
+        self,
+        *,
+        exclude_sensitive: bool = True,
+        timezone: str = "UTC",
+    ) -> Sequence[str]:
+        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。
+
+        Args:
+            exclude_sensitive: 是否排除敏感事实。
+            timezone: 用于归组自然月的 IANA 时区名，默认 UTC。
+
+        Returns:
+            按时间倒序排列的 ``YYYY-MM`` 字符串序列。
+        """
+        ...
+
+    async def has_timeline_entries(self, spec: TimelineQuery) -> bool:
+        """判断指定时间范围与游标方向内是否存在可见主事实。"""
         ...
 
     async def list_fact_changes(

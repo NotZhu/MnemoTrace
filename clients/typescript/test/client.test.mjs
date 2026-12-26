@@ -576,3 +576,19 @@ test('getGraph 使用空间路径并保留字面搜索和筛选参数', async ()
     q: '北京%_', state: 'all', include_sensitive: false, limit: 12, entity_types: ['Location', 'Organization'],
   }), graph)
 })
+
+test('时间线月份独立查询，反向续页保留时间范围', async () => {
+  const bounds = { since: '2026-11-01T00:00:00+08:00', before: '2026-12-01T00:00:00+08:00' }
+  const sdk = client(async url => {
+    const target = new URL(url)
+    if (target.pathname === '/proxy' + SPACE + '/timeline/months') {
+      assert.equal(target.searchParams.get('tz'), 'Asia/Shanghai')
+      return json({ months: ['2026-11'] })
+    }
+    assert.equal(target.pathname, '/proxy' + SPACE + '/timeline')
+    assert.deepEqual(Object.fromEntries(target.searchParams), { ...bounds, prev_cursor: 'newer' })
+    return json({ items: [], next_cursor: null, prev_cursor: null, evaluated_at: TIME })
+  })
+  assert.deepEqual(await sdk.listTimelineMonths(HANDLE.spaceId, { tz: 'Asia/Shanghai' }), { months: ['2026-11'] })
+  await sdk.listTimeline(HANDLE.spaceId, { ...bounds, prev_cursor: 'newer' })
+})

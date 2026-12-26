@@ -244,6 +244,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 召回 | `POST /v1/spaces/{space_id}/recall`                                | 召回证据                       |
 | 问答 | `POST /v1/spaces/{space_id}/answer`                                | 流式返回证据和回答             |
 | 事实 | `GET /v1/spaces/{space_id}/facts`                                  | 列出事实                       |
+| 时间线月份 | `GET /v1/spaces/{space_id}/timeline/months` | 按时区列出有可见主事实的月份 |
 | 时间线 | `GET /v1/spaces/{space_id}/timeline`                             | 按发生时间列出时间线与替换链   |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}`                        | 读取事实                       |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}/changes`                | 列出事实变更                   |
@@ -420,7 +421,13 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 `GET /v1/spaces/{space_id}/operations` 支持按 `status`（`queued`、`running`、`succeeded`、`failed`）和 `session_id` 筛选。
 
-`GET /v1/spaces/{space_id}/timeline` 的主轴只包含有明确发生时间（`valid_at`）且没有可见当前截止归因的事实，按 `valid_at` 倒序稳定分页。每条记录的 `superseded` 包含沿当前截止归因追溯的全部可见旧事实。`include_sensitive` 默认为 `false`，此时替换链在敏感节点处断开，有发生时间的可见旧事实可回到主轴。使用游标续页时须保留原 `include_sensitive` 参数。
+`GET /v1/spaces/{space_id}/timeline` 的主轴只包含有明确发生时间（`valid_at`）且没有可见当前截止归因的事实，按 `valid_at` 倒序稳定分页。每条记录的 `superseded` 包含沿当前截止归因追溯的全部可见旧事实。`include_sensitive` 默认为 `false`，此时替换链在敏感节点处断开，有发生时间的可见旧事实可回到主轴。
+
+可选的 RFC 3339 参数 `since`（含）和 `before`（不含）限制主事实的发生时间，不裁剪替换链。同时提供时须满足 `since < before`。例如按上海时间读取 2026 年 12 月，可传 `since=2026-11-30T16:00:00Z` 和 `before=2026-12-31T16:00:00Z`。
+
+将响应的 `next_cursor` 作为 `cursor` 加载更早页，将 `prev_cursor` 作为 `prev_cursor` 加载更新页。两者互斥，无对应方向记录时该游标为 `null`。续页须保留原 `since`、`before` 和 `include_sensitive`，可调整 `limit`。筛选条件绑定到游标，避免翻页越界，参见 [AIP-158](https://google.aip.dev/158)。
+
+`GET /v1/spaces/{space_id}/timeline/months` 接受 `include_sensitive`（默认 `false`）和 `tz`（IANA 时区名，默认 `UTC`），返回倒序去重的自然月，例如 `{"months":["2026-12","2026-10"]}`。月份索引单独读取，避免每次续页都对整个空间做月份聚合。
 
 任务的事实变更和事实的有效期变更通过端点索引中的 `fact-changes` 和 `changes` 接口查询。审计记录包含变更前后的有效期和截止归因；行为细节见[记忆引擎架构](../architecture/memory.md#事实生命周期)。
 

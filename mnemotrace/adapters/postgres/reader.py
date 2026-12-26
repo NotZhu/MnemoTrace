@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow, args_row, kwargs_row
@@ -176,6 +177,20 @@ def _outgoing_edge_query(
         "subject_ids": [item.value for item in dict.fromkeys(subject_ids)],
         "limit": limit,
     }
+
+
+_TIMELINE_VISIBLE_CUTOFFS = sql.SQL("""
+    SELECT t.trigger_fact_id, t.fact_id
+    FROM mnemotrace.fact_current_cutoffs AS selected
+    JOIN mnemotrace.fact_change_triggers AS t
+      USING (space_id, fact_id, cursor, position)
+    JOIN mnemotrace.facts AS old
+      ON (old.space_id, old.fact_id) = (t.space_id, t.fact_id)
+    JOIN mnemotrace.facts AS cause
+      ON (cause.space_id, cause.fact_id) = (t.space_id, t.trigger_fact_id)
+    WHERE selected.space_id = %(space_id)s
+      AND (NOT %(exclude_sensitive)s OR (NOT old.sensitive AND NOT cause.sensitive))
+""")
 
 
 class PostgresReader:
@@ -629,8 +644,7 @@ class PostgresReader:
         )
         return tuple(facts)
 
-    async def query_timeline(self, spec: TimelineQuery) -> Sequence[TimelineEntry]:
-        """按事件发生时间读取主轴，并沿当前截止归因批量展开可见历史。"""
+    def _timeline_conditions(self, spec: TimelineQuery) -> FactConditions:
         conditions = FactConditions(self.space_id)
         conditions.add("f.valid_at IS NOT NULL")
         if spec.exclude_sensitive:
@@ -638,6 +652,11 @@ class PostgresReader:
         conditions.add(
             "NOT EXISTS (SELECT 1 FROM visible_cutoffs AS v WHERE v.fact_id = f.fact_id)"
         )
+        if spec.since is not None:
+            conditions.add("f.valid_at >= %(since_at)s", since_at=spec.since)
+        if spec.before is not None:
+            conditions.add("f.valid_at < %(before_at)s", before_at=spec.before)
+        conditions.params.update(exclude_sensitive=spec.exclude_sensitive)
         if spec.after is not None:
             conditions.add(
                 """
@@ -647,30 +666,36 @@ class PostgresReader:
                 cursor_at=spec.after.valid_at,
                 cursor_id=spec.after.fact_id.value,
             )
-        conditions.params.update(
-            limit=spec.limit, exclude_sensitive=spec.exclude_sensitive
+        elif spec.before_cursor is not None:
+            conditions.add(
+                """
+                (f.valid_at > %(cursor_at)s OR
+                 (f.valid_at = %(cursor_at)s AND f.fact_id < %(cursor_id)s))
+                """,
+                cursor_at=spec.before_cursor.valid_at,
+                cursor_id=spec.before_cursor.fact_id.value,
+            )
+        return conditions
+
+    async def query_timeline(self, spec: TimelineQuery) -> Sequence[TimelineEntry]:
+        """按事件发生时间读取主轴，并沿当前截止归因批量展开可见历史。"""
+        conditions = self._timeline_conditions(spec)
+        primary_order = (
+            sql.SQL("f.valid_at ASC, f.fact_id DESC")
+            if spec.before_cursor is not None
+            else sql.SQL("f.valid_at DESC, f.fact_id ASC")
         )
-        # 物化一次可见归因供主轴和递归复用，避免深链每轮重做审计表连接。
-        # 递归只携带事实标识，UNION 在各轮间去重。
+        conditions.params["limit"] = spec.limit
         async with self._conn.cursor() as cursor:
             await cursor.execute(
                 sql.SQL("""
                 WITH RECURSIVE visible_cutoffs AS MATERIALIZED (
-                    SELECT t.trigger_fact_id, t.fact_id
-                    FROM mnemotrace.fact_current_cutoffs AS selected
-                    JOIN mnemotrace.fact_change_triggers AS t
-                      USING (space_id, fact_id, cursor, position)
-                    JOIN mnemotrace.facts AS old
-                      ON (old.space_id, old.fact_id) = (t.space_id, t.fact_id)
-                    JOIN mnemotrace.facts AS cause
-                      ON (cause.space_id, cause.fact_id) = (t.space_id, t.trigger_fact_id)
-                    WHERE selected.space_id = %(space_id)s
-                      AND (NOT %(exclude_sensitive)s OR (NOT old.sensitive AND NOT cause.sensitive))
+                    {cutoffs}
                 ), primaries AS (
                     SELECT f.fact_id, f.valid_at
                     FROM mnemotrace.facts AS f
-                    WHERE {}
-                    ORDER BY f.valid_at DESC, f.fact_id ASC
+                    WHERE {where}
+                    ORDER BY {primary_order}
                     LIMIT %(limit)s
                 ), chain(root_id, fact_id) AS (
                     SELECT fact_id, fact_id FROM primaries
@@ -684,7 +709,11 @@ class PostgresReader:
                 FROM primaries AS p JOIN chain AS c ON c.root_id = p.fact_id
                 GROUP BY p.fact_id, p.valid_at
                 ORDER BY p.valid_at DESC, p.fact_id ASC
-                """).format(conditions.where()),
+                """).format(
+                    cutoffs=_TIMELINE_VISIBLE_CUTOFFS,
+                    where=conditions.where(),
+                    primary_order=primary_order,
+                ),
                 conditions.params,
             )
             links = await cursor.fetchall()
@@ -716,6 +745,56 @@ class PostgresReader:
             )
             entries.append(TimelineEntry(fact=facts[root_id], superseded=tuple(linked)))
         return tuple(entries)
+
+    async def query_timeline_months(
+        self,
+        *,
+        exclude_sensitive: bool = True,
+        timezone: str = "UTC",
+    ) -> Sequence[str]:
+        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
+        ZoneInfo(timezone)
+        conditions = self._timeline_conditions(
+            TimelineQuery(exclude_sensitive=exclude_sensitive)
+        )
+        conditions.params["timezone"] = timezone
+        async with self._conn.cursor() as cursor:
+            await cursor.execute(
+                sql.SQL("""
+                WITH visible_cutoffs AS MATERIALIZED (
+                    {cutoffs}
+                )
+                SELECT DISTINCT to_char(
+                    to_timestamp(f.valid_at) AT TIME ZONE %(timezone)s,
+                    'YYYY-MM'
+                ) AS month_key
+                FROM mnemotrace.facts AS f
+                WHERE {where}
+                ORDER BY month_key DESC
+                """).format(
+                    cutoffs=_TIMELINE_VISIBLE_CUTOFFS,
+                    where=conditions.where(),
+                ),
+                conditions.params,
+            )
+            return tuple(str(row[0]) for row in await cursor.fetchall())
+
+    async def has_timeline_entries(self, spec: TimelineQuery) -> bool:
+        """判断指定时间范围与游标方向内是否存在可见主事实。"""
+        conditions = self._timeline_conditions(spec)
+        async with self._conn.cursor() as cursor:
+            await cursor.execute(
+                sql.SQL("""
+                WITH visible_cutoffs AS MATERIALIZED ({cutoffs})
+                SELECT EXISTS (SELECT 1 FROM mnemotrace.facts AS f WHERE {where})
+                """).format(
+                    cutoffs=_TIMELINE_VISIBLE_CUTOFFS, where=conditions.where()
+                ),
+                conditions.params,
+            )
+            row = await cursor.fetchone()
+            assert row is not None
+            return bool(row[0])
 
     async def list_fact_changes(
         self,

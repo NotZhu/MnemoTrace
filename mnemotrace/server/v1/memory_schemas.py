@@ -19,7 +19,12 @@ from ...domain.enums import Source
 from ...domain.ids import EntityId
 from ...domain.values import Predicate
 from ...ports.queries import MAX_GRAPH_EDGES, FactState
-from ..schemas.common import RFC3339, NonblankText, PageQuery
+from ..schemas.common import (
+    RFC3339,
+    IanaTimezone,
+    NonblankText,
+    PageQuery,
+)
 from ..schemas.memory import (
     FactResponse,
     LabelText,
@@ -168,9 +173,39 @@ class FactPage(BaseModel):
 
 
 class TimelineQueryParams(PageQuery):
-    """按事件发生时间倒序分页读取时间线。"""
+    """按事件发生时间倒序分页读取时间线，支持双向续页与按时间点跳转。"""
 
     include_sensitive: bool = False
+    prev_cursor: NonblankText | None = None
+    since: RFC3339 | None = None
+    before: RFC3339 | None = None
+
+    @model_validator(mode="after")
+    def validate_positioning(self) -> Self:
+        """校验游标方向与半开时间范围。"""
+        if self.cursor is not None and self.prev_cursor is not None:
+            raise ValueError("cursor 与 prev_cursor 互斥")
+        if (
+            self.since is not None
+            and self.before is not None
+            and self.since >= self.before
+        ):
+            raise ValueError("since 必须早于 before")
+        return self
+
+
+class TimelineMonthsQuery(BaseModel):
+    """按可见性和时区读取月份索引。"""
+
+    model_config = ConfigDict(extra="forbid")
+    include_sensitive: bool = False
+    tz: IanaTimezone = "UTC"
+
+
+class TimelineMonths(BaseModel):
+    """可见主事实所在的自然月，按时间倒序去重。"""
+
+    months: list[str]
 
 
 class TimelineEntryResponse(BaseModel):
@@ -185,4 +220,5 @@ class TimelinePage(BaseModel):
 
     items: list[TimelineEntryResponse]
     next_cursor: str | None
+    prev_cursor: str | None
     evaluated_at: datetime

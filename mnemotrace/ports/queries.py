@@ -181,10 +181,42 @@ class TimelineQuery:
 
     Attributes:
         exclude_sensitive: 是否排除敏感事实并截断穿过敏感节点的替换链。
-        after: 从此位置之后读取，省略时读取首页。
+        after: 向下（更早）续页游标；与 before_cursor 互斥。
+        before_cursor: 向上（更新）续页游标；返回紧邻该位置之上的条数，仍按倒序排列。
+        since: 主事实发生时间下界（含）。
+        before: 仅读取 valid_at 严格早于该 UTC epoch 秒的主事实（用于按月跳转）。
         limit: 单页最多返回的主事实条数。
     """
 
     exclude_sensitive: bool = True
     after: TimelineCursor | None = None
+    before_cursor: TimelineCursor | None = None
+    since: float | None = None
+    before: float | None = None
     limit: int = 50
+
+    def __post_init__(self) -> None:
+        if type(self.exclude_sensitive) is not bool:
+            raise ValueError("exclude_sensitive 须为布尔值")
+        if type(self.limit) is not int or self.limit < 1:
+            raise ValueError("limit 须为正整数")
+        if self.after is not None and not isinstance(self.after, TimelineCursor):
+            raise ValueError("after 须为 TimelineCursor 或 None")
+        if self.before_cursor is not None and not isinstance(
+            self.before_cursor, TimelineCursor
+        ):
+            raise ValueError("before_cursor 须为 TimelineCursor 或 None")
+        object.__setattr__(
+            self, "before", optional_timestamp(self.before, "before", DomainError)
+        )
+        object.__setattr__(
+            self, "since", optional_timestamp(self.since, "since", DomainError)
+        )
+        if self.after is not None and self.before_cursor is not None:
+            raise ValueError("after 与 before_cursor 互斥")
+        if (
+            self.since is not None
+            and self.before is not None
+            and self.since >= self.before
+        ):
+            raise ValueError("since 必须早于 before")

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Annotated
 
 from anyio import CancelScope
@@ -18,7 +19,12 @@ from ...domain.ids import FactId, MessageId, SpaceId
 from ...domain.time import optional_utc_datetime, utc_datetime
 from ...domain.values import Label
 from ...ports.inference import Embedder
-from ...ports.queries import FactFilter, FactQuery, GraphQuery, TimelineQuery
+from ...ports.queries import (
+    FactFilter,
+    FactQuery,
+    GraphQuery,
+    TimelineQuery,
+)
 from ...ports.reranker import Reranker
 from ..auth import AuthorizedStorage
 from ..dependencies import (
@@ -56,6 +62,8 @@ from .memory_schemas import (
     GraphResponse,
     RecallRequest,
     TimelineEntryResponse,
+    TimelineMonths,
+    TimelineMonthsQuery,
     TimelinePage,
     TimelineQueryParams,
 )
@@ -346,6 +354,20 @@ async def list_facts(
     )
 
 
+@router.get("/timeline/months", operation_id="listTimelineMonths")
+async def list_timeline_months(
+    space_id: ResourceId,
+    query: Annotated[TimelineMonthsQuery, Query()],
+    storage: AuthorizedStorage,
+) -> TimelineMonths:
+    """按指定时区列出可见时间线主事实覆盖的月份。"""
+    async with storage.session(SpaceId(space_id)) as reader:
+        months = await reader.query_timeline_months(
+            exclude_sensitive=not query.include_sensitive, timezone=query.tz
+        )
+    return TimelineMonths(months=list(months))
+
+
 @router.get("/timeline", operation_id="listTimeline")
 async def list_timeline(
     space_id: ResourceId,
@@ -357,41 +379,64 @@ async def list_timeline(
     scope = TimelineListScope(
         space_id=space_id,
         include_sensitive=query.include_sensitive,
+        since=query.since,
+        before=query.before,
     )
+    token = query.cursor or query.prev_cursor
+    cursor = TimelinePageCursor.decode_for_scope(token, scope) if token else None
+    evaluated_at = cursor.evaluated_at if cursor else utc_datetime(clock.now())
+    newer = query.prev_cursor is not None
+    spec = TimelineQuery(
+        exclude_sensitive=not query.include_sensitive,
+        since=query.since.timestamp() if query.since is not None else None,
+        before=query.before.timestamp() if query.before is not None else None,
+        after=cursor.position() if cursor and not newer else None,
+        before_cursor=cursor.position() if cursor and newer else None,
+        limit=query.limit + 1,
+    )
+    next_cursor = prev_cursor = None
     async with storage.session(SpaceId(space_id)) as reader:
-        cursor = (
-            TimelinePageCursor.decode_for_scope(query.cursor, scope)
-            if query.cursor is not None
-            else None
-        )
-        evaluated_at = (
-            cursor.evaluated_at if cursor is not None else utc_datetime(clock.now())
-        )
-        spec = TimelineQuery(
-            exclude_sensitive=not query.include_sensitive,
-            after=cursor.position() if cursor is not None else None,
-            limit=query.limit + 1,
-        )
         entries = await reader.query_timeline(spec)
-    next_cursor = None
-    if len(entries) > query.limit:
-        last = entries[query.limit - 1].fact
-        assert last.valid_at is not None
-        next_cursor = TimelinePageCursor(
-            scope=scope,
-            evaluated_at=evaluated_at,
-            valid_at=last.valid_at,
-            fact_id=last.id.value,
-        ).encode()
+        page_entries = entries[-query.limit :] if newer else entries[: query.limit]
+        if page_entries:
+
+            def boundary(index: int) -> TimelinePageCursor:
+                fact = page_entries[index].fact
+                assert fact.valid_at is not None
+                return TimelinePageCursor(
+                    scope=scope,
+                    evaluated_at=evaluated_at,
+                    valid_at=fact.valid_at,
+                    fact_id=fact.id.value,
+                )
+
+            first, last = boundary(0), boundary(-1)
+            # 多取一条判断请求方向，反向检查避免原游标对应的事实已删除。
+            has_more = len(entries) > query.limit
+            if newer:
+                has_newer = has_more
+                has_older = await reader.has_timeline_entries(
+                    replace(spec, after=last.position(), before_cursor=None)
+                )
+            else:
+                has_older = has_more
+                has_newer = cursor is not None and await reader.has_timeline_entries(
+                    replace(spec, after=None, before_cursor=first.position())
+                )
+            if has_newer:
+                prev_cursor = first.encode()
+            if has_older:
+                next_cursor = last.encode()
     return TimelinePage(
         items=[
             TimelineEntryResponse(
                 fact=FactResponse.from_fact(entry.fact),
                 superseded=[FactResponse.from_fact(old) for old in entry.superseded],
             )
-            for entry in entries[: query.limit]
+            for entry in page_entries
         ],
         next_cursor=next_cursor,
+        prev_cursor=prev_cursor,
         evaluated_at=evaluated_at,
     )
 

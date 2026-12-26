@@ -352,6 +352,7 @@ async def test_openapi_routes_and_operation_ids(
         "/v1/spaces/{space_id}/answer": {"post": "answer"},
         "/v1/spaces/{space_id}/graph": {"get": "getGraph"},
         "/v1/spaces/{space_id}/facts": {"get": "listFacts"},
+        "/v1/spaces/{space_id}/timeline/months": {"get": "listTimelineMonths"},
         "/v1/spaces/{space_id}/timeline": {"get": "listTimeline"},
         "/v1/spaces/{space_id}/facts/{fact_id}": {
             "get": "getFact",
@@ -1413,3 +1414,144 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
         assert [
             old["fact_id"] for old in by_id[public_after_secret.id.value]["superseded"]
         ] == [secret_old.id.value]
+
+
+@pytest.mark.anyio
+async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -> None:
+    """时间线支持按时区归组月份、按时间点跳转、向上续页及参数互斥校验。"""
+    clock = FakeClock(at=1_780_000_000.0)
+    storage = FakeStorage(clock=clock)
+    space = Space(SpaceId("a" * 32), "owner", "时区时间线", clock.now())
+    await storage.create_space(space)
+    subject = Entity(space.id, "用户")
+    t_june = datetime(2026, 6, 10, 12, 0, tzinfo=UTC).timestamp()
+    # UTC 下属于 2026-03，东八区（Asia/Shanghai）下属于 2026-04。
+    t_boundary = datetime(2026, 3, 31, 20, 0, tzinfo=UTC).timestamp()
+    t_nov = datetime(2025, 11, 15, 12, 0, tzinfo=UTC).timestamp()
+    t_secret = datetime(2024, 1, 10, 12, 0, tzinfo=UTC).timestamp()
+    june = Fact(
+        FactId("1" * 32),
+        space.id,
+        EntityRef(subject.id),
+        Predicate("事件"),
+        LiteralValue("六月"),
+        "六月记录",
+        t_june,
+        None,
+        t_june,
+        None,
+        (),
+        (),
+        False,
+        Source.MANUAL,
+    )
+    boundary = Fact(
+        FactId("2" * 32),
+        space.id,
+        EntityRef(subject.id),
+        Predicate("事件"),
+        LiteralValue("跨月"),
+        "跨月记录",
+        t_boundary,
+        None,
+        t_boundary,
+        None,
+        (),
+        (),
+        False,
+        Source.MANUAL,
+    )
+    nov = Fact(
+        FactId("3" * 32),
+        space.id,
+        EntityRef(subject.id),
+        Predicate("事件"),
+        LiteralValue("十一月"),
+        "十一月记录",
+        t_nov,
+        None,
+        t_nov,
+        None,
+        (),
+        (),
+        False,
+        Source.MANUAL,
+    )
+    secret = Fact(
+        FactId("4" * 32),
+        space.id,
+        EntityRef(subject.id),
+        Predicate("事件"),
+        LiteralValue("敏感"),
+        "敏感记录",
+        t_secret,
+        None,
+        t_secret,
+        None,
+        (),
+        (),
+        True,
+        Source.MANUAL,
+    )
+    async with storage.session(space.id, write=True) as writer:
+        await writer.upsert_entity(subject)
+        tied = replace(boundary, id=FactId("5" * 32), text="同刻记录")
+        await writer.save_facts((june, boundary, tied, nov, secret), changed_at=t_june)
+
+    app = create_app(Settings(RuntimeSettings("dbname=unused")), clock=clock)
+    app.dependency_overrides[authorized_storage] = lambda: storage
+    url = f"/v1/spaces/{space.id.value}/timeline"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        utc_page = await client.get(url + "/months", params={"tz": "UTC"})
+        assert utc_page.status_code == 200
+        assert utc_page.json()["months"] == ["2026-06", "2026-03", "2025-11"]
+        assert "months" not in (await client.get(url)).json()
+
+        shanghai_page = await client.get(
+            url + "/months", params={"tz": "Asia/Shanghai"}
+        )
+        assert shanghai_page.status_code == 200
+        assert shanghai_page.json()["months"] == ["2026-06", "2026-04", "2025-11"]
+
+        sensitive_page = await client.get(
+            url + "/months", params={"include_sensitive": "true", "tz": "UTC"}
+        )
+        assert sensitive_page.status_code == 200
+        assert sensitive_page.json()["months"] == [
+            "2026-06",
+            "2026-03",
+            "2025-11",
+            "2024-01",
+        ]
+
+        bounds = {
+            "since": "2026-03-31T20:00:00Z",
+            "before": "2026-06-10T12:00:00Z",
+            "limit": "1",
+        }
+        first = (await client.get(url, params=bounds)).json()
+        assert first["items"][0]["fact"]["fact_id"] == boundary.id.value
+        assert first["prev_cursor"] is None
+        token = first["next_cursor"]
+        assert token
+        last = (await client.get(url, params={**bounds, "cursor": token})).json()
+        assert last["items"][0]["fact"]["fact_id"] == tied.id.value
+        assert last["next_cursor"] is None
+        assert last["prev_cursor"]
+        back = (
+            await client.get(url, params={**bounds, "prev_cursor": last["prev_cursor"]})
+        ).json()
+        assert back == first
+        mismatch = await client.get(url, params={"cursor": token})
+        _assert_problem(mismatch, 422, "invalid_cursor")
+        for bad_params in (
+            {"cursor": token, "prev_cursor": token},
+            {"since": bounds["before"], "before": bounds["before"]},
+            {"since": bounds["before"], "before": bounds["since"]},
+        ):
+            rejected = await client.get(url, params=bad_params)
+            _assert_problem(rejected, 422, "invalid_request")
+        invalid = await client.get(url + "/months", params={"tz": "Mars/Phobos"})
+        _assert_problem(invalid, 422, "invalid_request")

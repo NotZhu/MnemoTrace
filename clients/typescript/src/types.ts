@@ -32,6 +32,7 @@ export type GraphQuery = NonNullable<operations['getGraph']['parameters']['query
 export type GraphResponse = Schemas['GraphResponse']
 export type FactPage = Schemas['FactPage']
 export type TimelineEntryResponse = Schemas['TimelineEntryResponse']
+export type TimelineMonths = Schemas['TimelineMonths']
 export type TimelinePage = Schemas['TimelinePage']
 export type GraphOptions = Schemas['GraphOptions']
 export type MessageResponse = Schemas['MessageResponse']
@@ -62,6 +63,14 @@ export type FactListQuery = PageQuery & {
 
 export type TimelineQuery = PageQuery & {
   include_sensitive?: boolean
+  prev_cursor?: string | null
+  since?: string | null
+  before?: string | null
+}
+
+export type TimelineMonthsQuery = {
+  include_sensitive?: boolean
+  tz?: string
 }
 
 export interface OperationHandle {

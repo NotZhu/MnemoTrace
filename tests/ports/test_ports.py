@@ -1,6 +1,7 @@
 """验证会话记忆端口可以通过内存替身组合使用。"""
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from math import inf, nan
 from typing import assert_type, cast
@@ -32,7 +33,13 @@ from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
 from mnemotrace.ports.inference import LLM, DecisionModel, Embedder
-from mnemotrace.ports.queries import FactCursor, FactFilter, FactQuery
+from mnemotrace.ports.queries import (
+    FactCursor,
+    FactFilter,
+    FactQuery,
+    TimelineCursor,
+    TimelineQuery,
+)
 from mnemotrace.ports.reranker import Reranker
 from mnemotrace.ports.runtime import Clock, IdGenerator
 from mnemotrace.ports.storage import (
@@ -991,3 +998,24 @@ def test_purge_space_replaces_token_even_when_empty() -> None:
             assert await session.get_salience((_FACT.id,)) == {_FACT.id: FactSalience()}
 
     asyncio.run(exercise())
+
+
+def test_timeline_query_enforces_mutually_exclusive_positioning() -> None:
+    """时间线查询不允许同时提供多个定位参数，并校验 limit 和 before。"""
+    cursor = TimelineCursor(100.0, FactId("1" * 32))
+    assert TimelineQuery(after=cursor).after == cursor
+    assert TimelineQuery(before_cursor=cursor).before_cursor == cursor
+    assert TimelineQuery(before=100.0).before == 100.0
+    invalid_queries: tuple[Callable[[], TimelineQuery], ...] = (
+        lambda: TimelineQuery(after=cursor, before_cursor=cursor),
+        lambda: TimelineQuery(since=100.0, before=100.0),
+        lambda: TimelineQuery(since=101.0, before=100.0),
+        lambda: TimelineQuery(since=nan),
+        lambda: TimelineQuery(limit=0),
+        lambda: TimelineQuery(limit=True),
+        lambda: TimelineQuery(before=nan),
+        lambda: TimelineQuery(before=inf),
+    )
+    for invalid in invalid_queries:
+        with pytest.raises(ValueError):
+            invalid()

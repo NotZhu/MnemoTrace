@@ -12,9 +12,11 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from itertools import count
 from math import fsum, sqrt
 from typing import Literal, NamedTuple, Self, overload
+from zoneinfo import ZoneInfo
 
 from mnemotrace.domain._validation import timestamp
 from mnemotrace.domain.entity import Entity
@@ -614,7 +616,10 @@ class FakeSpaceSession:
             (
                 fact
                 for fact in visible.values()
-                if fact.valid_at is not None and fact.id not in superseded
+                if fact.valid_at is not None
+                and fact.id not in superseded
+                and (spec.since is None or fact.valid_at >= spec.since)
+                and (spec.before is None or fact.valid_at < spec.before)
             ),
             key=lambda fact: (-(fact.valid_at or 0.0), fact.id.value),
         )
@@ -625,9 +630,20 @@ class FakeSpaceSession:
                 for fact in primaries
                 if (-(fact.valid_at or 0.0), fact.id.value) > cursor
             ]
+            selected_primaries = primaries[: spec.limit]
+        elif spec.before_cursor is not None:
+            cursor = (-spec.before_cursor.valid_at, spec.before_cursor.fact_id.value)
+            newer = [
+                fact
+                for fact in primaries
+                if (-(fact.valid_at or 0.0), fact.id.value) < cursor
+            ]
+            selected_primaries = newer[-spec.limit :]
+        else:
+            selected_primaries = primaries[: spec.limit]
 
         entries: list[TimelineEntry] = []
-        for primary in primaries[: spec.limit]:
+        for primary in selected_primaries:
             visited: set[FactId] = {primary.id}
             stack = list(replaces.get(primary.id, ()))
             collected: list[Fact] = []
@@ -648,6 +664,35 @@ class FakeSpaceSession:
             )
             entries.append(TimelineEntry(fact=primary, superseded=tuple(collected)))
         return tuple(entries)
+
+    async def query_timeline_months(
+        self,
+        *,
+        exclude_sensitive: bool = True,
+        timezone: str = "UTC",
+    ) -> Sequence[str]:
+        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
+        tz = ZoneInfo(timezone)
+        visible = {
+            fact_id: fact
+            for fact_id, fact in self._facts.items()
+            if not exclude_sensitive or not fact.sensitive
+        }
+        superseded: set[FactId] = set()
+        for old_id, change in self._current_cutoffs.items():
+            cause_id = change.cutoff_triggers[-1].fact_id
+            if old_id in visible and cause_id in visible:
+                superseded.add(old_id)
+        months = {
+            datetime.fromtimestamp(fact.valid_at, tz=tz).strftime("%Y-%m")
+            for fact in visible.values()
+            if fact.valid_at is not None and fact.id not in superseded
+        }
+        return tuple(sorted(months, reverse=True))
+
+    async def has_timeline_entries(self, spec: TimelineQuery) -> bool:
+        """判断指定时间范围与游标方向内是否存在可见主事实。"""
+        return bool(await self.query_timeline(spec))
 
     async def list_fact_changes(
         self,
