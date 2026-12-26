@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Check, ChevronDown, Plus } from 'lucide-react'
+import { Check, ChevronDown, Plus, Search } from 'lucide-react'
 import { useSpaces } from '../hooks/queries'
 import { useAuth } from '../store/auth'
 import { copy as t } from '../lib/copy'
@@ -12,6 +12,7 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
   const spaceId = useAuth(state => state.spaceId)
   const selectSpace = useAuth(state => state.selectSpace)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const menuId = useId()
@@ -20,6 +21,10 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
   const orderedSpaces = [...(spaces.data ?? [])].sort((left, right) =>
     spaceNameOrder.compare(left.name, right.name) || Date.parse(left.created_at) - Date.parse(right.created_at),
   )
+  const trimmedSearch = searchQuery.trim().toLowerCase()
+  const visibleSpaces = trimmedSearch
+    ? orderedSpaces.filter(space => space.name.toLowerCase().includes(trimmedSearch))
+    : orderedSpaces
 
   const selectedSpace = orderedSpaces.find(space => space.space_id === spaceId) ?? null
   const triggerLabel = spaces.isError
@@ -29,7 +34,10 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
       : selectedSpace?.name ?? currentName ?? (orderedSpaces.length ? '选择记忆空间' : '暂无记忆空间')
 
   useEffect(() => {
-    if (!menuOpen) return
+    if (!menuOpen) {
+      setSearchQuery('')
+      return
+    }
     const onPointerDown = (event: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setMenuOpen(false)
@@ -84,9 +92,23 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
           aria-label={t.spaceSettings.switchSpace}
           className="absolute right-0 top-[calc(100%+6px)] z-30 min-w-[168px] max-w-[220px] rounded-2xl border border-line/40 bg-ink-800 p-1.5 shadow-[0_12px_32px_-10px_rgb(15_23_42/16%),0_2px_8px_-2px_rgb(15_23_42/6%)]"
         >
-          {orderedSpaces.length > 0 ? (
+          <div className="flex w-full items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[13px] text-foreground">
+            <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ghost" strokeWidth={1.8} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="搜索空间…"
+              aria-label="搜索空间"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-ghost/70"
+            />
+          </div>
+
+          <div className="my-1 h-px bg-line/30" />
+
+          {visibleSpaces.length > 0 ? (
             <div className="max-h-56 overflow-y-auto">
-              {orderedSpaces.map(space => {
+              {visibleSpaces.map(space => {
                 const active = space.space_id === spaceId
                 return (
                   <button
@@ -108,7 +130,7 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
             </div>
           ) : (
             <div className="px-3 py-1.5 text-xs text-ghost">
-              {spaces.isError ? '读取空间失败' : '暂无记忆空间'}
+              {spaces.isError ? '读取空间失败' : trimmedSearch ? '没有匹配的空间' : '暂无记忆空间'}
             </div>
           )}
 

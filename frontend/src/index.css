@@ -1361,8 +1361,7 @@
 
   .input {
     @apply w-full rounded-[13px] border border-field-line bg-ink-700 px-3.5 py-2.5 text-base sm:text-sm text-foreground
-      placeholder:text-ghost/70 outline-none transition
-      focus:border-brand-cyan;
+      placeholder:text-ghost/70 outline-none transition;
   }
 
   .btn {

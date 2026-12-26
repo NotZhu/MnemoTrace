@@ -379,7 +379,7 @@ test('空间设置页面支持行内重命名、策略即时保存、清空重�
     await new Promise((resolve) => setImmediate(resolve))
   }
   // 点击铅笔进入行内重命名
-  const renameBtn = s.find((n) => n.type === 'button' && n.props['aria-label'] === '重命名空间')
+  const renameBtn = s.find((n) => n.type === 'button' && n.props['aria-label'] === '编辑空间名')
   assert.ok(renameBtn)
   renameBtn.props.onClick()
 
@@ -408,7 +408,7 @@ test('空间设置页面支持行内重命名、策略即时保存、清空重�
   assert.equal(s.mutations[1].name, 'useUpdateSpace')
   assert.deepEqual(JSON.parse(JSON.stringify(s.mutations[1].payload)), { memory_decay: true })
   assert(policySwitches().every(n => n.props.disabled))
-  assert.equal(s.find((n) => n.type === 'button' && n.props['aria-label'] === '重命名空间').props.disabled, true)
+  assert.equal(s.find((n) => n.type === 'button' && n.props['aria-label'] === '编辑空间名').props.disabled, true)
   await settleSave({ ...s.results.useCurrentSpace.data, memory_decay: true })
   assert.deepEqual(s.toasts, ['空间设置已保存'])
 

@@ -52,7 +52,6 @@ export default function SpaceSettings() {
   useEffect(() => {
     if (!editingName) return
     nameInputRef.current?.focus()
-    nameInputRef.current?.select()
   }, [editingName])
 
   if (!space) {
@@ -170,25 +169,25 @@ export default function SpaceSettings() {
 
       {/* 常规：S1 单行合并（切换 + 新建 + 行内重命名） */}
       <section>
-        <div className="border-b border-line/35 pb-2.5">
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+        <div className="border-b border-line/25 pb-3.5">
+          <h3 className="text-[18px] font-normal tracking-[-0.015em] text-foreground">
             {t.spaceSettings.generalTitle}
           </h3>
         </div>
-        <div className="divide-y divide-line/35">
-          <div className="flex flex-wrap items-center justify-between gap-4 py-4">
+        <div className="divide-y divide-line/25">
+          <div className="flex flex-wrap items-center justify-between gap-4 py-[18px]">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium text-foreground">{t.spaceSettings.spaceRowLabel}</div>
-              <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.spaceSettings.spaceRowHint}</p>
+              <div className="text-[14px] font-normal text-foreground">{t.spaceSettings.spaceRowLabel}</div>
+              <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.spaceRowHint}</p>
             </div>
-            <div className="inline-flex shrink-0 items-center gap-1.5">
+            <div className="inline-flex shrink-0 items-center gap-1">
               <SpacePicker currentName={space.name} />
               <button
                 type="button"
                 onClick={startRename}
                 disabled={updateSpace.isPending}
                 aria-label={t.spaceSettings.renameSpace}
-                className="grid h-8 w-8 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected/60 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan disabled:cursor-not-allowed disabled:opacity-50"
+                className="grid h-8 w-8 place-items-center rounded-[9px] text-ghost/75 transition-colors hover:bg-selected/55 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Pencil className="h-3.5 w-3.5" />
               </button>
@@ -198,13 +197,13 @@ export default function SpaceSettings() {
       </section>
 
       {/* 记忆策略（即时保存） */}
-      <section className="mt-9">
-        <div className="border-b border-line/35 pb-2.5">
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+      <section className="mt-11">
+        <div className="border-b border-line/25 pb-3.5">
+          <h3 className="text-[18px] font-normal tracking-[-0.015em] text-foreground">
             {t.spaceSettings.policiesTitle}
           </h3>
         </div>
-        <div className="divide-y divide-line/35">
+        <div className="divide-y divide-line/25">
           <SwitchRow
             label={t.spaceSettings.memoryDecayLabel}
             hint={t.spaceSettings.memoryDecayHint}
@@ -232,27 +231,27 @@ export default function SpaceSettings() {
       <RetrievalSettingsSection />
 
       {/* 数据管理：零红框，柔和玫瑰红胶囊按钮 */}
-      <section className="mt-10">
-        <div className="border-b border-line/35 pb-2.5">
-          <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+      <section className="mt-11">
+        <div className="border-b border-line/25 pb-3.5">
+          <h3 className="text-[18px] font-normal tracking-[-0.015em] text-foreground">
             {t.spaceSettings.dangerTitle}
           </h3>
         </div>
-        <div className="divide-y divide-line/35">
-          <div className="flex flex-wrap items-center justify-between gap-4 py-4">
+        <div className="divide-y divide-line/25">
+          <div className="flex flex-wrap items-center justify-between gap-4 py-[18px]">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium text-foreground">{t.spaceSettings.purgeTitle}</div>
-              <p className="mt-0.5 max-w-xl text-[12.5px] leading-relaxed text-ghost">{t.spaceSettings.purgeDesc}</p>
+              <div className="text-[14px] font-normal text-foreground">{t.spaceSettings.purgeTitle}</div>
+              <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.purgeDesc}</p>
             </div>
             <button type="button" className="settings-danger-pill" onClick={openPurgeDialog}>
               {t.spaceSettings.purgeBtn}
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 py-[18px]">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium text-foreground">{t.spaceSettings.deleteTitle}</div>
-              <p className="mt-0.5 max-w-xl text-[12.5px] leading-relaxed text-ghost">{t.spaceSettings.deleteDesc}</p>
+              <div className="text-[14px] font-normal text-foreground">{t.spaceSettings.deleteTitle}</div>
+              <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.deleteDesc}</p>
             </div>
             <button
               type="button"
@@ -331,8 +330,7 @@ export default function SpaceSettings() {
         open={purgeOpen}
         onClose={closePurgeDialog}
         onConfirm={confirmPurge}
-        title={t.spaceSettings.purgeConfirmTitle(space.name)}
-        description={t.spaceSettings.purgeDesc}
+        title={t.spaceSettings.purgeConfirmTitle}
         confirmLabel={t.spaceSettings.purgeConfirmLabel}
         spaceName={space.name}
         value={purgeConfirmText}
@@ -344,8 +342,7 @@ export default function SpaceSettings() {
         open={deleteOpen}
         onClose={closeDeleteDialog}
         onConfirm={confirmDelete}
-        title={t.spaceSettings.deleteConfirmTitle(space.name)}
-        description={t.spaceSettings.deleteDesc}
+        title={t.spaceSettings.deleteConfirmTitle}
         confirmLabel={t.spaceSettings.deleteConfirmLabel}
         spaceName={space.name}
         value={deleteConfirmText}
@@ -361,7 +358,6 @@ function SpaceNameConfirmDialog({
   onClose,
   onConfirm,
   title,
-  description,
   confirmLabel,
   spaceName,
   value,
@@ -372,7 +368,6 @@ function SpaceNameConfirmDialog({
   onClose: () => void
   onConfirm: () => void
   title: string
-  description: string
   confirmLabel: string
   spaceName: string
   value: string
@@ -390,18 +385,19 @@ function SpaceNameConfirmDialog({
       loading={loading}
       confirmDisabled={value !== spaceName}
       body={
-        <div className="space-y-4">
-          <p>{description}</p>
-          <label className="block">
-            <span className="label">{t.spaceSettings.confirmNameLabel(spaceName)}</span>
-            <input
-              className="input mt-1.5"
-              value={value}
-              onChange={(event) => onChange(event.target.value)}
-              placeholder={spaceName}
-            />
-          </label>
-        </div>
+        <label className="block">
+          <span className="block text-[13.5px] leading-relaxed text-ghost">
+            {t.spaceSettings.confirmNamePrefix}
+            <span className="select-all break-all font-medium text-foreground">{spaceName}</span>
+            {t.spaceSettings.confirmNameSuffix}
+          </span>
+          <input
+            className="input mt-3"
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            placeholder={t.spaceSettings.confirmNamePlaceholder}
+          />
+        </label>
       }
     />
   )
@@ -429,9 +425,9 @@ function RetrievalSettingsSection() {
   }
 
   return (
-    <section className="mt-9">
-      <div className="flex items-center justify-between border-b border-line/35 pb-2.5">
-        <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+    <section className="mt-11">
+      <div className="flex items-center justify-between border-b border-line/25 pb-3.5">
+        <h3 className="text-[18px] font-normal tracking-[-0.015em] text-foreground">
           {t.ask.settingsLabel}
         </h3>
         <button
@@ -444,12 +440,12 @@ function RetrievalSettingsSection() {
         </button>
       </div>
 
-      <div className="divide-y divide-line/35">
+      <div className="divide-y divide-line/25">
         {/* N1 · 极简滑块 + 等宽数字 */}
-        <div className="flex items-center justify-between gap-4 py-4">
+        <div className="flex items-center justify-between gap-4 py-[18px]">
           <div className="min-w-0 flex-1">
-            <div className="text-[14px] font-medium text-foreground">{t.ask.topKControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.topKDesc}</p>
+            <div className="text-[14px] font-normal text-foreground">{t.ask.topKControlLabel}</div>
+            <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.ask.topKDesc}</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-3">
             <input
@@ -466,17 +462,17 @@ function RetrievalSettingsSection() {
             <output
               id="ask-top-k"
               aria-label={t.ask.topKLabel}
-              className="min-w-[28px] text-right text-[13px] font-medium tabular-nums text-foreground"
+              className="min-w-[28px] text-right text-[13px] font-normal tabular-nums text-foreground/85"
             >
               {topK}
             </output>
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-4 py-4">
+        <div className="flex items-center justify-between gap-4 py-[18px]">
           <div className="min-w-0 flex-1">
-            <div className="text-[14px] font-medium text-foreground">{t.ask.sourceTopKControlLabel}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{t.ask.sourceTopKDesc}</p>
+            <div className="text-[14px] font-normal text-foreground">{t.ask.sourceTopKControlLabel}</div>
+            <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.ask.sourceTopKDesc}</p>
           </div>
           <div className="inline-flex shrink-0 items-center gap-3">
             <input
@@ -493,8 +489,8 @@ function RetrievalSettingsSection() {
             <output
               id="ask-source-top-k"
               aria-label={t.ask.sourceTopKLabel}
-              className={`min-w-[28px] text-right text-[13px] font-medium tabular-nums ${
-                sourceTopK === 0 ? 'text-ghost/75' : 'text-foreground'
+              className={`min-w-[28px] text-right text-[13px] font-normal tabular-nums ${
+                sourceTopK === 0 ? 'text-ghost/75' : 'text-foreground/85'
               }`}
             >
               {sourceTopK}
@@ -533,10 +529,10 @@ function SwitchRow({
   onChange: (next: boolean) => void
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-4">
+    <div className="flex items-center justify-between gap-4 py-[18px]">
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-foreground">{label}</div>
-        {hint && <p className="mt-0.5 text-[12.5px] leading-relaxed text-ghost">{hint}</p>}
+        <div className="text-[14px] font-normal text-foreground">{label}</div>
+        {hint && <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{hint}</p>}
       </div>
       <button
         type="button"
