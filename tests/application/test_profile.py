@@ -114,7 +114,12 @@ def test_profile_sends_shared_evidence_once_and_preserves_group_references() -> 
     }
     [(_, prompt, schema)] = llm.calls
     assert schema["required"] == [_COMMUNICATION, _CONSTRAINT]
-    rows = json.loads(prompt)["facts"]
+    payload = json.loads(prompt)
+    assert payload["allowed_fact_numbers"] == {
+        _COMMUNICATION: [1, 2],
+        _CONSTRAINT: [2],
+    }
+    rows = payload["facts"]
     assert [row["text"] for row in rows] == [default.text, exception.text]
     assert rows[1]["profile_groups"] == [_COMMUNICATION, _CONSTRAINT]
 
@@ -123,8 +128,80 @@ def test_profile_rejects_references_from_another_group() -> None:
     model = _ProfileLLM(
         {_BASIC: [{"text": "无依据", "evidence_numbers": [2]}], _CONSTRAINT: []}
     )
-    with pytest.raises(InvalidStructuredOutput, match="current profile group"):
+    with pytest.raises(InvalidStructuredOutput, match="current profile group") as info:
         _generate(model, {_BASIC: (_fact("basic"),), _CONSTRAINT: (_fact("rule"),)})
+    [issue] = info.value.issues
+    assert issue.path == "basic[0].evidence_numbers"
+    assert "Fact number(s) 2 are not tagged with basic (2->constraints)." in issue.rule
+    assert "Use only numbers in allowed_fact_numbers.basic." in issue.rule
+
+
+@pytest.mark.anyio
+async def test_profile_collects_all_cross_group_issues_and_succeeds_after_correction() -> (
+    None
+):
+    """跨组引用时一次返回全部违规路径和编号，纠错轮次据此修复后成功发布。"""
+    secret = "synthetic-private-text"
+    basic = _fact("basic", secret)
+    constraint = _fact("constraint", secret)
+    pref_one = _fact("pref-1", secret)
+    pref_two = _fact("pref-2", secret)
+    prompts: list[list[dict[str, str]]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        prompts.append(messages)
+        if len(prompts) == 1:
+            return chat_response(
+                json.dumps(
+                    {
+                        "basic": [{"text": "条目甲", "evidence_numbers": [1, 2]}],
+                        "constraints": [],
+                        "preferences": [
+                            {"text": "条目乙", "evidence_numbers": [3]},
+                            {"text": "条目丙", "evidence_numbers": [2, 4]},
+                        ],
+                    }
+                )
+            )
+        return chat_response(
+            json.dumps(
+                {
+                    "basic": [{"text": "条目甲", "evidence_numbers": [1]}],
+                    "constraints": [{"text": "条目丁", "evidence_numbers": [2]}],
+                    "preferences": [
+                        {"text": "条目乙", "evidence_numbers": [3]},
+                        {"text": "条目丙", "evidence_numbers": [4]},
+                    ],
+                }
+            )
+        )
+
+    async with configured_chat(respond) as llm:
+        result = await generate_profile(
+            llm,
+            {
+                _BASIC: (basic,),
+                _CONSTRAINT: (constraint,),
+                ProfileGroup.PREFERENCES: (pref_one, pref_two),
+            },
+        )
+    assert len(prompts) == 2
+    feedback = prompts[1][-1]["content"]
+    assert "Field path basic[0].evidence_numbers:" in feedback
+    assert "2->constraints" in feedback
+    assert "Use only numbers in allowed_fact_numbers.basic." in feedback
+    assert "Field path preferences[1].evidence_numbers:" in feedback
+    assert "Use only numbers in allowed_fact_numbers.preferences." in feedback
+    assert secret not in feedback
+    assert result == {
+        _BASIC: (ProfileEntry("条目甲", (basic.id,)),),
+        _CONSTRAINT: (ProfileEntry("条目丁", (constraint.id,)),),
+        ProfileGroup.PREFERENCES: (
+            ProfileEntry("条目乙", (pref_one.id,)),
+            ProfileEntry("条目丙", (pref_two.id,)),
+        ),
+    }
 
 
 @pytest.mark.parametrize(
@@ -134,9 +211,9 @@ def test_profile_rejects_references_from_another_group() -> None:
         ("schema_mismatch", "schema", 0),
         ("model_refused", "completion", 0),
         ("output_truncated", "completion", 0),
-        ("missing_evidence", "domain", 1),
-        ("invalid_evidence_number", "domain", 1),
-        ("cross_group_evidence", "domain", 1),
+        ("missing_evidence", "domain", 2),
+        ("invalid_evidence_number", "domain", 2),
+        ("cross_group_evidence", "domain", 2),
     ],
 )
 @pytest.mark.anyio
