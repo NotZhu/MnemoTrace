@@ -83,7 +83,7 @@ function ToastItem({ toast: t, onClose }: { toast: Toast; onClose: () => void })
         type="button"
         onClick={onClose}
         aria-label={copy.common.close}
-        className="rounded-md p-1 text-ghost transition hover:text-foreground"
+        className="console-close-btn h-7 w-7 shrink-0 rounded-[9px]"
       >
         <X aria-hidden="true" className="h-4 w-4" />
       </button>

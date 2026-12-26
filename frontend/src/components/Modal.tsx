@@ -80,13 +80,9 @@ export function Modal({
                 type="button"
                 onClick={onClose}
                 aria-label={t.common.close}
-                className={
-                  isDrawer
-                    ? 'grid h-7 w-7 place-items-center rounded-full bg-transparent text-ghost transition hover:text-foreground'
-                    : 'rounded-lg bg-transparent p-1 text-ghost transition hover:text-foreground'
-                }
+                className="console-close-btn h-8 w-8 shrink-0 rounded-[10px]"
               >
-                <X aria-hidden="true" className={isDrawer ? 'h-3.5 w-3.5' : size === 'sm' ? 'h-4 w-4' : 'h-5 w-5'} />
+                <X aria-hidden="true" className={isDrawer || size === 'sm' ? 'h-4 w-4' : 'h-[18px] w-[18px]'} />
               </button>
             )}
           </div>

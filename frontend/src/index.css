@@ -1038,29 +1038,41 @@
     padding-bottom: 16px;
     border-bottom: 1px solid rgb(var(--memory-border) / 32%);
   }
-  .cal-day-close-btn {
-    width: 30px;
-    height: 30px;
-    border-radius: 999px;
+  .console-close-btn {
     border: 0;
     background: transparent;
     color: rgb(var(--memory-muted));
     display: grid;
     place-items: center;
     cursor: pointer;
-    transition: background-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
   }
-  .cal-day-close-btn svg {
-    transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-  .cal-day-close-btn:hover {
+  .console-close-btn:hover:not(:disabled) {
+    background: rgb(var(--memory-selected) / 65%);
     color: rgb(var(--memory-text));
   }
-  .cal-day-close-btn:hover svg {
-    transform: scale(0.92);
+  .console-close-btn:active:not(:disabled) {
+    transform: scale(0.93);
+  }
+
+  .cal-day-close-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    border: 0;
+    background: transparent;
+    color: rgb(var(--memory-muted));
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
+  }
+  .cal-day-close-btn:hover {
+    background: rgb(var(--memory-selected) / 65%);
+    color: rgb(var(--memory-text));
   }
   .cal-day-close-btn:active {
-    transform: scale(0.94);
+    transform: scale(0.93);
   }
   .cal-day-close-btn:focus-visible {
     outline: 2px solid rgb(var(--memory-focus));
@@ -2002,6 +2014,8 @@
   .cal-month-scene,
   .cal-day-cell,
   .cal-day-scene,
+  .console-close-btn,
+  .cal-day-close-btn,
   .category-bar-fill,
   .fact-trash-lid,
   [data-tooltip]::after {

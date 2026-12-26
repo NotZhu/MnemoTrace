@@ -90,7 +90,7 @@ export default function Facts() {
                   setComposing(false)
                   searchInput.current?.focus()
                 }}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ghost transition hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                className="console-close-btn h-6 w-6 shrink-0 rounded-[8px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
               >
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>

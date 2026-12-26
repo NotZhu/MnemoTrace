@@ -219,7 +219,7 @@ export default function GraphPage() {
                         setLocalMode(false)
                         searchInput.current?.focus()
                       }}
-                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-ghost transition hover:text-foreground"
+                      className="console-close-btn h-[22px] w-[22px] shrink-0 rounded-[7px]"
                     >
                       <X aria-hidden="true" className="h-3 w-3" />
                     </button>
@@ -480,7 +480,7 @@ export default function GraphPage() {
                   <button
                     type="button"
                     aria-label={t.graph.closeDetails}
-                    className="graph-tool -mr-1.5 -mt-1.5 shrink-0 hover:!bg-transparent"
+                    className="console-close-btn -mr-1.5 -mt-1.5 h-[30px] w-[30px] shrink-0 rounded-[10px]"
                     onClick={() => handleSelect(null)}
                   >
                     <X size={15} />

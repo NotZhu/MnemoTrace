@@ -98,7 +98,7 @@ function ProfileEvidencePopover({
           type="button"
           onClick={onClose}
           aria-label="关闭事实依据"
-          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-transparent text-ghost transition hover:text-foreground"
+          className="console-close-btn h-7 w-7 shrink-0 rounded-[9px]"
         >
           <X aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
