@@ -4,12 +4,11 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
-  Loader2,
 } from 'lucide-react'
 
 import { Modal } from '../components/Modal'
 import { ErrorState, PageHeader, Spinner } from '../components/ui'
-import { useAnswerStream, useFactSources, useRecall } from '../hooks/queries'
+import { useAnswerStream, useFactSources } from '../hooks/queries'
 import type {
   AnswerRequest,
   AnswerStatus,
@@ -21,12 +20,9 @@ import { formatDateTime, formatSourceLoadError } from '../lib/format'
 import { useAuth } from '../store/auth'
 import { useSpacePreference } from '../store/preferences'
 
-type QueryMode = 'answer' | 'recall'
-
 interface CompletedTurn {
   id: string
   question: string
-  mode: QueryMode
   answer: string
   answerStatus: AnswerStatus | null
   stopped: boolean
@@ -38,7 +34,6 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 48
 
 export default function Ask() {
   const spaceId = useAuth((s) => s.spaceId)
-  const recall = useRecall()
   const answerStream = useAnswerStream()
 
   const [query, setQuery] = useState('')
@@ -47,19 +42,16 @@ export default function Ask() {
   const stickToBottom = useRef(true)
   const [topK] = useSpacePreference('ask', 'topK')
   const [sourceTopK] = useSpacePreference('ask', 'sourceTopK')
-  const [hideSensitive] = useSpacePreference('ask', 'hideSensitive')
-  const [generateAnswer] = useSpacePreference('ask', 'generateAnswer')
   const [preferRecent] = useSpacePreference('ask', 'preferRecent')
   const [graphEnabled] = useSpacePreference('ask', 'graphEnabled')
 
   const [history, setHistory] = useState<CompletedTurn[]>([])
-  const [activeTurn, setActiveTurn] = useState<{ id: string; question: string; mode: QueryMode } | null>(null)
+  const [activeTurn, setActiveTurn] = useState<{ id: string; question: string } | null>(null)
   const [expandedRefs, setExpandedRefs] = useState<Record<string, boolean>>({})
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({})
   const [sourceOf, setSourceOf] = useState<RecallEvidence | null>(null)
 
   useEffect(() => {
-    recall.reset()
     answerStream.reset()
     setHistory([])
     setActiveTurn(null)
@@ -78,7 +70,7 @@ export default function Ask() {
   const buildPayload = (q: string): AnswerRequest => ({
     query: q,
     top_k: topK,
-    include_sensitive: !hideSensitive,
+    include_sensitive: true,
     prefer_recent: preferRecent,
     graph: graphEnabled ? {} : undefined,
     include_source_messages: sourceTopK > 0 ? true : undefined,
@@ -87,20 +79,10 @@ export default function Ask() {
   })
 
   const isStreamingAnswer = answerStream.phase === 'recalling' || answerStream.phase === 'streaming'
-  const isBusy = isStreamingAnswer || recall.isPending
+  const isBusy = isStreamingAnswer
 
-  const activeRecallResult: RecallResponse | null =
-    activeTurn?.mode === 'answer'
-      ? answerStream.evidence
-      : activeTurn?.mode === 'recall'
-        ? (recall.data ?? null)
-        : null
-  const activeError: Error | null =
-    activeTurn?.mode === 'answer'
-      ? answerStream.error
-      : activeTurn?.mode === 'recall'
-        ? (recall.error as Error | null)
-        : null
+  const activeRecallResult: RecallResponse | null = activeTurn ? answerStream.evidence : null
+  const activeError: Error | null = activeTurn ? answerStream.error : null
 
   const resizeTextarea = (el: HTMLTextAreaElement | null) => {
     if (!el?.style) return
@@ -132,10 +114,9 @@ export default function Ask() {
       const snapshot: CompletedTurn = {
         id: activeTurn.id,
         question: activeTurn.question,
-        mode: activeTurn.mode,
-        answer: activeTurn.mode === 'answer' ? answerStream.answer : '',
-        answerStatus: activeTurn.mode === 'answer' ? answerStream.answerStatus : null,
-        stopped: activeTurn.mode === 'answer' && answerStream.phase === 'stopped',
+        answer: answerStream.answer,
+        answerStatus: answerStream.answerStatus,
+        stopped: answerStream.phase === 'stopped',
         recallResult: activeRecallResult,
         errorMessage: activeError?.message ?? null,
       }
@@ -149,15 +130,8 @@ export default function Ask() {
 
     const payload = buildPayload(q)
     const nextId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    if (generateAnswer) {
-      recall.reset()
-      setActiveTurn({ id: nextId, question: q, mode: 'answer' })
-      void answerStream.start(payload)
-    } else {
-      answerStream.reset()
-      setActiveTurn({ id: nextId, question: q, mode: 'recall' })
-      recall.mutate(payload)
-    }
+    setActiveTurn({ id: nextId, question: q })
+    void answerStream.start(payload)
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -200,17 +174,15 @@ export default function Ask() {
         ) : (
           <button
             type="submit"
-            disabled={!query.trim() || recall.isPending}
-            aria-label={generateAnswer ? t.ask.searchBtn : t.ask.recallOnlyBtn}
+            disabled={!query.trim()}
+            aria-label={t.ask.searchBtn}
             className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan ${
               query.trim()
                 ? 'bg-action-hover text-foreground hover:brightness-110'
                 : 'cursor-not-allowed bg-ink-700/80 text-ghost/55'
             }`}
           >
-            {recall.isPending
-              ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />
-              : <ArrowUp aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />}
+            <ArrowUp aria-hidden="true" className="h-4 w-4 stroke-[2.2]" />
           </button>
         )}
       </div>
@@ -249,14 +221,11 @@ export default function Ask() {
                   turn={{
                     id: activeTurn.id,
                     question: activeTurn.question,
-                    mode: activeTurn.mode,
-                    answer: activeTurn.mode === 'answer' ? answerStream.answer : '',
-                    answerStatus: activeTurn.mode === 'answer' ? answerStream.answerStatus : null,
-                    streaming: activeTurn.mode === 'answer' && answerStream.phase === 'streaming',
-                    loading:
-                      (activeTurn.mode === 'answer' && answerStream.phase === 'recalling')
-                      || (activeTurn.mode === 'recall' && recall.isPending),
-                    stopped: activeTurn.mode === 'answer' && answerStream.phase === 'stopped',
+                    answer: answerStream.answer,
+                    answerStatus: answerStream.answerStatus,
+                    streaming: answerStream.phase === 'streaming',
+                    loading: answerStream.phase === 'recalling',
+                    stopped: answerStream.phase === 'stopped',
                     recallResult: activeRecallResult,
                     errorMessage: activeError?.message ?? null,
                   }}
@@ -328,7 +297,6 @@ export default function Ask() {
 interface AskTurnData {
   id: string
   question: string
-  mode: QueryMode
   answer: string
   answerStatus: AnswerStatus | null
   streaming: boolean
@@ -356,8 +324,8 @@ function AskTurn({
   const evidenceItems = turn.recallResult?.evidence ?? []
   const sourceMsgItems = turn.recallResult?.source_messages ?? []
   const hasAnswerText = Boolean(turn.answer) || turn.streaming
-  // 默认收起参考记忆保持气泡极简；仅检索模式或问答降级无正文时自动展开，方便直接阅读证据。
-  const defaultRefOpen = turn.mode === 'recall' || (!hasAnswerText && evidenceItems.length > 0)
+  // 默认收起参考记忆保持气泡极简；问答降级无正文时自动展开，方便直接阅读证据。
+  const defaultRefOpen = !hasAnswerText && evidenceItems.length > 0
   const isRefOpen = refOpen ?? defaultRefOpen
   const isSrcOpen = srcOpen ?? false
 

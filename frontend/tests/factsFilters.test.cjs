@@ -8,14 +8,14 @@ const React = require('react')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/pages/Facts.tsx')],
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-  external: ['../store/auth', './SpacePicker', 'react', 'react/jsx-runtime', '../components/ui', '../components/Modal', '../components/Toast', '../hooks/queries', '../store/preferences'],
+  external: ['../store/auth', './SpacePicker', 'react', 'react/jsx-runtime', '../components/ui', '../components/Modal', '../components/Toast', '../hooks/queries'],
 }).outputFiles[0].text
 function nodes(tree) {
   if (!tree || typeof tree !== 'object') return []
   return [tree, ...(Array.isArray(tree) ? tree : [].concat(tree.props?.children ?? [], tree.props?.footer ?? [], tree.props?.action ?? [])).flatMap(nodes)]
 }
-function setup({ empty = false, hideSensitive = false } = {}) {
-  const states = [], effects = [], queries = [], preferences = { state: 'current', categories: [], hideSensitive }
+function setup({ empty = false } = {}) {
+  const states = [], effects = [], queries = []
   let queryResult = {}, retries = 0, nextPages = 0
   let cursor, effectCursor, pending
   const timers = []
@@ -44,7 +44,6 @@ function setup({ empty = false, hideSensitive = false } = {}) {
         useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }] },
         useEffect(callback, deps) { const index = effectCursor++; if (!effects[index] || deps.some((value, i) => !Object.is(value, effects[index][i]))) { effects[index] = deps; pending.push(callback) } },
       }
-      if (name === '../store/preferences') return { useSpacePreference: (_, field) => [preferences[field], value => { preferences[field] = typeof value === 'function' ? value(preferences[field]) : value }] }
       if (name === '../hooks/queries') return { useDeleteFact: mutation, useFactSources: () => ({}),
         useFacts(params) {
           queries.push(params)
@@ -67,7 +66,7 @@ function setup({ empty = false, hideSensitive = false } = {}) {
   function render() { cursor = effectCursor = 0; pending = []; const tree = moduleData.exports.default(); pending.forEach(effect => effect()); return tree }
   function flushTimers() { while (timers.length) timers.shift()(); render() }
   const find = predicate => nodes(render()).find(predicate)
-  return { render, flushTimers, preferences, queries,
+  return { render, flushTimers, queries,
     fact: overrides => ({ ...sampleFact, ...overrides }),
     setResult: result => { queryResult = result }, retries: () => retries, nextPages: () => nextPages,
     categoryFilter: () => find(node => node.type?.name === 'CategoryFilter'),
@@ -78,19 +77,19 @@ function setup({ empty = false, hideSensitive = false } = {}) {
   }
 }
 
-test('标签筛选和状态下拉框位于隐藏敏感开关左侧', () => {
+test('筛选栏包含分类与状态筛选，默认全量查询且不展示隐藏敏感开关', () => {
   const s = setup(), controls = nodes(s.render()).filter(node => ['FilterSelect', 'CategoryFilter'].includes(node.type?.name) || node.props?.role === 'switch')
-  assert.deepEqual(controls.map(node => node.props.label ?? node.props['aria-label'] ?? node.type.name), ['CategoryFilter', '事实状态', '隐藏敏感'])
+  assert.deepEqual(controls.map(node => node.props.label ?? node.props['aria-label'] ?? node.type.name), ['CategoryFilter', '事实状态'])
   assert.deepEqual(Array.from(s.categoryFilter().props.value), [])
-  assert.equal(s.select('事实状态').props.value, 'current')
+  assert.equal(s.select('事实状态').props.value, 'all')
+  assert.equal(s.query().include_sensitive, true)
 })
 
-test('加载时保留开关和筛选，旧列表及分页一起退出', () => {
+test('加载时保留筛选，旧列表及分页一起退出', () => {
   const s = setup()
   s.categoryFilter().props.onChange(['professional_details', 'technology'])
   s.setResult({ data: undefined, isLoading: true, isFetching: true, isSuccess: false, hasNextPage: false })
-  s.button('隐藏敏感').props.onClick()
-  assert.equal(s.query().include_sensitive, false)
+  assert.equal(s.query().include_sensitive, true)
   const tree = nodes(s.render())
   assert.ok(tree.some(n => n.type?.name === 'Spinner'))
   assert.equal(s.button('加载更多'), undefined)
@@ -100,7 +99,7 @@ test('加载时保留开关和筛选，旧列表及分页一起退出', () => {
 test('失败时工具栏和当前查询重试仍可用，不误报空结果', () => {
   const s = setup()
   s.setResult({ data: undefined, isLoading: false, isError: true, isSuccess: false, hasNextPage: false, error: new Error('synthetic failure') })
-  assert.ok(s.button('隐藏敏感'))
+  assert.ok(s.select('事实状态'))
   assert.ok(nodes(s.render()).some(n => n.props?.message === 'synthetic failure'))
   nodes(s.render()).find(n => n.props?.message === 'synthetic failure').props.onRetry()
   assert.equal(s.retries(), 1)
@@ -145,7 +144,8 @@ test('循环游标保留已加载事实并提供重新加载入口', () => {
 })
 
 test('旧空列表不能被解释成新搜索无结果，成功响应后按有无筛选区分空态文案', () => {
-  const s = setup({ empty: true, hideSensitive: true })
+  const s = setup({ empty: true })
+  s.select('事实状态').props.onChange('current')
   s.setResult({ isPlaceholderData: true, isFetching: true })
   assert.equal(nodes(s.render()).some(n => n.type?.name === 'PageEmptyState'), false)
   s.setResult({ isPlaceholderData: false, isFetching: false })
@@ -195,7 +195,7 @@ test('分类、历史状态和搜索词共同送入服务查询，支持游标�
 })
 
 test('无结果时展示空状态且不显示重置筛选按钮', () => {
-  const s = setup({ empty: true, hideSensitive: true })
+  const s = setup({ empty: true })
   s.categoryFilter().props.onChange(['professional_details', 'technology'])
   s.select('事实状态').props.onChange('all')
   s.search('不存在的合成内容')

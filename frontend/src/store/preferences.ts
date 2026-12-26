@@ -7,17 +7,11 @@ import { useAuth } from './auth'
 import { apiBaseUrl } from '../lib/api'
 import { DEFAULT_QUARTZ_SETTINGS } from '../vendor/quartz/types'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
-import { savedCategories } from '../lib/categories'
-import type { Category } from '../types'
 
 export const DEFAULT_SPACE_PREFERENCES = {
-  graph: { liveOnly: true, hideSensitive: true },
-  facts: { state: 'all' as 'current' | 'history' | 'all', categories: [] as Category[], hideSensitive: true },
   ask: {
     topK: 15,
     sourceTopK: 0,
-    hideSensitive: true,
-    generateAnswer: true,
     preferRecent: false,
     graphEnabled: false,
   },
@@ -51,22 +45,13 @@ function validateGraphSettings(value: unknown): QuartzGraphSettings {
   return result
 }
 function validateSpace(value: unknown): SpacePreferences {
-  const input = record(value), graph = record(input.graph), facts = record(input.facts), ask = record(input.ask)
+  const input = record(value), ask = record(input.ask)
   return {
-    graph: { liveOnly: boolean(graph.liveOnly, true), hideSensitive: boolean(graph.hideSensitive, true) },
-    facts: {
-      state: facts.state === 'current' || facts.state === 'history' || facts.state === 'all'
-        ? facts.state : 'all',
-      categories: savedCategories(facts.categories),
-      hideSensitive: boolean(facts.hideSensitive, true),
-    },
     ask: {
       topK: Number.isInteger(ask.topK)
         ? number(ask.topK, 1, 100, DEFAULT_SPACE_PREFERENCES.ask.topK)
         : DEFAULT_SPACE_PREFERENCES.ask.topK,
       sourceTopK: Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0,
-      hideSensitive: boolean(ask.hideSensitive, true),
-      generateAnswer: boolean(ask.generateAnswer, true),
       preferRecent: boolean(ask.preferRecent, false),
       graphEnabled: boolean(ask.graphEnabled, false),
     },

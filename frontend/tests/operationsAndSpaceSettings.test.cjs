@@ -295,7 +295,7 @@ function setupPage(pageName) {
       }
       if (name === '../store/preferences') {
         const defaults = {
-          ask: { topK: 15, sourceTopK: 0, hideSensitive: true, generateAnswer: true, preferRecent: false, graphEnabled: false },
+          ask: { topK: 15, sourceTopK: 0, preferRecent: false, graphEnabled: false },
         }
         return {
           DEFAULT_SPACE_PREFERENCES: defaults,

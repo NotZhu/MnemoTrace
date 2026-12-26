@@ -19,7 +19,7 @@ import { savedCategories } from '../lib/categories'
 import { copy as t } from '../lib/copy'
 import { factTimestamp, factValidity } from '../lib/factValidity'
 import { formatDateTime, formatSourceLoadError } from '../lib/format'
-import { useSpacePreference } from '../store/preferences'
+import type { Category } from '../types'
 
 const FACT_COLLAPSE_MS = 240
 
@@ -30,9 +30,8 @@ export default function Facts() {
   const [composing, setComposing] = useState(false)
   const searchQuery = useDebouncedSearch(q, composing, 250)
   const searchInput = useRef<HTMLInputElement>(null)
-  const [state, setState] = useSpacePreference('facts', 'state')
-  const [categories, setCategories] = useSpacePreference('facts', 'categories')
-  const [hideSensitive, setHideSensitive] = useSpacePreference('facts', 'hideSensitive')
+  const [state, setState] = useState<FactState>('all')
+  const [categories, setCategories] = useState<Category[]>([])
   const [sourceOf, setSourceOf] = useState<FactItem | null>(null)
   const [confirmFact, setConfirmFact] = useState<FactItem | null>(null)
   const [collapsingIds, setCollapsingIds] = useState<readonly string[]>([])
@@ -41,7 +40,7 @@ export default function Facts() {
   const list = useFacts({
     state,
     labels: categories.length ? categories : undefined,
-    include_sensitive: !hideSensitive,
+    include_sensitive: true,
     q: trimmedQuery || undefined,
   })
   const facts = list.data?.pages.flatMap(page => {
@@ -105,19 +104,6 @@ export default function Facts() {
               { value: 'current', label: t.facts.currentOnly },
               { value: 'history', label: t.facts.historyOnly },
             ]} />
-          <button
-            type="button"
-            role="switch"
-            aria-checked={hideSensitive}
-            aria-label={t.facts.hideSensitive}
-            onClick={() => setHideSensitive((value) => !value)}
-            className="inline-flex h-8 shrink-0 select-none items-center gap-2 rounded-full px-2 text-sm font-medium text-ghost transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
-          >
-            <span>{t.facts.hideSensitive}</span>
-            <span aria-hidden="true" className="switch-track">
-              <span className="switch-thumb" />
-            </span>
-          </button>
         </div>
         <div className="mt-1.5 flex min-h-0 flex-1 flex-col" aria-busy={list.isFetching}>
           {!list.data ? (listError ? null : <Spinner fullArea />) : facts.length ? (
@@ -215,7 +201,7 @@ export default function Facts() {
             </div>
           ) : listError ? null : list.isPlaceholderData || !list.isSuccess ? <Spinner fullArea /> : (
             <PageEmptyState
-              title={trimmedQuery || categories.length > 0 || state !== 'all' || !hideSensitive
+              title={trimmedQuery || categories.length > 0 || state !== 'all'
                 ? t.facts.noMatchTitle
                 : t.facts.emptyTitle}
             />

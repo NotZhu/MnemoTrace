@@ -408,28 +408,22 @@ function SpaceNameConfirmDialog({
 }
 
 function RetrievalSettingsSection() {
-  const [generateAnswer, setGenerateAnswer] = useSpacePreference('ask', 'generateAnswer')
   const [topK, setTopK] = useSpacePreference('ask', 'topK')
   const [sourceTopK, setSourceTopK] = useSpacePreference('ask', 'sourceTopK')
-  const [hideSensitive, setHideSensitive] = useSpacePreference('ask', 'hideSensitive')
   const [preferRecent, setPreferRecent] = useSpacePreference('ask', 'preferRecent')
   const [graphEnabled, setGraphEnabled] = useSpacePreference('ask', 'graphEnabled')
 
   const defaults = DEFAULT_SPACE_PREFERENCES.ask
   const hasCustomSettings = (
-    generateAnswer !== defaults.generateAnswer
-    || topK !== defaults.topK
+    topK !== defaults.topK
     || sourceTopK !== defaults.sourceTopK
-    || hideSensitive !== defaults.hideSensitive
     || preferRecent !== defaults.preferRecent
     || graphEnabled !== defaults.graphEnabled
   )
 
   const resetSettings = () => {
-    setGenerateAnswer(defaults.generateAnswer)
     setTopK(defaults.topK)
     setSourceTopK(defaults.sourceTopK)
-    setHideSensitive(defaults.hideSensitive)
     setPreferRecent(defaults.preferRecent)
     setGraphEnabled(defaults.graphEnabled)
   }
@@ -452,13 +446,6 @@ function RetrievalSettingsSection() {
       </div>
 
       <div className="divide-y divide-line/35">
-        <SwitchRow
-          label={t.ask.generateAnswer}
-          hint={t.ask.generateAnswerHint}
-          checked={generateAnswer}
-          onChange={setGenerateAnswer}
-        />
-
         {/* N1 · 极简滑块 + 等宽数字 */}
         <div className="flex items-center justify-between gap-4 py-4">
           <div className="min-w-0 flex-1">
@@ -516,12 +503,6 @@ function RetrievalSettingsSection() {
           </div>
         </div>
 
-        <SwitchRow
-          label={t.ask.hideSensitive}
-          hint={t.ask.hideSensitiveHint}
-          checked={hideSensitive}
-          onChange={setHideSensitive}
-        />
         <SwitchRow
           label={t.ask.preferRecent}
           hint={t.ask.preferRecentHint}

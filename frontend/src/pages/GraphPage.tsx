@@ -6,10 +6,9 @@ import { ForceGraph } from '../components/ForceGraph'
 import type { ForceGraphActions } from '../components/ForceGraph'
 import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
-import { DEFAULT_SPACE_PREFERENCES, usePreferences, useSpacePreference } from '../store/preferences'
+import { usePreferences } from '../store/preferences'
 import { copy as t } from '../lib/copy'
 import { formatDate, splitStamp } from '../lib/format'
-import { visibleGraph } from '../lib/graphVisibility'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { EntityType, GraphData } from '../types'
 
@@ -45,8 +44,6 @@ export default function GraphPage() {
   const actionsRef = useRef<ForceGraphActions | null>(null)
   const [composing, setComposing] = useState(false)
   const searchQuery = useDebouncedSearch(q, composing, 500)
-  const [liveOnly, setLiveOnly] = useSpacePreference('graph', 'liveOnly')
-  const [hideSensitive, setHideSensitive] = useSpacePreference('graph', 'hideSensitive')
   const settings = usePreferences((state) => state.graph)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showAllRelations, setShowAllRelations] = useState(false)
@@ -58,8 +55,8 @@ export default function GraphPage() {
   const { data: result, isLoading, isFetching, isPlaceholderData, isError, error, refetch } = useGraph({
     q: searchQuery.trim(),
     entity_types: entityTypes.length ? entityTypes : undefined,
-    state: liveOnly ? 'current' : 'all',
-    include_sensitive: !hideSensitive,
+    state: 'all',
+    include_sensitive: true,
     limit: 500,
   }, { keepPreviousData: true })
 
@@ -70,7 +67,7 @@ export default function GraphPage() {
     [data],
   )
   const keepIsolatedUser = !searchQuery.trim() && entityTypes.length === 0
-  const visibleData = data ? visibleGraph(data, liveOnly, keepIsolatedUser) : undefined
+  const visibleData = data
   const selected = visibleData?.nodes.find((n) => n.id === selectedId) ?? null
   const inspectorOpen = Boolean(selected)
   const activeLocal = localMode && inspectorOpen
@@ -81,16 +78,10 @@ export default function GraphPage() {
     return activeLocal && selected ? localSubgraph(data, selected.id) : data
   }, [data, activeLocal, selected])
 
-  const displayVisible = useMemo(
-    () => (data ? visibleGraph(displayData, liveOnly, keepDisplayIsolatedUser) : undefined),
-    [data, displayData, liveOnly, keepDisplayIsolatedUser],
-  )
-  const hasGraph = (displayVisible?.nodes.length ?? 0) > 0
+  const hasGraph = Boolean(data && displayData.nodes.length > 0)
   const pending = searching || isLoading || isFetching || isPlaceholderData
   const settled = data && !pending && !isError
   const hasActiveFilters = Boolean(q.trim()) || entityTypes.length > 0
-    || liveOnly !== DEFAULT_SPACE_PREFERENCES.graph.liveOnly
-    || hideSensitive !== DEFAULT_SPACE_PREFERENCES.graph.hideSensitive
   const filteredEmpty = hasActiveFilters
   const related = selected
     ? (visibleData?.edges ?? []).filter((e) => e.source === selected.id || e.target === selected.id)
@@ -105,12 +96,11 @@ export default function GraphPage() {
 
   useEffect(() => {
     if (!data || isError || !selectedId || selected) return
-    // 截断旧图的局部空结果不能证明所选实体在新查询中不存在。
-    if (settled || (isPlaceholderData && liveOnly && data.has_more === false)) {
+    if (settled) {
       setSelectedId(null)
       setLocalMode(false)
     }
-  }, [data, selectedId, selected, isError, settled, isPlaceholderData, liveOnly])
+  }, [data, selectedId, selected, isError, settled])
 
   function changeSetting<K extends keyof QuartzGraphSettings>(key: K, value: QuartzGraphSettings[K]) {
     usePreferences.getState().setGraph({ [key]: value })
@@ -152,10 +142,10 @@ export default function GraphPage() {
             <h3>
               {pending
                 ? t.graph.updating
-                : t.graph.stats(displayVisible?.nodes.length ?? 0, displayVisible?.edges.length ?? 0)}
+                : t.graph.stats(displayData.nodes.length, displayData.edges.length)}
             </h3>
             {settled && data.has_more && !activeLocal && (
-              <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayVisible?.edges.length ?? 0)}</p>
+              <p className="mt-1 max-w-sm" role="status">{t.graph.truncated(displayData.edges.length)}</p>
             )}
             <span className="mt-1.5 flex items-center gap-3.5 text-[11px] text-ghost/85">
               <span className="inline-flex items-center gap-1.5">
@@ -258,38 +248,6 @@ export default function GraphPage() {
                     )
                   })}
                 </fieldset>
-
-                <div className="graph-ctrl-row">
-                  <span>{t.graph.currentOnly}</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={liveOnly}
-                    aria-label={t.graph.currentOnly}
-                    onClick={() => setLiveOnly((value) => !value)}
-                    className="graph-setting-switch"
-                  >
-                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
-                  </button>
-                </div>
-
-                <div className="graph-ctrl-row">
-                  <span>{t.graph.hideSensitive}</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={hideSensitive}
-                    aria-label={t.graph.hideSensitive}
-                    onClick={() => {
-                      setSelectedId(null)
-                      setLocalMode(false)
-                      setHideSensitive((value) => !value)
-                    }}
-                    className="graph-setting-switch"
-                  >
-                    <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
-                  </button>
-                </div>
               </div>
             </div>
 
@@ -481,8 +439,7 @@ export default function GraphPage() {
         {/* WebGL 力导向画布 */}
         <ForceGraph
           data={displayData}
-          dataScope={JSON.stringify([searchQuery, [...entityTypes].sort(), hideSensitive, activeLocal ? selected?.id : 'global'])}
-          liveOnly={liveOnly}
+          dataScope={JSON.stringify([searchQuery, [...entityTypes].sort(), activeLocal ? selected?.id : 'global'])}
           keepIsolatedUser={keepDisplayIsolatedUser}
           selectedId={selected?.id ?? null}
           showLoading={Boolean(settled && hasGraph)}
