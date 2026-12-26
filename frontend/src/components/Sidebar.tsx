@@ -1,14 +1,5 @@
-import { useLayoutEffect, useRef, type MouseEvent } from 'react'
+import { useLayoutEffect, useRef, type CSSProperties, type MouseEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import {
-  Clock,
-  Database,
-  LayoutDashboard,
-  Search,
-  Share2,
-  SlidersHorizontal,
-  UserRound,
-} from 'lucide-react'
 
 import { copy as t } from '../lib/copy'
 import type { Copy } from '../lib/copy'
@@ -33,14 +24,16 @@ export function writeSidebarCollapsed(collapsed: boolean): void {
   } catch { /* 存储不可用时保留本次会话状态。 */ }
 }
 
-const NAV: Array<{ to: string; key: keyof Copy['nav']; icon: typeof LayoutDashboard }> = [
-  { to: '/dashboard', key: 'dashboard', icon: LayoutDashboard },
-  { to: '/facts', key: 'facts', icon: Database },
-  { to: '/timeline', key: 'timeline', icon: Clock },
-  { to: '/ask', key: 'ask', icon: Search },
-  { to: '/profile', key: 'profile', icon: UserRound },
-  { to: '/graph', key: 'graph', icon: Share2 },
-  { to: '/settings', key: 'spaceSettings', icon: SlidersHorizontal },
+type NavIconKey = 'dashboard' | 'facts' | 'timeline' | 'ask' | 'profile' | 'graph' | 'spaceSettings'
+
+const NAV: Array<{ to: string; key: NavIconKey & keyof Copy['nav'] }> = [
+  { to: '/dashboard', key: 'dashboard' },
+  { to: '/facts', key: 'facts' },
+  { to: '/timeline', key: 'timeline' },
+  { to: '/ask', key: 'ask' },
+  { to: '/profile', key: 'profile' },
+  { to: '/graph', key: 'graph' },
+  { to: '/settings', key: 'spaceSettings' },
 ]
 
 export function Sidebar({
@@ -181,14 +174,14 @@ export function Sidebar({
                   onClose()
                 }}
                 className={cx(
-                  'sidebar-nav-tip flex h-10 w-full items-center gap-3 overflow-hidden rounded-[13px] px-[11px] text-left text-sm font-medium transition-colors',
+                  'sidebar-nav-item sidebar-nav-tip flex h-10 w-full items-center gap-3 overflow-hidden rounded-[13px] px-[11px] text-left text-sm font-medium transition-colors',
                   collapsed && 'lg:overflow-visible',
                   isActive
                     ? 'nav-selected'
                     : 'text-ghost hover:bg-ink-700 hover:text-foreground',
                 )}
               >
-                <item.icon className="h-[18px] w-[18px] shrink-0" />
+                <SidebarNavIcon name={item.key} />
                 <span
                   className={cx(
                     'whitespace-nowrap transition-opacity duration-200',
@@ -204,6 +197,80 @@ export function Sidebar({
       </aside>
     </>
   )
+}
+
+function SidebarNavIcon({ name }: { name: NavIconKey }) {
+  const baseProps = {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+  }
+
+  switch (name) {
+    case 'dashboard':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-dash h-[18px] w-[18px] shrink-0 overflow-visible">
+          <rect width="7" height="9" x="3" y="3" rx="1" style={{ '--nav-delay': '0ms' } as CSSProperties} />
+          <rect width="7" height="5" x="14" y="3" rx="1" style={{ '--nav-delay': '55ms' } as CSSProperties} />
+          <rect width="7" height="9" x="14" y="12" rx="1" style={{ '--nav-delay': '110ms' } as CSSProperties} />
+          <rect width="7" height="5" x="3" y="16" rx="1" style={{ '--nav-delay': '165ms' } as CSSProperties} />
+        </svg>
+      )
+    case 'facts':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-db h-[18px] w-[18px] shrink-0 overflow-visible">
+          <ellipse cx="12" cy="5" rx="9" ry="3" />
+          <path d="M3 5V19A9 3 0 0 0 21 19V5" />
+          <path d="M3 12A9 3 0 0 0 21 12" />
+        </svg>
+      )
+    case 'timeline':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-clock h-[18px] w-[18px] shrink-0 overflow-visible">
+          <circle cx="12" cy="12" r="10" />
+          <polyline className="nav-clock-hand" points="12 6 12 12 16 14" />
+        </svg>
+      )
+    case 'ask':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-search h-[18px] w-[18px] shrink-0 overflow-visible">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+      )
+    case 'profile':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-user h-[18px] w-[18px] shrink-0 overflow-visible">
+          <circle className="nav-user-head" cx="12" cy="8" r="5" />
+          <path d="M20 21a8 8 0 0 0-16 0" />
+        </svg>
+      )
+    case 'graph':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-graph h-[18px] w-[18px] shrink-0 overflow-visible">
+          <line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+          <line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+          <circle cx="6" cy="12" r="3" style={{ '--nav-delay': '0ms' } as CSSProperties} />
+          <circle cx="18" cy="5" r="3" style={{ '--nav-delay': '80ms' } as CSSProperties} />
+          <circle cx="18" cy="19" r="3" style={{ '--nav-delay': '160ms' } as CSSProperties} />
+        </svg>
+      )
+    case 'spaceSettings':
+      return (
+        <svg {...baseProps} className="sidebar-nav-icon nav-ic-sliders h-[18px] w-[18px] shrink-0 overflow-visible">
+          <line x1="21" x2="3" y1="4" y2="4" />
+          <line className="nav-sl-1" x1="14" x2="14" y1="2" y2="6" />
+          <line x1="21" x2="3" y1="12" y2="12" />
+          <line className="nav-sl-2" x1="8" x2="8" y1="10" y2="14" />
+          <line x1="21" x2="3" y1="20" y2="20" />
+          <line className="nav-sl-3" x1="16" x2="16" y1="18" y2="22" />
+        </svg>
+      )
+  }
 }
 
 export function SidebarToggleIcon({ collapsed, showArrow = false }: { collapsed: boolean; showArrow?: boolean }) {

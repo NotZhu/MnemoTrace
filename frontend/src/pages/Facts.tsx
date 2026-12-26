@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Loader2, Search, ShieldAlert, Trash2, X } from 'lucide-react'
+import { Loader2, Search, ShieldAlert, X } from 'lucide-react'
 
 import { Button, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { PageEmptyState } from '../components/PageEmptyState'
@@ -67,7 +67,7 @@ export default function Facts() {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-2">
-        <div aria-busy={list.isFetching} className="flex h-[50px] min-w-0 shrink-0 items-center gap-2.5 rounded-[14px] border border-line/70 bg-ink-800 pl-3.5 pr-2.5 shadow-card transition-colors focus-within:border-brand-cyan">
+        <div aria-busy={list.isFetching} className="flex h-[50px] min-w-0 shrink-0 items-center gap-2.5 rounded-[14px] border border-line/70 bg-ink-800 pl-3.5 pr-2.5 shadow-card transition-colors">
             {list.isFetching
               ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ghost motion-reduce:animate-none" />
               : <Search className="h-4 w-4 shrink-0 text-ghost" />}
@@ -90,7 +90,7 @@ export default function Facts() {
                   setComposing(false)
                   searchInput.current?.focus()
                 }}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ghost transition hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
               >
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
@@ -172,10 +172,27 @@ export default function Facts() {
                               type="button"
                               disabled={isCollapsing}
                               onClick={() => setConfirmFact(fact)}
-                              className="grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
+                              className="fact-trash-btn grid h-7 w-7 place-items-center rounded-lg text-ghost transition-colors hover:bg-selected hover:text-brand-rose focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-cyan"
                               aria-label={t.common.delete}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={2}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                className="h-3.5 w-3.5 overflow-visible"
+                              >
+                                <g className="fact-trash-lid">
+                                  <path d="M3 6h18" />
+                                  <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                </g>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                                <line x1="10" x2="10" y1="11" y2="17" />
+                                <line x1="14" x2="14" y1="11" y2="17" />
+                              </svg>
                             </button>
                           </div>
                         </div>

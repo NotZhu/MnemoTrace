@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { ErrorState, Spinner } from './ui'
@@ -18,8 +18,9 @@ export interface CategoryGroupSpec {
 export const CATEGORY_GROUPS: readonly CategoryGroupSpec[] = [
   { key: 'personal', label: '个人与经历', members: ['personal_details', 'family', 'milestones'] },
   { key: 'work', label: '工作与技术', members: ['professional_details', 'technology'] },
-  { key: 'life', label: '生活与日常', members: ['health', 'food', 'travel', 'fashion', 'user_preferences'] },
-  { key: 'interest', label: '兴趣与文体', members: ['hobbies', 'sports', 'music', 'entertainment'] },
+  { key: 'health', label: '健康与运动', members: ['health', 'sports'] },
+  { key: 'life', label: '生活与消费', members: ['food', 'travel', 'fashion', 'user_preferences'] },
+  { key: 'interest', label: '兴趣与文娱', members: ['hobbies', 'music', 'entertainment'] },
 ]
 
 export interface CategoryDistributionItem {
@@ -30,7 +31,7 @@ export interface CategoryDistributionItem {
   barWidth: number
 }
 
-/** 将 14 个细分标签按 4 个大类聚合；只要存在已分类事实就展示全部 4 类（0 条置底），进度条与真实占比一致。 */
+/** 将 14 个细分标签按 5 个大类聚合；只要存在已分类事实就展示全部 5 类（0 条置底），进度条与真实占比一致。 */
 export function buildCategoryDistribution(
   labelCounts: Readonly<Record<string, number>> | undefined,
 ): CategoryDistributionItem[] {
@@ -94,6 +95,27 @@ export function DashboardHighlights({
   serverTime,
 }: DashboardHighlightsProps) {
   const navigate = useNavigate()
+  const strumTimers = useRef<Map<HTMLElement, number>>(new Map())
+
+  useEffect(() => {
+    const timers = strumTimers.current
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id))
+      timers.clear()
+    }
+  }, [])
+
+  const strumCategoryRow = (row: HTMLDivElement) => {
+    if (typeof window === 'undefined') return
+    const prev = strumTimers.current.get(row)
+    if (prev !== undefined) window.clearTimeout(prev)
+    row.classList.add('is-strumming')
+    const id = window.setTimeout(() => {
+      row.classList.remove('is-strumming')
+      strumTimers.current.delete(row)
+    }, 280)
+    strumTimers.current.set(row, id)
+  }
   const visibleFacts = useMemo(
     () => recentFacts.slice(0, MAX_RECENT_FACTS),
     [recentFacts],
@@ -175,11 +197,7 @@ export function DashboardHighlights({
       </div>
 
       {/* 右卡：记忆分类分布 */}
-      <div
-        className={`card flex flex-col px-[22px] py-5 ${
-          categories.length === 0 ? 'min-h-[220px]' : 'self-start'
-        }`}
-      >
+      <div className="card flex min-h-[220px] flex-col px-[22px] py-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-[13px] font-semibold text-foreground">{t.dashboard.categoryDistTitle}</h2>
           <button
@@ -196,9 +214,13 @@ export function DashboardHighlights({
             {t.dashboard.categoryDistEmpty}
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-1 flex-col justify-between gap-4">
             {categories.map((item, index) => (
-              <div key={item.key}>
+              <div
+                key={item.key}
+                className="category-row"
+                onMouseEnter={item.count > 0 ? (event) => strumCategoryRow(event.currentTarget) : undefined}
+              >
                 <div className="mb-1.5 flex items-baseline justify-between gap-2 text-[13px]">
                   <span className={`truncate ${item.count > 0 ? 'text-foreground' : 'text-ghost'}`}>
                     {item.label}
@@ -212,7 +234,7 @@ export function DashboardHighlights({
                   style={{ background: 'rgb(var(--memory-border) / 34%)' }}
                 >
                   <div
-                    className="category-bar-fill h-full rounded-full transition-[width] duration-300"
+                    className="category-bar-fill h-full rounded-full"
                     style={{
                       width: `${item.barWidth}%`,
                       background: 'rgb(var(--memory-accent))',

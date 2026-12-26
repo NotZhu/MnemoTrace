@@ -74,7 +74,7 @@ export function FilterSelect<T extends string>({ label, value, options, onChange
         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-ghost transition-transform motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button>
       {expanded && (
-        <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="absolute left-0 top-full z-30 mt-1 max-h-64 w-44 max-w-[calc(100vw-3rem)] overflow-auto rounded-[22px] border border-line/40 bg-ink-800/90 p-2 text-[13px] shadow-card backdrop-blur-md">
+        <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="absolute right-0 top-full z-30 mt-1 max-h-64 w-44 max-w-[calc(100vw-3rem)] overflow-auto rounded-[22px] border border-line/40 bg-ink-800/90 p-2 text-[13px] shadow-card backdrop-blur-md">
           {options.map((option, index) => (
             <li key={option.value} id={`${id}-option-${index}`} role="option"
               aria-selected={option.value === value} data-active={activeIndex === index}

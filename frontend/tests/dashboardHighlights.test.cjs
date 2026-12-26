@@ -40,13 +40,14 @@ test('近期事实按服务端微秒时点判断生效和截止，提前记录�
   assert.match(render(later, null), /尚未生效/)
 })
 
-test('4 个大类完整无重复覆盖 14 个系统分类', () => {
+test('5 个大类完整无重复覆盖 14 个系统分类', () => {
+  assert.equal(CATEGORY_GROUPS.length, 5)
   const members = CATEGORY_GROUPS.flatMap((g) => [...g.members])
   assert.equal(members.length, 14)
   assert.equal(new Set(members).size, 14)
 })
 
-test('按 4 个大类聚合计数、保留全部大类且进度条宽度与真实占比一致', () => {
+test('按 5 个大类聚合计数、保留全部大类且进度条宽度与真实占比一致', () => {
   assert.deepEqual([...buildCategoryDistribution(undefined)], [])
   const result = buildCategoryDistribution({
     health: 6,
@@ -59,13 +60,14 @@ test('按 4 个大类聚合计数、保留全部大类且进度条宽度与真�
   assert.deepEqual(
     [...result].map((r) => [r.label, r.count, r.pct, r.barWidth]),
     [
-      ['生活与日常', 16, 67, 67],
+      ['生活与消费', 10, 42, 42],
+      ['健康与运动', 6, 25, 25],
       ['工作与技术', 4, 17, 17],
-      ['兴趣与文体', 4, 17, 17],
+      ['兴趣与文娱', 4, 17, 17],
       ['个人与经历', 0, 0, 0],
     ],
   )
-  const single = buildCategoryDistribution({ health: 6, fashion: 5, user_preferences: 5 })
+  const single = buildCategoryDistribution({ food: 6, fashion: 5, user_preferences: 5 })
   assert.equal(single[0].pct, 100)
   assert.equal(single[0].barWidth, 100)
 })

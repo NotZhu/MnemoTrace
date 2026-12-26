@@ -98,7 +98,7 @@ function ProfileEvidencePopover({
           type="button"
           onClick={onClose}
           aria-label="关闭事实依据"
-          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ink-700/70 text-ghost transition hover:bg-selected hover:text-foreground"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-transparent text-ghost transition hover:text-foreground"
         >
           <X aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
@@ -126,15 +126,14 @@ function ProfileEvidencePopover({
 
       {!loading && !factsQuery.isError && facts.length > 0 && (
         <ul
-          className="space-y-2 overflow-y-auto pr-0.5"
+          className="space-y-2 overflow-y-auto py-0.5 pr-0.5"
           style={{ maxHeight: `${listMaxHeight}px` }}
         >
           {facts.map(fact => (
             <li key={fact.fact_id} className="rounded-xl border border-line/60 bg-ink/80 px-3 py-2.5">
               <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{fact.text}</p>
-              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-ghost">
-                <span>{fact.source === 'manual' ? '手动添加' : '对话抽取'}</span>
-                <span>{formatDate(fact.valid_at ?? fact.created_at)}</span>
+              <div className="mt-1.5 text-[11px] tabular-nums text-ghost">
+                {formatDate(fact.valid_at ?? fact.created_at)}
               </div>
             </li>
           ))}
@@ -296,7 +295,7 @@ export default function Profile() {
       data-tooltip-side="left"
       disabled={running || profile.isError}
       onClick={() => refresh.mutate()}
-      className="profile-refresh-btn"
+      className="profile-refresh-btn !mt-0"
     >
       {showDone ? (
         <Check aria-hidden="true" className="profile-refresh-check h-4 w-4 shrink-0" />
@@ -352,9 +351,8 @@ export default function Profile() {
   let pillOrder = 0
 
   return (
-    <div ref={wallRef} className="w-full space-y-8 pb-16">
+    <div ref={wallRef} className="w-full space-y-5 pb-16">
       <PageHeader title={t.profile.title} />
-      {refreshButton}
 
       {(timeStatusText || retryStatusText || inlineErrorText) && (
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 pr-12">
@@ -448,6 +446,7 @@ export default function Profile() {
           </section>
         ))}
       </div>
+      {refreshButton}
     </div>
   )
 }
