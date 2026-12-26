@@ -94,7 +94,7 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
     },
   })
   const controller=await moduleData.exports.createQuartzGraph({clientWidth:900,clientHeight:500,appendChild(){}},data,{
-    settings:{nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:false,opacityScale:3,...settings},
+    settings:{nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:false,textFadeThreshold:0,...settings},
     selectedId,onSelect(){},signal:new AbortController().signal,viewCache,liveOnly,
   })
   return {controller,simulation,stage,transforms,fitAlphas,restarts:()=>restarts,
@@ -225,6 +225,25 @@ test('加入历史关系后切页再进入，从缓存布局播放与首次一�
     returned.controller.reset()
     assert.notEqual(returned.simulation.nodes(),previousModel,'显式重置应忽略已缓存视图重新布局')
   } finally {returned.controller.destroy()}
+})
+
+test('新增缩放范围内的视角切页返回后仍可恢复', async () => {
+  for (const scale of [0.17, 5]) {
+    const viewCache = modelModule.exports.graphViewCache(`synthetic-route-zoom-${scale}`)
+    const first = await scene({ viewCache, reducedMotion: true })
+    first.finish()
+    first.wheelZoom(scale / first.stage.scale.x)
+    first.controller.panBy(30, -20)
+    const view = { k: first.stage.scale.x, x: first.stage.position.x, y: first.stage.position.y }
+    first.controller.destroy()
+
+    const returned = await scene({ viewCache, reducedMotion: true })
+    try {
+      assert.deepEqual({ k: returned.stage.scale.x, x: returned.stage.position.x, y: returned.stage.position.y }, view)
+    } finally {
+      returned.controller.destroy()
+    }
+  }
 })
 
 test('返回动画中途离开不会积累收拢偏差，减少动画偏好直接恢复',async()=>{
@@ -405,7 +424,7 @@ test('按钮播放中的拖动和作用力调节从可见位置接管，旧轨�
       s.finish();s.controller.fit();s.draw(500)
       const node=s.simulation.nodes()[0],positions=JSON.stringify(s.simulation.nodes().map(n=>[n.x,n.y]))
       if (action==='drag') s.dragStart(node)
-      else s.controller.configure({nodeScale:1.4,lineWidth:.8,repelForce:2,centerForce:.2,linkDistance:110,linkForce:.6,showRelations:false,opacityScale:3})
+      else s.controller.configure({nodeScale:1.4,lineWidth:.8,repelForce:2,centerForce:.2,linkDistance:110,linkForce:.6,showRelations:false,textFadeThreshold:0})
       s.draw(10_000)
       assert.equal(JSON.stringify(s.simulation.nodes().map(n=>[n.x,n.y])),positions,'没有跳到旧轨迹终点')
       s.simulation.tick(20)
@@ -504,5 +523,91 @@ test('展开长名称不改变适配结果，详情全名不会挤小图谱',asy
     s.controller.fit()
     assert.deepEqual({k:s.stage.scale.x,x:s.stage.position.x,y:s.stage.position.y},view)
     assert.equal(s.stage.children[2].children[0].text,data.nodes[0].name)
+  } finally {s.controller.destroy()}
+})
+
+test('关闭关系标签时无论放大或选中节点都彻底隐藏，开启后正常展示',async()=>{
+  const s=await scene({reducedMotion:true,settings:{showRelations:false}})
+  try {
+    s.controller.zoomBy(2.5);s.draw()
+    const edgeLabels=s.stage.children[2].children.slice(baseGraph.nodes.length)
+    assert.ok(edgeLabels.length>0)
+    assert.ok(edgeLabels.every(label=>label.visible===false),'放大后关闭状态不显示关系标签')
+    s.controller.setSelected('0');s.draw()
+    assert.ok(edgeLabels.every(label=>label.visible===false),'选中节点后关闭状态仍不显示关系标签')
+    s.controller.configure({nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:true,textFadeThreshold:0})
+    s.draw()
+    assert.ok(edgeLabels.some(label=>label.visible===true),'开启关系标签后恢复展示')
+  } finally {s.controller.destroy()}
+})
+
+test('开启关系标签时总览态不糊成一团，放大后全部符合条件的关系同时显现',async()=>{
+  const data={
+    nodes:Array.from({length:25},(_,i)=>({id:String(i),name:`实体 ${i}`,type:'entity'})),
+    edges:Array.from({length:24},(_,i)=>({source:'0',target:String(i+1),predicate:`long_relation_label_${i}`,live:true})),
+  }
+  const s=await scene({data,reducedMotion:true,settings:{showRelations:true}})
+  try {
+    s.draw()
+    const edgeLabels=s.stage.children[2].children.slice(data.nodes.length)
+    if (s.stage.scale.x<=1.25) {
+      assert.equal(edgeLabels.filter(label=>label.visible).length,0,'总览未放大时隐藏非聚焦关系标签')
+    }
+    s.controller.zoomBy(2 / s.stage.scale.x);s.draw()
+    const visibleAt2x=edgeLabels.filter(label=>label.visible)
+    assert.equal(visibleAt2x.length,edgeLabels.length,'放大后所有满足边长的关系标签同时显现')
+  } finally {s.controller.destroy()}
+})
+
+test('缩远悬停节点时只显示该节点名称，邻居名称随放大才显现',async()=>{
+  const s=await scene({reducedMotion:true})
+  try {
+    s.draw()
+    const labels=s.stage.children[2].children
+    const hubGfx=s.stage.children[1].children[0]
+    s.controller.zoomBy(0.45 / s.stage.scale.x);s.draw()
+    hubGfx.handlers.pointerover();s.draw()
+    assert.equal(labels[0].alpha,1,'缩远悬停时当前节点名称清晰显示')
+    assert.equal(labels[1].alpha,0,'缩远悬停时不弹出邻居名称')
+    assert.equal(labels[9].alpha,0,'缩远悬停时不弹出无关节点名称')
+    s.controller.zoomBy(1.2 / s.stage.scale.x);s.draw()
+    assert.equal(labels[0].alpha,1)
+    assert.ok(labels[1].alpha>0.5,'放大后邻居名称随缩放显现')
+    assert.ok(labels[1].alpha>labels[9].alpha,'放大后邻居仍高于无关节点')
+    hubGfx.handlers.pointerleave();s.draw()
+  } finally {s.controller.destroy()}
+})
+
+test('文字淡出阈值方向与 Obsidian 一致，且放大后自动展开完整节点名',async()=>{
+  const fullName='合成实体长名称 '.repeat(6)
+  const data={...baseGraph,nodes:baseGraph.nodes.map(n=>n.id==='1'?{...n,name:fullName}:n)}
+  const s=await scene({data,reducedMotion:true})
+  try {
+    s.controller.zoomBy(0.9 / s.stage.scale.x);s.draw()
+    const label=s.stage.children[2].children[1]
+    const defaultAlpha=label.alpha
+    assert.ok(label.text.endsWith('…'),'中低缩放下非聚焦长名称保持截短')
+    s.controller.configure({nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:false,textFadeThreshold:2})
+    s.draw()
+    assert.ok(label.alpha<defaultAlpha,'调高文字淡出阈值后文字更早淡出')
+    s.controller.configure({nodeScale:1.4,lineWidth:0.8,repelForce:1,centerForce:0.2,linkDistance:110,linkForce:0.6,showArrows:true,showRelations:false,textFadeThreshold:-2})
+    s.draw()
+    assert.ok(label.alpha>defaultAlpha,'调低文字淡出阈值后文字更早显现')
+    s.controller.zoomBy(1.8 / s.stage.scale.x);s.draw()
+    assert.equal(label.text,fullName,'放大后自动展开完整节点名')
+  } finally {s.controller.destroy()}
+})
+
+test('拖拽节点开始时立即高亮其连通子树，无关节点退暗',async()=>{
+  const s=await scene({reducedMotion:true})
+  try {
+    s.draw()
+    const nodes=s.stage.children[1].children,links=s.stage.children[0].children
+    s.dragStart(s.simulation.nodes()[0]);s.draw()
+    assert.equal(nodes[0].alpha,1,'被拖拽节点保持完全高亮')
+    assert.ok(nodes[1].alpha>nodes[9].alpha,'拖拽时直接邻居高于无关节点')
+    assert.ok(links[0].lastStroke.alpha>links[8].lastStroke.alpha,'拖拽时相连边高于无关边')
+    s.dragEnd(s.simulation.nodes()[0]);s.draw()
+    assert.ok(nodes.every(n=>n.alpha===1),'松手离开后恢复常态')
   } finally {s.controller.destroy()}
 })

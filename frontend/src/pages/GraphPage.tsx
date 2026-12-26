@@ -219,7 +219,7 @@ export default function GraphPage() {
                         setLocalMode(false)
                         searchInput.current?.focus()
                       }}
-                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-ghost transition hover:bg-selected hover:text-foreground"
+                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-ghost transition hover:text-foreground"
                     >
                       <X aria-hidden="true" className="h-3 w-3" />
                     </button>
@@ -292,15 +292,15 @@ export default function GraphPage() {
                     <input
                       className="range-slider w-[112px]"
                       type="range"
-                      min="1"
-                      max="6"
+                      min="-3"
+                      max="3"
                       step="0.25"
-                      value={settings.opacityScale}
-                      style={sliderTrackStyle(settings.opacityScale, 1, 6)}
-                      onChange={(event) => changeSetting('opacityScale', Number(event.target.value))}
+                      value={settings.textFadeThreshold}
+                      style={sliderTrackStyle(settings.textFadeThreshold, -3, 3)}
+                      onChange={(event) => changeSetting('textFadeThreshold', Number(event.target.value))}
                     />
                     <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
-                      {settings.opacityScale.toFixed(2).replace(/\.?0+$/, '')}
+                      {settings.textFadeThreshold.toFixed(2).replace(/\.?0+$/, '')}
                     </output>
                   </span>
                 </label>
@@ -378,10 +378,10 @@ export default function GraphPage() {
                       className="range-slider w-[112px]"
                       type="range"
                       min="0.1"
-                      max="2.5"
+                      max="4"
                       step="0.1"
                       value={settings.repelForce}
-                      style={sliderTrackStyle(settings.repelForce, 0.1, 2.5)}
+                      style={sliderTrackStyle(settings.repelForce, 0.1, 4)}
                       onChange={(event) => changeSetting('repelForce', Number(event.target.value))}
                     />
                     <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
@@ -416,10 +416,10 @@ export default function GraphPage() {
                       className="range-slider w-[112px]"
                       type="range"
                       min="10"
-                      max="160"
+                      max="300"
                       step="5"
                       value={settings.linkDistance}
-                      style={sliderTrackStyle(settings.linkDistance, 10, 160)}
+                      style={sliderTrackStyle(settings.linkDistance, 10, 300)}
                       onChange={(event) => changeSetting('linkDistance', Number(event.target.value))}
                     />
                     <output className="w-9 text-right text-xs tabular-nums text-foreground/85">
@@ -427,11 +427,13 @@ export default function GraphPage() {
                     </output>
                   </span>
                 </label>
-
-                <button type="button" className="graph-reset-link" onClick={resetGraph}>
-                  {t.graph.resetView}
-                </button>
               </div>
+            </div>
+
+            <div className="flex justify-end pt-2.5">
+              <button type="button" className="graph-reset-link" onClick={resetGraph}>
+                {t.graph.resetView}
+              </button>
             </div>
           </section>
         </div>
@@ -478,7 +480,7 @@ export default function GraphPage() {
                   <button
                     type="button"
                     aria-label={t.graph.closeDetails}
-                    className="graph-tool shrink-0"
+                    className="graph-tool -mr-1.5 -mt-1.5 shrink-0 hover:!bg-transparent"
                     onClick={() => handleSelect(null)}
                   >
                     <X size={15} />

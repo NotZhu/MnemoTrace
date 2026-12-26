@@ -226,13 +226,31 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     return { id, neighbors }
   }
 
+  const MIN_ZOOM = 0.15
+  const MAX_ZOOM = 6
+  const EXPAND_NAME_ZOOM = 1.65
+
+  function visualRadius(node: QuartzNode, focused = false) {
+    const base = node.radius * settings.nodeScale
+    // 缩远时保留最小可视半径，放大时平缓增长，贴近 Obsidian 的圆点比例。
+    const compensated = transform.k < 1
+      ? Math.max(base * Math.pow(transform.k, -0.35), 2.2 / transform.k)
+      : base * Math.pow(transform.k, -0.25)
+    return focused ? compensated * 1.12 : compensated
+  }
+
+  function syncNodeLabelText(item: NodeRenderData, active: boolean) {
+    const text = active || transform.k >= EXPAND_NAME_ZOOM ? item.node.name : item.overviewName
+    if (item.label.text !== text) item.label.text = text
+  }
+
   function computeLabelAlpha(item: NodeRenderData, id: string | null, neighbors: Set<string>) {
     const active = item.node.id === id, neighbor = !!id && neighbors.has(item.node.id)
-    const degreeBoost = Math.max(0, (item.node.radius - 5) / 6) * 0.55
-    const baseOpacity = Math.max(0, Math.min(0.84, ((transform.k + degreeBoost) * settings.opacityScale - 1.75) / 2.2))
+    // 与 Obsidian 一致：textFadeThreshold 越大，文字越早淡出（需放得更大才显现）；缩远时仅显示当前聚焦节点名。
+    const baseOpacity = Math.max(0, Math.min(0.84, (Math.log2(transform.k) + 0.78 - settings.textFadeThreshold * 0.5) / 1.05))
     const mutedScale = liveNodeIds.has(item.node.id) ? 1 : 0.72
     if (active) return 1
-    if (neighbor) return Math.max(0.82, baseOpacity)
+    if (neighbor) return Math.min(0.92, baseOpacity * 1.15)
     return id ? baseOpacity * 0.08 : baseOpacity * mutedScale
   }
 
@@ -240,6 +258,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     const { id, neighbors } = activeInfo()
     for (const item of nodeRenderData) {
       item.labelAlpha = computeLabelAlpha(item, id, neighbors)
+      syncNodeLabelText(item, item.node.id === id)
     }
     requestRender()
   }
@@ -249,17 +268,16 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     const { id, neighbors } = activeInfo()
     for (const item of nodeRenderData) {
       const active = item.node.id === id, neighbor = !!id && neighbors.has(item.node.id)
-      const alpha = !id || active ? 1 : neighbor ? 0.92 : 0.14
+      const alpha = !id || active ? 1 : neighbor ? 0.92 : 0.12
       const labelAlpha = computeLabelAlpha(item, id, neighbors)
-      const text = active ? item.node.name : item.overviewName
-      if (item.label.text !== text) item.label.text = text
+      syncNodeLabelText(item, active)
       item.label.zIndex = active ? 2 : neighbor ? 1 : 0
       if (preference.matches) { item.alpha = alpha; item.labelAlpha = labelAlpha }
       else new Tween(item, tweens).to({ alpha, labelAlpha }, 180).start()
     }
     for (const item of linkRenderData) {
       const connected = item.link.source.id === id || item.link.target.id === id
-      const alpha = !id ? 0.28 : connected ? 0.88 : 0.07
+      const alpha = !id ? 0.26 : connected ? 0.92 : 0.06
       if (preference.matches) item.alpha = alpha
       else new Tween(item, tweens).to({ alpha }, 180).start()
     }
@@ -298,7 +316,10 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       stage.scale.set(nextTransform.k); stage.position.set(nextTransform.x, nextTransform.y)
       ;(canvas as HTMLCanvasElement & { __zoom?: ZoomTransform }).__zoom = nextTransform
       const { id: focusTarget, neighbors: focusNeighbors } = activeInfo()
-      for (const item of nodeRenderData) item.labelAlpha = computeLabelAlpha(item, focusTarget, focusNeighbors)
+      for (const item of nodeRenderData) {
+        item.labelAlpha = computeLabelAlpha(item, focusTarget, focusNeighbors)
+        syncNodeLabelText(item, item.node.id === focusTarget)
+      }
     }
     if (playback) {
       geometryVersion++
@@ -314,12 +335,11 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       gfx.visible = label.visible = visibleNodeIds.has(node.id)
       if (!gfx.visible) continue
       const x = (node.x ?? 0) + size.width / 2, y = (node.y ?? 0) + size.height / 2
-      const radius = node.radius * settings.nodeScale
       const active = node.id === id || node.id === selectedId
       const isLive = liveNodeIds.has(node.id)
-      const drawRadius = node.id === id ? radius * 1.12 : radius
+      const drawRadius = visualRadius(node, node.id === id)
       const nodeColor = active ? palette.active : isLive ? palette.node : palette.nodeMuted
-      if (item.drawnRadius !== drawRadius || item.drawnColor !== nodeColor) {
+      if (Math.abs(item.drawnRadius - drawRadius) > 0.01 || item.drawnColor !== nodeColor) {
         gfx.clear()
         gfx.circle(0, 0, drawRadius).fill({ color: nodeColor })
         item.drawnRadius = drawRadius
@@ -331,8 +351,11 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
         gfx.hitArea = new Circle(0, 0, hitRadius)
         item.hitRadius = hitRadius
       }
+      const fontScale = transform.k < 1
+        ? 0.85 + 0.15 * Math.max(0, transform.k)
+        : 1 + Math.min(0.12, (transform.k - 1) * 0.04)
       label.position.set(x, y + drawRadius + 4.5 / transform.k)
-      label.scale.set((node.id === id ? 1.08 : 1) / transform.k)
+      label.scale.set(((node.id === id ? 1.08 : 1) * fontScale) / transform.k)
       label.alpha = item.labelAlpha
       const nextNodeFill = id && neighbors.has(node.id) ? palette.foreground : palette.text
       if (label.style.fill !== nextNodeFill) label.style.fill = nextNodeFill
@@ -383,7 +406,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
           if (settings.showArrows && link.source !== link.target && item.alpha > 0.18 && !drawnDirections.has(dirKey)) {
             drawnDirections.add(dirKey)
             const dx = bx - ax, dy = by - ay
-            const targetRadius = link.target.radius * settings.nodeScale + 3.5 / transform.k
+            const targetRadius = visualRadius(link.target, link.target.id === id) + 3.5 / transform.k
             if (worldDist > targetRadius + 8 / transform.k) {
               const ux = dx / worldDist, uy = dy / worldDist
               const tipX = bx - ux * targetRadius, tipY = by - uy * targetRadius
@@ -396,22 +419,22 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
             }
           }
 
-          // 关系谓词按缩放比例平滑淡入，并按屏幕边长防重叠；聚焦边更早显现。
-          const screenDist = link.source === link.target ? 120 : worldDist * transform.k
-          const spaceFade = Math.max(0, Math.min(1, (screenDist - 68) / 47))
-          let relFade = 0
-          if (settings.showRelations) {
-            relFade = Math.max(0, Math.min(1, (transform.k - 0.55) / 0.35)) * (active ? 1 : spaceFade)
-          } else if (active) {
-            relFade = Math.max(0, Math.min(0.92, (transform.k - 0.85) / 0.4)) * spaceFade
-          } else if (!id) {
-            relFade = Math.max(0, Math.min(0.7, (transform.k - 1.25) / 0.6)) * spaceFade
-          }
-          const labelAlpha = relFade * (active ? 1 : Math.min(1, item.alpha * 2.2))
+          // 关闭关系标签时彻底隐藏；开启后按缩放比例与边长平滑淡入（总览不挤作一团，放大后一并显现）。
           label.visible = false
-          if (labelAlpha > 0.03 && !seenPredicates.has(link.record.predicate)) {
-            seenPredicates.add(link.record.predicate)
-            labelSlots.push({ item, text: link.record.predicate, alpha: labelAlpha, active })
+          if (settings.showRelations) {
+            const screenDist = link.source === link.target ? 120 : worldDist * transform.k
+            const spaceFade = Math.max(0, Math.min(1, (screenDist - 68) / 47))
+            let relFade = 0
+            if (active) {
+              relFade = Math.max(0, Math.min(0.95, (transform.k - 0.65) / 0.45)) * spaceFade
+            } else if (!id) {
+              relFade = Math.max(0, Math.min(0.8, (transform.k - 1.25) / 0.6)) * spaceFade
+            }
+            const labelAlpha = relFade * (active ? 1 : Math.min(1, item.alpha * 2.2))
+            if (labelAlpha > 0.03 && !seenPredicates.has(link.record.predicate)) {
+              seenPredicates.add(link.record.predicate)
+              labelSlots.push({ item, text: link.record.predicate, alpha: labelAlpha, active })
+            }
           }
         }
 
@@ -566,7 +589,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       return
     }
     if (saved && saved.signature === graphViewSignature(next, settings) && saved.nodes.length === model.nodes.length && saved.width > 0 && saved.height > 0 &&
-      [saved.width, saved.height, saved.transform.k, saved.transform.x, saved.transform.y].every(Number.isFinite) && saved.transform.k >= 0.2 && saved.transform.k <= 4) {
+      [saved.width, saved.height, saved.transform.k, saved.transform.x, saved.transform.y].every(Number.isFinite) && saved.transform.k >= MIN_ZOOM && saved.transform.k <= MAX_ZOOM) {
       const positions = new Map(saved.nodes.map(node => [node.id, node]))
       if (model.nodes.every(node => { const position = positions.get(node.id); return position && Number.isFinite(position.x) && Number.isFinite(position.y) })) {
         for (const node of model.nodes) {
@@ -609,7 +632,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       if (distance < nearest) { node = candidate; nearest = distance }
     }
     return node && Math.hypot((node.x ?? 0) + size.width / 2 - world[0], (node.y ?? 0) + size.height / 2 - world[1]) <=
-      Math.max(node.radius * settings.nodeScale, 10 / transform.k) ? node : undefined
+      Math.max(visualRadius(node), 10 / transform.k) ? node : undefined
   }
 
   let dragOrigin: { x: number; y: number; dx: number; dy: number } | null = null
@@ -623,6 +646,10 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       const node = event.subject
       node.fx = node.x; node.fy = node.y
       dragOrigin = { x: node.x ?? 0, y: node.y ?? 0, dx: 0, dy: 0 }
+      if (hoveredId !== node.id) {
+        hoveredId = node.id
+        updateAppearance()
+      }
       syncCursor()
       if (!preference.matches) simulation.alphaTarget(0.3).restart()
     })
@@ -640,14 +667,21 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       event.subject.fx = null; event.subject.fy = null
       dragging = false
       if (dragOrigin && Math.hypot(dragOrigin.dx, dragOrigin.dy) <= 4) options.onSelect(event.subject.id)
-      dragOrigin = null; hoveredId = null
+      dragOrigin = null
+      const pointer = event.sourceEvent as { clientX?: number; clientY?: number } | undefined
+      if (pointer && typeof pointer.clientX === 'number' && typeof pointer.clientY === 'number') {
+        const bounds = canvas.getBoundingClientRect()
+        hoveredId = pickNode(pointer.clientX - bounds.left, pointer.clientY - bounds.top)?.id ?? null
+      } else {
+        hoveredId = null
+      }
       syncCursor()
       updateAppearance()
     }))
 
   const zoomBehavior = zoom<HTMLCanvasElement, unknown>()
     .extent(() => [[0, 0], [size.width, size.height]])
-    .scaleExtent([0.2, 4])
+    .scaleExtent([MIN_ZOOM, MAX_ZOOM])
     .on('zoom', ({ transform: next }: { transform: ZoomTransform }) => {
       smoothCamera = null
       const scaleChanged = next.k !== transform.k
@@ -655,7 +689,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       stage.scale.set(next.k); stage.position.set(next.x, next.y)
       if (scaleChanged) {
         for (const item of nodeRenderData) {
-          const hitRadius = Math.max(item.node.radius * settings.nodeScale, 10 / next.k)
+          const hitRadius = Math.max(visualRadius(item.node, item.node.id === hoveredId), 10 / next.k)
           item.gfx.hitArea = new Circle(0, 0, hitRadius)
           item.hitRadius = hitRadius
         }
@@ -675,7 +709,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
     const clamped = Math.max(-240, Math.min(240, delta))
     const factor = Math.pow(2, -clamped * (event.ctrlKey ? 0.012 : 0.0042))
     const base = smoothCamera ?? { k: transform.k, x: transform.x, y: transform.y }
-    const nextK = Math.max(0.2, Math.min(4, base.k * factor))
+    const nextK = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, base.k * factor))
     const wx = (sx - base.x) / base.k
     const wy = (sy - base.y) / base.k
     smoothCamera = { k: nextK, x: sx - wx * nextK, y: sy - wy * nextK }
@@ -872,7 +906,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       if (zoomOptions?.smooth && !preference.matches) {
         stopEntrance()
         const base = smoothCamera ?? { k: transform.k, x: transform.x, y: transform.y }
-        const nextK = Math.max(0.2, Math.min(4, base.k * factor))
+        const nextK = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, base.k * factor))
         const cx = size.width / 2, cy = size.height / 2
         const wx = (cx - base.x) / base.k, wy = (cy - base.y) / base.k
         smoothCamera = { k: nextK, x: cx - wx * nextK, y: cy - wy * nextK }

@@ -21,8 +21,8 @@ type Page = keyof SpacePreferences
 type Field<P extends Page> = keyof SpacePreferences[P]
 const STORAGE_KEY = 'mnemotrace.console.preferences'
 const STABLE_SCOPE = /^space-[a-f0-9]{64}$/
-const ranges = { nodeScale: [0.6, 1.8], lineWidth: [0.4, 1.6], repelForce: [0.1, 2.5],
-  centerForce: [0, 1], linkDistance: [10, 160], linkForce: [0.1, 1], opacityScale: [1, 6] } as const
+const ranges = { nodeScale: [0.6, 1.8], lineWidth: [0.4, 1.6], repelForce: [0.1, 4],
+  centerForce: [0, 1], linkDistance: [10, 300], linkForce: [0.1, 1], textFadeThreshold: [-3, 3] } as const
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}

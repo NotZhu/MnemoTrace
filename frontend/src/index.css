@@ -491,12 +491,11 @@
   [role='switch'][aria-checked='true'].graph-setting-switch:active .switch-thumb { transform: translateX(12px); }
 
   .graph-reset-link {
-    @apply -mr-1 -mb-0.5 mt-1.5 self-end rounded-md px-2 py-1 text-xs transition-colors;
+    @apply bg-transparent px-1 py-0.5 text-xs transition-colors;
     color: rgb(var(--memory-muted));
   }
   .graph-reset-link:hover {
     color: rgb(var(--memory-text));
-    background: rgb(var(--memory-selected) / 70%);
   }
 
   .graph-minimap {

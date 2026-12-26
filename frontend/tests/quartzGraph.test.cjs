@@ -10,7 +10,7 @@ const compiled = esbuild.buildSync({
 const mod = {exports: {}}
 vm.runInNewContext(compiled, {module: mod, exports: mod.exports, setTimeout, clearTimeout, setInterval, clearInterval, performance})
 const {createQuartzModel, createQuartzSimulation, configureQuartzForces} = mod.exports
-const settings = {nodeScale: 1, lineWidth: 0.8, repelForce: 0.5, centerForce: 0.2, linkDistance: 30, linkForce: 0.6, opacityScale: 3, showRelations: false}
+const settings = {nodeScale: 1, lineWidth: 0.8, repelForce: 0.5, centerForce: 0.2, linkDistance: 30, linkForce: 0.6, textFadeThreshold: 0, showRelations: false}
 const node = id => ({id, name: `合成实体 ${id}`, type: 'entity'})
 const edge = (source, target, live = true) => ({source, target, live, predicate: 'related_to', fact_text: '合成事实'})
 
@@ -83,7 +83,7 @@ test('使用 Quartz 的 D3 受力配置，支持参数调整', () => {
   assert.equal(simulation.force('link').strength()(model.forceLinks[0]), 0.3)
   assert.equal(simulation.force('radial'), undefined)
   assert.ok(Math.abs(simulation.force('y').strength()(model.nodes[0]) - 0.04) < 1e-10)
-  assert.equal(simulation.force('collide').radius()(model.nodes[0]), model.nodes[0].radius * 1.5)
+  assert.equal(simulation.force('collide').radius()(model.nodes[0]), model.nodes[0].radius * 1.5 + 8)
   simulation.stop()
 })
 

@@ -47,7 +47,7 @@ function setup() {
   }
   let graphSettings = {
     nodeScale: 1.4, lineWidth: 0.8, repelForce: 1, centerForce: 0.2,
-    linkDistance: 110, linkForce: 0.6, showArrows: true, showRelations: false, opacityScale: 3,
+    linkDistance: 110, linkForce: 0.6, showArrows: true, showRelations: false, textFadeThreshold: 0,
   }
   const usePreferences = selector => selector({graph: graphSettings})
   usePreferences.getState = () => ({

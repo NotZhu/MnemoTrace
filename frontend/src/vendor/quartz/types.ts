@@ -9,12 +9,12 @@ export interface QuartzGraphSettings {
   linkForce: number
   showArrows: boolean
   showRelations: boolean
-  opacityScale: number
+  textFadeThreshold: number
 }
 
 export const DEFAULT_QUARTZ_SETTINGS: QuartzGraphSettings = {
   nodeScale: 1.4, lineWidth: 0.8, repelForce: 1, centerForce: 0.2,
-  linkDistance: 110, linkForce: 0.6, showArrows: false, showRelations: false, opacityScale: 3,
+  linkDistance: 110, linkForce: 0.6, showArrows: false, showRelations: false, textFadeThreshold: 0,
 }
 
 export interface QuartzGraphView {

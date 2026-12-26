@@ -41,6 +41,8 @@ export function createQuartzModel(data: GraphData, previous: QuartzNode[] = []):
   return { nodes, links, forceLinks }
 }
 
+const NODE_COLLIDE_PADDING = 8
+
 export function configureQuartzForces(simulation: Simulation<QuartzNode, QuartzLink>, model: QuartzModel,
   settings: QuartzGraphSettings) {
   simulation
@@ -50,7 +52,8 @@ export function configureQuartzForces(simulation: Simulation<QuartzNode, QuartzL
     .force('x', forceX<QuartzNode>(0).strength(settings.centerForce * 0.1))
     .force('y', forceY<QuartzNode>(0).strength(settings.centerForce * 0.1))
     .force('link', forceLink<QuartzNode, QuartzLink>(model.forceLinks).distance(settings.linkDistance).strength(settings.linkForce))
-    .force('collide', forceCollide<QuartzNode>((node) => node.radius * settings.nodeScale).iterations(3))
+    // 为节点保留轻微碰撞呼吸间距，避免密集星型图外圈圆点紧贴重叠。
+    .force('collide', forceCollide<QuartzNode>((node) => node.radius * settings.nodeScale + NODE_COLLIDE_PADDING).iterations(3))
 }
 
 export function createQuartzSimulation(model: QuartzModel, settings: QuartzGraphSettings) {
