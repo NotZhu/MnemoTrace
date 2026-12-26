@@ -447,3 +447,36 @@ test('空间设置页面支持行内重命名、策略即时保存、清空重�
   s.results.useCurrentSpace = { ...savedSpace, data: { ...savedSpace.data, space_id: 'f'.repeat(32), name: '默认空间' } }
   assert.ok(s.find((n) => n.type === 'SpacePicker'))
 })
+
+test('附带原文滑块上限及填充比例随返回条数更新，检索说明不显示范围', () => {
+  const s = setupPage('SpaceSettings')
+  const topK = () => s.find(n => n.type === 'input' && n.props['aria-label'] === '返回证据条数')
+  const sourceTopK = () => s.find(n => n.type === 'input' && n.props.type === 'range' && n.props.min === 0)
+  assert.equal(sourceTopK().props.max, 15)
+  assert.ok(s.nodes().some(n => n.type === 'p' && s.textOf(n) === '每次检索最多返回的记忆证据条数。'))
+  assert.ok(s.nodes().some(n => n.type === 'p' && s.textOf(n) === '为排名靠前的记忆证据附带来源原文。'))
+  sourceTopK().props.onChange({ target: { value: '5' } })
+  topK().props.onChange({ target: { value: '10' } })
+  assert.equal(sourceTopK().props.max, 10)
+  assert.equal(sourceTopK().props.value, 5)
+  assert.equal(sourceTopK().props.style['--slider-pct'], '50.0%')
+  assert.ok(s.nodes().some(n => n.type === 'p' && s.textOf(n) === '为排名靠前的记忆证据附带来源原文。'))
+})
+
+test('检索设置恢复默认按钮始终保留布局占位，默认时隐藏且不可操作', () => {
+  const s = setupPage('SpaceSettings')
+  const reset = () => s.find(n => n.type === 'button' && s.textOf(n) === '恢复默认')
+  const topK = () => s.find(n => n.type === 'input' && n.props['aria-label'] === '返回证据条数')
+  const hidden = reset()
+  assert.ok(hidden.props.className.split(' ').includes('invisible'))
+  assert.equal(hidden.props.disabled, true)
+
+  topK().props.onChange({ target: { value: '29' } })
+  const visible = reset()
+  assert.deepEqual(visible.props.className.split(' ').filter(Boolean), hidden.props.className.split(' ').filter(name => name !== 'invisible'))
+  assert.equal(visible.props.disabled, false)
+  visible.props.onClick()
+  assert.equal(topK().props.value, 15)
+  assert.ok(reset().props.className.split(' ').includes('invisible'))
+  assert.equal(reset().props.disabled, true)
+})

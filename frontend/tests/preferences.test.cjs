@@ -177,6 +177,22 @@ test('问答返回条数非法输入使用当前默认值并保持其他设置�
   assert.equal(reloaded.state().spaces[scope].ask.topK,50)
 })
 
+test('附带原文的证据条数在恢复和修改偏好时均受返回条数限制',()=>{
+  const credential='synthetic-source-limit',scope=load().login(credential)
+  const s=load({version:1,state:{spaces:{[scope]:{ask:{topK:15,sourceTopK:30}}}}})
+  s.login(credential)
+  assert.equal(s.state().spaces[scope].ask.sourceTopK,15)
+  s.state().setSpace('ask','topK',5)
+  assert.equal(s.state().spaces[scope].ask.sourceTopK,5)
+  assert.equal(savedState(s).spaces[scope].ask.sourceTopK,5)
+  s.state().setSpace('ask','topK',10)
+  assert.equal(s.state().spaces[scope].ask.sourceTopK,5)
+  s.state().setSpace('ask','sourceTopK',12)
+  assert.equal(s.state().spaces[scope].ask.sourceTopK,10)
+  s.state().setSpace('ask','sourceTopK',0)
+  assert.equal(savedState(s).spaces[scope].ask.sourceTopK,0)
+})
+
 test('存储不可用时仍能修改内存中的偏好',async()=>{
   const s=load(undefined,{unavailable:true})
   const scope=await s.login('synthetic-unavailable')

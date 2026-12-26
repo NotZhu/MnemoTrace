@@ -434,15 +434,14 @@ function RetrievalSettingsSection() {
         <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
           {t.ask.settingsLabel}
         </h3>
-        {hasCustomSettings && (
-          <button
-            type="button"
-            onClick={resetSettings}
-            className="rounded-md px-2 py-0.5 text-xs font-medium text-brand-cyan transition-colors hover:bg-selected/60 hover:text-foreground"
-          >
-            {t.ask.resetSettings}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={resetSettings}
+          disabled={!hasCustomSettings}
+          className={`rounded-md bg-transparent px-2 py-0.5 text-xs font-medium text-brand-cyan transition-colors hover:text-foreground ${hasCustomSettings ? '' : 'invisible'}`}
+        >
+          {t.ask.resetSettings}
+        </button>
       </div>
 
       <div className="divide-y divide-line/35">
@@ -483,11 +482,11 @@ function RetrievalSettingsSection() {
             <input
               type="range"
               min={0}
-              max={100}
+              max={topK}
               step={1}
               value={sourceTopK}
               aria-label={t.ask.sourceTopKLabel}
-              style={{ '--slider-pct': `${sourceTopK}%` } as CSSProperties}
+              style={{ '--slider-pct': `${((sourceTopK / topK) * 100).toFixed(1)}%` } as CSSProperties}
               onChange={(e) => setSourceTopK(Number(e.target.value))}
               className="range-slider w-[124px]"
             />

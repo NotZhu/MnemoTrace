@@ -46,12 +46,14 @@ function validateGraphSettings(value: unknown): QuartzGraphSettings {
 }
 function validateSpace(value: unknown): SpacePreferences {
   const input = record(value), ask = record(input.ask)
+  const topK = Number.isInteger(ask.topK)
+    ? number(ask.topK, 1, 100, DEFAULT_SPACE_PREFERENCES.ask.topK)
+    : DEFAULT_SPACE_PREFERENCES.ask.topK
+  const sourceTopK = Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0
   return {
     ask: {
-      topK: Number.isInteger(ask.topK)
-        ? number(ask.topK, 1, 100, DEFAULT_SPACE_PREFERENCES.ask.topK)
-        : DEFAULT_SPACE_PREFERENCES.ask.topK,
-      sourceTopK: Number.isInteger(ask.sourceTopK) ? number(ask.sourceTopK, 0, 100, 0) : 0,
+      topK,
+      sourceTopK: Math.min(sourceTopK, topK),
       preferRecent: boolean(ask.preferRecent, false),
       graphEnabled: boolean(ask.graphEnabled, false),
     },
