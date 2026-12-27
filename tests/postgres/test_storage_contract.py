@@ -14,6 +14,7 @@ from mnemotrace.domain.entity import Entity, EntityType
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
 from mnemotrace.ports.queries import FactFilter, FactQuery, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SpaceUnavailable, Storage
@@ -162,10 +163,16 @@ def test_save_facts_rejects_cutoff_triggers_on_unchanged_facts(
     async def exercise() -> None:
         scope = space()
         subject = Entity(scope.id, "星河项目")
-        old = replace(fact(subject, "old"), valid_at=10.0)
-        cause = replace(fact(subject, "cause"), valid_at=20.0)
-        closed = replace(old, invalid_at=20.0, expired_at=30.0)
-        trigger = CutoffTrigger(cause.id, 20.0, ())
+        old = replace(
+            fact(subject, "old"), valid_at=TemporalValue(10.0, TimePrecision.SECOND)
+        )
+        cause = replace(
+            fact(subject, "cause"), valid_at=TemporalValue(20.0, TimePrecision.SECOND)
+        )
+        closed = replace(
+            old, invalid_at=TemporalValue(20.0, TimePrecision.SECOND), expired_at=30.0
+        )
+        trigger = CutoffTrigger(cause.id, TemporalValue(20.0, TimePrecision.SECOND), ())
         triggers = {old.id: (trigger,)}
         async with _storage(scope, storage_database) as storage:
             async with storage.session(scope.id, write=True) as writer:
@@ -254,7 +261,10 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
         scope = space()
         subject = Entity(scope.id, "星河项目")
         other = Entity(scope.id, "云海项目")
-        original = replace(fact(subject, "original"), valid_at=20.0)
+        original = replace(
+            fact(subject, "original"),
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+        )
         incoming = replace(original, id=FactId("incoming"))
         async with _storage(scope, storage_database) as storage:
             async with storage.session(scope.id, write=True) as writer:
@@ -263,12 +273,21 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
                 with pytest.raises(ValueError):
                     await writer.save_facts(
                         (
-                            replace(original, invalid_at=25.0, expired_at=30.0),
+                            replace(
+                                original,
+                                invalid_at=TemporalValue(25.0, TimePrecision.SECOND),
+                                expired_at=30.0,
+                            ),
                             incoming,
                         ),
                         changed_at=30.0,
                         cutoff_triggers={
-                            original.id: (CutoffTrigger(FactId("missing"), 25.0),)
+                            original.id: (
+                                CutoffTrigger(
+                                    FactId("missing"),
+                                    TemporalValue(25.0, TimePrecision.SECOND),
+                                ),
+                            )
                         },
                     )
                 assert await writer.get_facts((original.id, incoming.id)) == {}
@@ -279,7 +298,9 @@ def test_save_facts_rejects_invalid_updates_before_writing_batch(
                     replace(original, predicate=Predicate("偏好")),
                     replace(original, object=LiteralValue("咖啡")),
                     replace(original, text="修改原正文"),
-                    replace(original, valid_at=21.0),
+                    replace(
+                        original, valid_at=TemporalValue(21.0, TimePrecision.SECOND)
+                    ),
                     replace(original, created_at=11.0),
                 ):
                     with pytest.raises(ValueError):
@@ -303,14 +324,28 @@ def test_fact_cutoff_can_move_in_either_direction(
     async def exercise() -> None:
         scope = space()
         subject = Entity(scope.id, "星河项目")
-        original = replace(fact(subject, "original"), valid_at=20.0)
-        closed = replace(original, invalid_at=50.0, expired_at=60.0)
-        shortened = replace(
-            closed, invalid_at=40.0, labels=(Label("food"),), sensitive=True
+        original = replace(
+            fact(subject, "original"),
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
         )
-        extended = replace(shortened, invalid_at=45.0)
-        cause = replace(fact(subject, "cause"), valid_at=45.0)
-        trigger = CutoffTrigger(cause.id, 45.0)
+        closed = replace(
+            original,
+            invalid_at=TemporalValue(50.0, TimePrecision.SECOND),
+            expired_at=60.0,
+        )
+        shortened = replace(
+            closed,
+            invalid_at=TemporalValue(40.0, TimePrecision.SECOND),
+            labels=(Label("food"),),
+            sensitive=True,
+        )
+        extended = replace(
+            shortened, invalid_at=TemporalValue(45.0, TimePrecision.SECOND)
+        )
+        cause = replace(
+            fact(subject, "cause"), valid_at=TemporalValue(45.0, TimePrecision.SECOND)
+        )
+        trigger = CutoffTrigger(cause.id, TemporalValue(45.0, TimePrecision.SECOND))
         async with _storage(scope, storage_database) as storage:
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
@@ -342,7 +377,9 @@ def test_fact_cutoff_can_move_in_either_direction(
                 timeline = TimelineQuery(exclude_sensitive=False)
                 (entry,) = await reader.query_timeline(timeline)
                 assert (entry.fact, entry.superseded) == (cause, (extended,))
-            unattributed = replace(extended, invalid_at=35.0)
+            unattributed = replace(
+                extended, invalid_at=TemporalValue(35.0, TimePrecision.SECOND)
+            )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts((unattributed,), changed_at=90.0)
             async with storage.session(scope.id) as reader:
@@ -361,16 +398,32 @@ def test_timeline_uses_current_cutoff_attribution(
     async def exercise() -> None:
         scope = space()
         subject = Entity(scope.id, "办公地点")
-        old = replace(fact(subject, "old"), valid_at=10.0)
-        previous = replace(fact(subject, "previous"), valid_at=40.0)
-        intermediate = replace(fact(subject, "intermediate"), valid_at=30.0)
-        current = replace(fact(subject, "current"), valid_at=20.0)
-        closed = replace(old, invalid_at=40.0, expired_at=40.0)
-        corrected = replace(closed, invalid_at=20.0)
-        first_trigger = CutoffTrigger(previous.id, 40.0)
+        old = replace(
+            fact(subject, "old"), valid_at=TemporalValue(10.0, TimePrecision.SECOND)
+        )
+        previous = replace(
+            fact(subject, "previous"),
+            valid_at=TemporalValue(40.0, TimePrecision.SECOND),
+        )
+        intermediate = replace(
+            fact(subject, "intermediate"),
+            valid_at=TemporalValue(30.0, TimePrecision.SECOND),
+        )
+        current = replace(
+            fact(subject, "current"), valid_at=TemporalValue(20.0, TimePrecision.SECOND)
+        )
+        closed = replace(
+            old, invalid_at=TemporalValue(40.0, TimePrecision.SECOND), expired_at=40.0
+        )
+        corrected = replace(
+            closed, invalid_at=TemporalValue(20.0, TimePrecision.SECOND)
+        )
+        first_trigger = CutoffTrigger(
+            previous.id, TemporalValue(40.0, TimePrecision.SECOND)
+        )
         final_triggers = (
-            CutoffTrigger(intermediate.id, 30.0),
-            CutoffTrigger(current.id, 20.0),
+            CutoffTrigger(intermediate.id, TemporalValue(30.0, TimePrecision.SECOND)),
+            CutoffTrigger(current.id, TemporalValue(20.0, TimePrecision.SECOND)),
         )
         async with _storage(scope, storage_database) as storage:
             async with storage.session(scope.id, write=True) as writer:
@@ -451,11 +504,18 @@ def test_timeline_returns_all_history_beyond_32_facts(
         scope = space()
         subject = Entity(scope.id, "项目状态")
         versions = tuple(
-            replace(fact(subject, f"version-{version}"), valid_at=float(version))
+            replace(
+                fact(subject, f"version-{version}"),
+                valid_at=TemporalValue(float(version), TimePrecision.SECOND),
+            )
             for version in range(1, 34)
         )
         cutoffs = {
-            old.id: (CutoffTrigger(successor.id, float(version)),)
+            old.id: (
+                CutoffTrigger(
+                    successor.id, TemporalValue(float(version), TimePrecision.SECOND)
+                ),
+            )
             for version, (old, successor) in enumerate(pairwise(versions), start=2)
         }
         closed = tuple(

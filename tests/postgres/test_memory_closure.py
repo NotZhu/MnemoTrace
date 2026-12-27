@@ -18,6 +18,7 @@ from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.domain.entity import EntityType
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef
 from mnemotrace.ports.queries import GraphQuery
 
@@ -74,6 +75,8 @@ class _Model(FakeLLM):
                         "value": item.object_value,
                     },
                     "text": text,
+                    "kind": "STATE",
+                    "schedule": None,
                     "valid_at": message["sent_at"],
                     "invalid_at": None,
                     "source_message_numbers": [source],
@@ -139,7 +142,7 @@ def test_cross_session_change_is_visible_at_the_effective_boundary(
             (new,) = (
                 change.after for change in second.fact_changes if change.before is None
             )
-            assert new.valid_at == 50.0
+            assert new.valid_at == TemporalValue(50.0, TimePrecision.SECOND)
             for at in (49.0, 50.0, None):
                 result = await memory.recall(
                     RecallQuery("星河项目 默认语言", top_k=5, reference_time=at)
@@ -147,7 +150,7 @@ def test_cross_session_change_is_visible_at_the_effective_boundary(
                 found = _matching(result.evidence, old, new)
                 assert set(found) == {old.id, new.id}
                 for expected, until, provenance in (
-                    (old, 50.0, first.message_ids),
+                    (old, TemporalValue(50.0, TimePrecision.SECOND), first.message_ids),
                     (new, None, second.message_ids),
                 ):
                     evidence = found[expected.id]

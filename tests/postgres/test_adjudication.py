@@ -1,6 +1,7 @@
 """验证真库候选和事实计算结果的原子保存与擦除。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,10 +10,14 @@ from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.application.adjudication import compare_facts
 from mnemotrace.application.fact_decision import FactComparison
 from mnemotrace.application.fact_lifecycle import calculate_fact_writes
-from mnemotrace.application.fact_matching import find_comparison_candidates
+from mnemotrace.application.fact_matching import (
+    build_batch_pairs,
+    find_comparison_candidates,
+)
 from mnemotrace.application.fact_preparation import prepare_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SessionId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.storage import CutoffTrigger
 
@@ -179,26 +184,40 @@ def test_write_candidates_match_each_interval_and_vector_threshold(
                 replace(
                     fixture,
                     id=FactId("past"),
-                    valid_at=5.0,
-                    invalid_at=10.0,
+                    valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+                    invalid_at=TemporalValue(10.0, TimePrecision.SECOND),
                     expired_at=40.0,
                 ),
                 replace(
                     fixture,
                     id=FactId("unknown-start"),
-                    invalid_at=15.0,
+                    invalid_at=TemporalValue(15.0, TimePrecision.SECOND),
                     expired_at=40.0,
                 ),
                 replace(
                     fixture,
                     id=FactId("gap"),
-                    valid_at=20.0,
-                    invalid_at=30.0,
+                    valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+                    invalid_at=TemporalValue(30.0, TimePrecision.SECOND),
                     expired_at=40.0,
                 ),
-                replace(fixture, id=FactId("future"), text="语义近邻", valid_at=35.0),
-                replace(fixture, id=FactId("weak"), text="向量弱相关", valid_at=35.0),
-                replace(fixture, id=FactId("spans"), valid_at=6.0),
+                replace(
+                    fixture,
+                    id=FactId("future"),
+                    text="语义近邻",
+                    valid_at=TemporalValue(35.0, TimePrecision.SECOND),
+                ),
+                replace(
+                    fixture,
+                    id=FactId("weak"),
+                    text="向量弱相关",
+                    valid_at=TemporalValue(35.0, TimePrecision.SECOND),
+                ),
+                replace(
+                    fixture,
+                    id=FactId("spans"),
+                    valid_at=TemporalValue(6.0, TimePrecision.SECOND),
+                ),
             )
             embedder = FakeEmbedder()
             prepared = await prepare_facts(
@@ -283,12 +302,16 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 fact(user, "z-overlapping", text="星河项目使用中文"),
                 predicate=Predicate("reply_language"),
                 object=LiteralValue("中文"),
-                valid_at=10.0,
-                invalid_at=40.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
+                invalid_at=TemporalValue(40.0, TimePrecision.SECOND),
                 expired_at=80.0,
             )
             disjoint = tuple(
-                replace(overlapping, id=FactId(f"earlier-{index:02}"), invalid_at=30.0)
+                replace(
+                    overlapping,
+                    id=FactId(f"earlier-{index:02}"),
+                    invalid_at=TemporalValue(30.0, TimePrecision.SECOND),
+                )
                 for index in range(10)
             )
             lexical_only = replace(
@@ -298,12 +321,13 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
                 valid_at=None,
             )
             vector_only = replace(
-                fact(user, "later-overlapping", text="发布告示语种另定"), valid_at=120.0
+                fact(user, "later-overlapping", text="发布告示语种另定"),
+                valid_at=TemporalValue(120.0, TimePrecision.SECOND),
             )
             later_disjoint = replace(
                 overlapping,
                 id=FactId("later-disjoint"),
-                valid_at=150.0,
+                valid_at=TemporalValue(150.0, TimePrecision.SECOND),
                 invalid_at=None,
                 expired_at=None,
             )
@@ -355,6 +379,7 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
             result = calculate_fact_writes(
                 new,
                 comparisons,
+                timezone=UTC,
                 existing_facts=candidates.existing_facts,
                 changed_at=100.0,
             )
@@ -368,9 +393,13 @@ def test_write_candidates_exclude_disjoint_intervals_before_ranking(
             updated = next(
                 change for change in changes if change.after.id == overlapping.id
             )
-            assert updated.after.invalid_at == 30.0
+            assert updated.after.invalid_at == TemporalValue(30.0, TimePrecision.SECOND)
             assert updated.cutoff_triggers == (
-                CutoffTrigger(new[0].fact.id, 30.0, (source.id,)),
+                CutoffTrigger(
+                    new[0].fact.id,
+                    TemporalValue(30.0, TimePrecision.SECOND),
+                    (source.id,),
+                ),
             )
 
     run(exercise())
@@ -425,6 +454,7 @@ def test_duplicate_evidence_raises_sensitivity_in_storage(
                         FactComparison((item.fact.id, seed.fact.id), "duplicate")
                         for item in (sensitive, ordinary)
                     ),
+                    timezone=UTC,
                     existing_facts={seed.fact.id: seed.fact},
                     changed_at=21.0,
                 )
@@ -455,7 +485,7 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
             user = Entity.user(scope.id)
             old = replace(
                 fact(user, "manual", text="从 20 秒起默认用英文"),
-                valid_at=20.0,
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 predicate=Predicate("default_language"),
                 object=LiteralValue("英文"),
             )
@@ -499,6 +529,7 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
                         FactComparison((duplicate.id, old.id), "duplicate"),
                         FactComparison((successor.id, old.id), "conflict"),
                     ),
+                    timezone=UTC,
                     existing_facts={old.id: old},
                     changed_at=100.0,
                 )
@@ -510,9 +541,13 @@ def test_supplemental_evidence_preserves_source_free_cutoff_attribution(
                 )
                 history = {change.after.id: change for change in changes}
                 assert history[old.id].after.provenance == (support.id,)
-                assert history[old.id].after.invalid_at == 40.0
+                assert history[old.id].after.invalid_at == TemporalValue(
+                    40.0, TimePrecision.SECOND
+                )
                 assert history[backfill.id].cutoff_triggers == (
-                    CutoffTrigger(old.id, 20.0, ()),
+                    CutoffTrigger(
+                        old.id, TemporalValue(20.0, TimePrecision.SECOND), ()
+                    ),
                 )
 
     run(exercise())
@@ -607,6 +642,7 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                 result = calculate_fact_writes(
                     new,
                     comparisons,
+                    timezone=UTC,
                     existing_facts=candidates.existing_facts,
                     changed_at=61.0,
                 )
@@ -628,10 +664,22 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                 updated = next(
                     change for change in changes if change.after.id == seed.fact.id
                 )
-                assert updated.before == seed.fact and updated.after.invalid_at == 20.0
+                assert (
+                    updated.before == seed.fact
+                    and updated.after.invalid_at
+                    == TemporalValue(20.0, TimePrecision.SECOND)
+                )
                 assert updated.cutoff_triggers == (
-                    CutoffTrigger(new[0].fact.id, 40.0, (later.id,)),
-                    CutoffTrigger(new[1].fact.id, 20.0, (sooner.id,)),
+                    CutoffTrigger(
+                        new[0].fact.id,
+                        TemporalValue(40.0, TimePrecision.SECOND),
+                        (later.id,),
+                    ),
+                    CutoffTrigger(
+                        new[1].fact.id,
+                        TemporalValue(20.0, TimePrecision.SECOND),
+                        (sooner.id,),
+                    ),
                 )
                 assert await writer.get_fact(new[1].fact.id) == replace(
                     new[1].fact, provenance=(sooner.id, corroboration.id)
@@ -643,5 +691,57 @@ def test_calculated_cutoffs_persist_evidence_and_erase_audit(
                 )
                 remaining = await writer.list_fact_changes(seed.fact.id)
                 assert len(remaining) == 1 and remaining[0].before is None
+
+    run(exercise())
+
+
+def test_month_end_excludes_touching_and_later_days_from_both_routes(
+    database: PgDatabase,
+) -> None:
+    """十月精度的截止取月初，预筛不按整月扩展。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            scope = space()
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            user = Entity.user(scope.id)
+            embedder = FakeEmbedder()
+            october = TemporalValue(
+                datetime(2026, 10, 1, tzinfo=UTC).timestamp(), TimePrecision.MONTH
+            )
+            old = replace(fact(user, "past"), invalid_at=october, expired_at=40.0)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(user)
+                await writer.save_facts((old,), changed_at=40.0)
+                await writer.upsert_vectors(
+                    ((old.id, (1.0, 1.0)),), embedding_space=embedder.embedding_space
+                )
+            async with storage.session(scope.id) as reader:
+                for day in (1, 15):
+                    before, after = await prepare_facts(
+                        (
+                            replace(
+                                candidate("before", text=old.text), invalid_at=october
+                            ),
+                            replace(
+                                candidate("after", text=old.text),
+                                valid_at=TemporalValue(
+                                    datetime(2026, 10, day, tzinfo=UTC).timestamp(),
+                                    TimePrecision.DAY,
+                                ),
+                            ),
+                        ),
+                        space_id=scope.id,
+                        embedder=embedder,
+                        ids=FakeIdGenerator(),
+                        received_at=40.0,
+                    )
+                    assert build_batch_pairs((before, after)) == ((), ())
+                    found = await find_comparison_candidates(
+                        reader, (after,), embedding_space=embedder.embedding_space
+                    )
+                    assert not found.pairs
+                    assert not found.existing_facts
 
     run(exercise())

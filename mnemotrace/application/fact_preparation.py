@@ -62,6 +62,8 @@ async def prepare_facts(
             predicate=item.predicate,
             object=object_value,
             text=item.text,
+            kind=item.kind,
+            schedule=item.schedule,
             valid_at=item.valid_at,
             invalid_at=item.invalid_at,
             created_at=received_at,

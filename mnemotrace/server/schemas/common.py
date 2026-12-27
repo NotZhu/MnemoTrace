@@ -3,7 +3,6 @@
 import re
 from datetime import UTC, datetime
 from typing import Annotated
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
@@ -17,6 +16,7 @@ from pydantic import (
 
 from ...domain._validation import require_nonblank, timestamp
 from ...domain.errors import DomainError
+from ...domain.space import validate_timezone
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -47,17 +47,8 @@ def _normalize_utc(value: datetime) -> datetime:
     return utc_value
 
 
-def _validate_iana_timezone(value: str) -> str:
-    _nonblank_text(value)
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError("须为有效的 IANA 时区名") from exc
-    return value
-
-
 NonblankText = Annotated[str, AfterValidator(_nonblank_text)]
-IanaTimezone = Annotated[str, AfterValidator(_validate_iana_timezone)]
+IanaTimezone = Annotated[str, AfterValidator(validate_timezone)]
 SessionKey = Annotated[
     str, StringConstraints(strict=True, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 ]

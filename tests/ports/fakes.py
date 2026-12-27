@@ -69,11 +69,11 @@ def _matches_time(fact: Fact, filters: FactFilter, at: float | None) -> bool:
     if (
         filters.overlap_start is not None
         and fact.invalid_at is not None
-        and fact.invalid_at <= filters.overlap_start
+        and fact.invalid_at.value <= filters.overlap_start
     ) or (
         filters.overlap_end is not None
         and fact.valid_at is not None
-        and fact.valid_at >= filters.overlap_end
+        and fact.valid_at.value >= filters.overlap_end
     ):
         return False
     if at is None:
@@ -81,16 +81,16 @@ def _matches_time(fact: Fact, filters: FactFilter, at: float | None) -> bool:
     if filters.valid_at is not None and fact.valid_at is None:
         return False
     if filters.state == "history":
-        return fact.invalid_at is not None and fact.invalid_at <= at
-    return (fact.valid_at is None or fact.valid_at <= at) and (
-        fact.invalid_at is None or at < fact.invalid_at
+        return fact.invalid_at is not None and fact.invalid_at.value <= at
+    return (fact.valid_at is None or fact.valid_at.value <= at) and (
+        fact.invalid_at is None or at < fact.invalid_at.value
     )
 
 
 def _edge_order(fact: Fact) -> tuple[bool, float, str]:
     if fact.valid_at is None:
         return (True, 0.0, fact.id.value)
-    return (False, -fact.valid_at, fact.id.value)
+    return (False, -fact.valid_at.value, fact.id.value)
 
 
 def _rank_hits(
@@ -568,6 +568,8 @@ class FakeSpaceSession:
                     target.entity_type,
                     target.created_at,
                     fact.text,
+                    fact.kind,
+                    fact.schedule,
                     fact.valid_at,
                     fact.invalid_at,
                 )
@@ -618,17 +620,21 @@ class FakeSpaceSession:
                 for fact in visible.values()
                 if fact.valid_at is not None
                 and fact.id not in superseded
-                and (spec.since is None or fact.valid_at >= spec.since)
-                and (spec.before is None or fact.valid_at < spec.before)
+                and (spec.since is None or fact.valid_at.value >= spec.since)
+                and (spec.before is None or fact.valid_at.value < spec.before)
             ),
-            key=lambda fact: (-(fact.valid_at or 0.0), fact.id.value),
+            key=lambda fact: (
+                -(fact.valid_at.value if fact.valid_at else 0.0),
+                fact.id.value,
+            ),
         )
         if spec.after is not None:
             cursor = (-spec.after.valid_at, spec.after.fact_id.value)
             primaries = [
                 fact
                 for fact in primaries
-                if (-(fact.valid_at or 0.0), fact.id.value) > cursor
+                if (-(fact.valid_at.value if fact.valid_at else 0.0), fact.id.value)
+                > cursor
             ]
             selected_primaries = primaries[: spec.limit]
         elif spec.before_cursor is not None:
@@ -636,7 +642,8 @@ class FakeSpaceSession:
             newer = [
                 fact
                 for fact in primaries
-                if (-(fact.valid_at or 0.0), fact.id.value) < cursor
+                if (-(fact.valid_at.value if fact.valid_at else 0.0), fact.id.value)
+                < cursor
             ]
             selected_primaries = newer[-spec.limit :]
         else:
@@ -657,7 +664,7 @@ class FakeSpaceSession:
             collected.sort(
                 key=lambda f: (
                     f.valid_at is None,
-                    -(f.valid_at if f.valid_at is not None else 0.0),
+                    -(f.valid_at.value if f.valid_at is not None else 0.0),
                     -f.created_at,
                     f.id.value,
                 )
@@ -684,7 +691,7 @@ class FakeSpaceSession:
             if old_id in visible and cause_id in visible:
                 superseded.add(old_id)
         months = {
-            datetime.fromtimestamp(fact.valid_at, tz=tz).strftime("%Y-%m")
+            datetime.fromtimestamp(fact.valid_at.value, tz=tz).strftime("%Y-%m")
             for fact in visible.values()
             if fact.valid_at is not None and fact.id not in superseded
         }

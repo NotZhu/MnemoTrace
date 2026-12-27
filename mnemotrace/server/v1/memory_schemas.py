@@ -17,6 +17,7 @@ from ...application.recall import DEFAULT_TOP_K, MAX_QUERY_CHARS, MAX_TOP_K
 from ...domain.entity import EntityType
 from ...domain.enums import Source
 from ...domain.ids import EntityId
+from ...domain.temporal import FactKind
 from ...domain.values import Predicate
 from ...ports.queries import MAX_GRAPH_EDGES, FactState
 from ..schemas.common import (
@@ -29,7 +30,9 @@ from ..schemas.memory import (
     FactResponse,
     LabelText,
     RecallFilterRequest,
+    ScheduleResponse,
     SourceMessageOptions,
+    TemporalResponse,
 )
 
 IdText = Annotated[NonblankText, StringConstraints(max_length=256)]
@@ -132,8 +135,10 @@ class GraphEdge(BaseModel):
     predicate: str
     object_entity_id: str
     text: str
-    valid_at: datetime | None
-    invalid_at: datetime | None
+    kind: FactKind
+    schedule: ScheduleResponse | None
+    valid_at: TemporalResponse | None
+    invalid_at: TemporalResponse | None
     status: Literal["current", "history", "future"]
 
 

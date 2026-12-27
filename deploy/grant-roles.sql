@@ -3,7 +3,7 @@ GRANT USAGE ON SCHEMA mnemotrace TO :"runtime_role", :"admin_role";
 
 GRANT SELECT, INSERT ON mnemotrace.accounts TO :"admin_role";
 GRANT INSERT (space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-    session_summary_enabled) ON mnemotrace.spaces TO :"admin_role";
+    session_summary_enabled, timezone) ON mnemotrace.spaces TO :"admin_role";
 GRANT INSERT ON mnemotrace.user_nodes TO :"admin_role", :"runtime_role";
 GRANT SELECT (key_id, owner_id, created_at, revoked_at),
     INSERT (key_id, owner_id, secret_hash), UPDATE (revoked_at)

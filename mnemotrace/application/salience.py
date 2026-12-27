@@ -53,8 +53,8 @@ async def reinforce_context_facts(
         eligible_ids = tuple(
             fact.id
             for fact in facts.values()
-            if (fact.valid_at is None or fact.valid_at <= reference_time)
-            and (fact.invalid_at is None or visible_until < fact.invalid_at)
+            if (fact.valid_at is None or fact.valid_at.value <= reference_time)
+            and (fact.invalid_at is None or visible_until < fact.invalid_at.value)
         )
         if eligible_ids:
             states = await session.get_salience(eligible_ids)

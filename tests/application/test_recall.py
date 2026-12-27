@@ -33,6 +33,7 @@ from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.inference import InferenceError
 from mnemotrace.ports.storage import SpaceSession
@@ -61,6 +62,7 @@ class _UnexpectedEmbedder(FakeEmbedder):
 
 def _fact(identifier: str, text: str) -> Fact:
     return Fact(
+        kind=FactKind.STATE,
         id=FactId(identifier),
         space_id=_SPACE.id,
         subject=EntityRef(_SUBJECT.id),
@@ -179,11 +181,19 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
     text = "发布规范"
     candidates = tuple(_fact(identifier, text) for identifier in "abcdef")
     unknown, backfill, recent, fourth, fifth, sixth = candidates
-    backfill = replace(backfill, valid_at=old, created_at=now)
-    recent = replace(recent, valid_at=now)
+    backfill = replace(
+        backfill, valid_at=TemporalValue(old, TimePrecision.SECOND), created_at=now
+    )
+    recent = replace(recent, valid_at=TemporalValue(now, TimePrecision.SECOND))
     salience_before = FactSalience(2.5, now)
-    strong = replace(_fact("strong", text), valid_at=old)
-    hidden = replace(_fact("0-hidden", text), valid_at=now, sensitive=True)
+    strong = replace(
+        _fact("strong", text), valid_at=TemporalValue(old, TimePrecision.SECOND)
+    )
+    hidden = replace(
+        _fact("0-hidden", text),
+        valid_at=TemporalValue(now, TimePrecision.SECOND),
+        sensitive=True,
+    )
     reader = Memory.for_recall(
         space_id=_SPACE.id,
         storage=storage,
@@ -299,14 +309,20 @@ def test_recall_includes_historical_future_and_unknown_start_facts() -> None:
     now = clock.now()
     text = "发布规范"
     unknown = _fact("a-unknown", text)
-    current = replace(_fact("b-current", text), valid_at=now - 10.0)
+    current = replace(
+        _fact("b-current", text),
+        valid_at=TemporalValue(now - 10.0, TimePrecision.SECOND),
+    )
     expired = replace(
         _fact("c-expired", text),
-        valid_at=now - 100.0,
-        invalid_at=now - 10.0,
+        valid_at=TemporalValue(now - 100.0, TimePrecision.SECOND),
+        invalid_at=TemporalValue(now - 10.0, TimePrecision.SECOND),
         expired_at=now - 10.0,
     )
-    future = replace(_fact("d-future", text), valid_at=now + 100.0)
+    future = replace(
+        _fact("d-future", text),
+        valid_at=TemporalValue(now + 100.0, TimePrecision.SECOND),
+    )
     reader = Memory.for_recall(
         space_id=_SPACE.id, storage=storage, embedder=embedder, clock=clock
     )
@@ -383,7 +399,9 @@ def test_recall_boosts_after_scoring_the_bounded_rrf_pool(
     candidates = tuple(
         replace(
             _fact(f"{index:02}", "发布规范"),
-            valid_at=100.0 if index in (5, 21) else 100.0 - 90 * 86_400,
+            valid_at=TemporalValue(
+                100.0 if index in (5, 21) else 100.0 - 90 * 86_400, TimePrecision.SECOND
+            ),
         )
         for index in range(25)
     )
@@ -503,10 +521,16 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
     storage = FakeStorage()
     semantic = _fact("a", "部署前检查变更记录")
     lexical = replace(
-        _fact("b", "发布规范"), valid_at=None if embedding_times_out else 100.0
+        _fact("b", "发布规范"),
+        valid_at=None
+        if embedding_times_out
+        else TemporalValue(100, TimePrecision.SECOND),
     )
     shared = replace(
-        _fact("z", "发布规范"), valid_at=100.0 if embedding_times_out else None
+        _fact("z", "发布规范"),
+        valid_at=TemporalValue(100, TimePrecision.SECOND)
+        if embedding_times_out
+        else None,
     )
     boosted = prefer_recent or memory_decay
 

@@ -6,11 +6,17 @@ from mnemotrace.application.extraction import (
     UserMention,
 )
 from mnemotrace.domain.ids import MessageId, SpaceId
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import LiteralValue, Predicate
 
 SPACE = SpaceId("adjudication")
 _USER = UserMention()
 _LANGUAGE = LiteralValue("英文")
+
+
+def at_second(value: float) -> TemporalValue:
+    """构造以 UTC 秒数表示的秒精度测试时间。"""
+    return TemporalValue(value, TimePrecision.SECOND)
 
 
 def candidate(
@@ -31,8 +37,10 @@ def candidate(
         predicate=Predicate(predicate),
         object=target,
         text=text,
-        valid_at=start,
-        invalid_at=end,
+        kind=FactKind.STATE,
+        schedule=None,
+        valid_at=at_second(start) if start is not None else None,
+        invalid_at=at_second(end) if end is not None else None,
         provenance=(source, *other_evidence),
         labels=(),
         sensitive=False,

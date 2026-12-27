@@ -5,7 +5,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -211,7 +210,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
         ):
             app.state.embedder = FakeEmbedder()
             app.state.operations = PostgresOperations(
-                conn, SubmissionSettings(UTC, 10, True)
+                conn, SubmissionSettings(10, True)
             )
             runner = OperationRunner(
                 PostgresOperationQueue(conn),
@@ -223,7 +222,6 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                     embedder=FakeEmbedder(),
                     clock=SystemClock(),
                     ids=UuidGenerator(),
-                    timezone=UTC,
                 ),
                 worker._is_transient,
             )

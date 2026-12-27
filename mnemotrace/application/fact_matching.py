@@ -8,6 +8,7 @@ from math import fsum
 
 from ..domain.fact import Fact, intervals_disjoint
 from ..domain.ids import FactId
+from ..domain.temporal import epoch
 from ..domain.vector import unit_vector
 from ..ports.storage import ComparisonHits, ComparisonQuery, SpaceReader
 from .fact_preparation import PreparedFact
@@ -56,7 +57,10 @@ async def find_comparison_candidates(
     groups = await reader.search_comparisons(
         tuple(
             ComparisonQuery(
-                item.fact.text, item.vector, item.fact.valid_at, item.fact.invalid_at
+                item.fact.text,
+                item.vector,
+                epoch(item.fact.valid_at),
+                epoch(item.fact.invalid_at),
             )
             for item in prepared
         ),

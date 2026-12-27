@@ -97,7 +97,6 @@ async def _serve(
                 embedder=embedder,
                 clock=SystemClock(),
                 ids=UuidGenerator(),
-                timezone=settings.extraction_timezone,
             )
 
         write_runner = OperationRunner(

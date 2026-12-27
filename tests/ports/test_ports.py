@@ -1,7 +1,8 @@
 """验证会话记忆端口可以通过内存替身组合使用。"""
 
 import asyncio
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from math import inf, nan
 from typing import assert_type, cast
@@ -11,6 +12,7 @@ import pytest
 from mnemotrace import Memory
 from mnemotrace.application.operations import ErasedWrite
 from mnemotrace.application.profile import read_visible_profile
+from mnemotrace.application.remember import MessageInput
 from mnemotrace.application.salience import reinforce_context_facts
 from mnemotrace.application.sessions import (
     create_session,
@@ -31,6 +33,7 @@ from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
 from mnemotrace.ports.inference import LLM, DecisionModel, Embedder
 from mnemotrace.ports.queries import (
@@ -64,6 +67,7 @@ from .fakes import (
 _SPACE = Space(SpaceId("space"), "owner", "测试空间", 0.0)
 _SUBJECT = Entity(_SPACE.id, "用户")
 _FACT = Fact(
+    kind=FactKind.STATE,
     id=FactId("fact"),
     space_id=_SPACE.id,
     subject=EntityRef(_SUBJECT.id),
@@ -293,10 +297,14 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
         closed = replace(
             _FACT,
             id=FactId("closed"),
-            invalid_at=reference_time,
+            invalid_at=TemporalValue(reference_time, TimePrecision.SECOND),
             expired_at=reference_time,
         )
-        future = replace(_FACT, id=FactId("future"), valid_at=reference_time + 5.0)
+        future = replace(
+            _FACT,
+            id=FactId("future"),
+            valid_at=TemporalValue(reference_time + 5.0, TimePrecision.SECOND),
+        )
         sensitive = replace(_FACT, id=FactId("sensitive"), sensitive=True)
         missing = FactId("missing")
         profile = Profile(
@@ -359,7 +367,9 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
         write_time = clock.now()
         reference_time = write_time - 10.0
         fact = replace(
-            _FACT, invalid_at=reference_time + 5.0, expired_at=reference_time
+            _FACT,
+            invalid_at=TemporalValue(reference_time + 5.0, TimePrecision.SECOND),
+            expired_at=reference_time,
         )
         await storage.create_space(_SPACE)
         async with storage.session(_SPACE.id, write=True) as session:
@@ -471,26 +481,31 @@ def test_fact_query_time_filters_and_cursor() -> None:
         ended = replace(
             _FACT,
             id=FactId("a"),
-            valid_at=20.0,
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
             labels=(food,),
             provenance=(message.id,),
             source=Source.EXTRACTED,
-            invalid_at=100.0,
+            invalid_at=TemporalValue(100.0, TimePrecision.SECOND),
             expired_at=100.0,
         )
         current = replace(
             _FACT,
             id=FactId("b"),
-            valid_at=100.0,
+            valid_at=TemporalValue(100.0, TimePrecision.SECOND),
             labels=(food, preferences),
             provenance=(message.id,),
             source=Source.EXTRACTED,
         )
-        unknown_end = replace(_FACT, id=FactId("c"), invalid_at=90.0, expired_at=100.0)
+        unknown_end = replace(
+            _FACT,
+            id=FactId("c"),
+            invalid_at=TemporalValue(90.0, TimePrecision.SECOND),
+            expired_at=100.0,
+        )
         future = replace(
             _FACT,
             id=FactId("d"),
-            valid_at=120.0,
+            valid_at=TemporalValue(120.0, TimePrecision.SECOND),
             labels=(Label("music"),),
             provenance=(message.id,),
             source=Source.EXTRACTED,
@@ -588,7 +603,11 @@ def test_profile_retains_valid_entries_after_fact_updates() -> None:
             await session.save_facts((labeled,), changed_at=30.0)
             assert await session.get_profile() == saved
 
-            closed = replace(labeled, invalid_at=50.0, expired_at=40.0)
+            closed = replace(
+                labeled,
+                invalid_at=TemporalValue(50.0, TimePrecision.SECOND),
+                expired_at=40.0,
+            )
             await session.save_facts((closed,), changed_at=40.0)
             before = await read_visible_profile(session, reference_time=49.0)
             assert before is not None and before.data[group] == (expires, remains)
@@ -614,11 +633,23 @@ def test_restricted_reads_hide_sensitive_facts() -> None:
         embedder: Embedder = FakeEmbedder()
         await storage.create_space(_SPACE)
         target = Entity(_SPACE.id, "茶")
-        edge = replace(_FACT, object=EntityRef(target.id), valid_at=20.0)
-        sensitive = replace(
-            edge, id=FactId("sensitive"), text="茶 茶", valid_at=40.0, sensitive=True
+        edge = replace(
+            _FACT,
+            object=EntityRef(target.id),
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
         )
-        literal = replace(_FACT, id=FactId("literal"), valid_at=30.0)
+        sensitive = replace(
+            edge,
+            id=FactId("sensitive"),
+            text="茶 茶",
+            valid_at=TemporalValue(40.0, TimePrecision.SECOND),
+            sensitive=True,
+        )
+        literal = replace(
+            _FACT,
+            id=FactId("literal"),
+            valid_at=TemporalValue(30.0, TimePrecision.SECOND),
+        )
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
             await session.upsert_entity(target)
@@ -718,11 +749,15 @@ def test_validate_cutoff_trigger_sources(
 ) -> None:
     """来源必须属于写入后的触发事实，原先无来源的已有事实允许省略。"""
     cutoff_at = 20.0
-    closed = replace(_FACT, invalid_at=cutoff_at, expired_at=30.0)
+    closed = replace(
+        _FACT,
+        invalid_at=TemporalValue(cutoff_at, TimePrecision.SECOND),
+        expired_at=30.0,
+    )
     cause = replace(
         _FACT,
         id=FactId("cause"),
-        valid_at=cutoff_at,
+        valid_at=TemporalValue(cutoff_at, TimePrecision.SECOND),
         provenance=(MessageId("support"),),
         source=Source.EXTRACTED if previous_sources is None else Source.MANUAL,
     )
@@ -734,7 +769,11 @@ def test_validate_cutoff_trigger_sources(
         }
     )
     triggers = (
-        CutoffTrigger(cause.id, cutoff_at, tuple(map(MessageId, submitted_sources))),
+        CutoffTrigger(
+            cause.id,
+            TemporalValue(cutoff_at, TimePrecision.SECOND),
+            tuple(map(MessageId, submitted_sources)),
+        ),
     )
     if expected_error is None:
         validate_cutoff_triggers(
@@ -759,14 +798,18 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
         embedder: Embedder = FakeEmbedder()
         await storage.create_space(_SPACE)
         cutoff, published_at = 40.0, 50.0
-        original = replace(_FACT, valid_at=20.0)
-        closed = replace(original, invalid_at=cutoff, expired_at=published_at)
+        original = replace(_FACT, valid_at=TemporalValue(20.0, TimePrecision.SECOND))
+        closed = replace(
+            original,
+            invalid_at=TemporalValue(cutoff, TimePrecision.SECOND),
+            expired_at=published_at,
+        )
         successor = replace(
             original,
             id=FactId("successor"),
             object=LiteralValue("咖啡"),
             text="喜欢喝咖啡",
-            valid_at=cutoff,
+            valid_at=TemporalValue(cutoff, TimePrecision.SECOND),
             created_at=published_at,
         )
         async with storage.session(_SPACE.id, write=True) as session:
@@ -779,7 +822,13 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
             await session.save_facts(
                 (closed, successor),
                 changed_at=published_at,
-                cutoff_triggers={closed.id: (CutoffTrigger(successor.id, cutoff),)},
+                cutoff_triggers={
+                    closed.id: (
+                        CutoffTrigger(
+                            successor.id, TemporalValue(cutoff, TimePrecision.SECOND)
+                        ),
+                    )
+                },
             )
             await session.upsert_vectors(
                 ((successor.id, (1.0, 0.0)),), embedding_space=embedder.embedding_space
@@ -791,7 +840,11 @@ def test_fact_replacement_keeps_each_body_for_its_effective_time() -> None:
                 original.id: closed
             }
             (latest,) = await session.list_fact_changes(original.id, limit=1)
-            assert latest.cutoff_triggers == (CutoffTrigger(successor.id, cutoff),)
+            assert latest.cutoff_triggers == (
+                CutoffTrigger(
+                    successor.id, TemporalValue(cutoff, TimePrecision.SECOND)
+                ),
+            )
             (created,) = await session.list_fact_changes(
                 original.id, after=latest.cursor
             )
@@ -862,7 +915,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             _FACT,
             source=Source.EXTRACTED,
             provenance=(removed.id,),
-            invalid_at=18.0,
+            invalid_at=TemporalValue(18.0, TimePrecision.SECOND),
             expired_at=18.0,
         )
         scheduled = replace(
@@ -870,7 +923,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
             id=FactId("scheduled"),
             object=LiteralValue("活动"),
             text="计划参加下次活动",
-            valid_at=120.0,
+            valid_at=TemporalValue(120.0, TimePrecision.SECOND),
             source=Source.EXTRACTED,
             provenance=(removed.id,),
         )
@@ -1019,3 +1072,50 @@ def test_timeline_query_enforces_mutually_exclusive_positioning() -> None:
     for invalid in invalid_queries:
         with pytest.raises(ValueError):
             invalid()
+
+
+def test_concurrent_spaces_anchor_each_message_in_their_own_timezone() -> None:
+    """跨上海午夜的两条消息在 UTC 仍为同一天。"""
+
+    async def exercise() -> None:
+        storage = FakeStorage()
+        barrier = asyncio.Barrier(2)
+
+        class Capture(FakeLLM):
+            async def _structured_response(
+                self, *, system: str, prompt: str, schema: Mapping[str, object]
+            ) -> Mapping[str, object]:
+                self.context = json.loads(prompt)
+                await barrier.wait()
+                return {"facts": []}
+
+        async def write(zone: str) -> list[str]:
+            space = replace(_SPACE, id=SpaceId(zone.replace("/", "-")), timezone=zone)
+            await storage.create_space(space)
+            llm = Capture()
+            memory = Memory(
+                space_id=space.id,
+                storage=storage,
+                llm=llm,
+                decision=FakeDecision(),
+                clock=FakeClock(),
+                ids=FakeIdGenerator(),
+                embedder=FakeEmbedder(),
+            )
+            session = await memory.create_session()
+            await memory.remember(
+                [
+                    MessageInput("user", "今天", sent_at=57599),
+                    MessageInput("user", "明天", sent_at=57600),
+                ],
+                session_id=session,
+            )
+            assert llm.context["timezone"] == zone
+            return [message["sent_at"] for message in llm.context["messages"]]
+
+        async with asyncio.timeout(5):
+            local, utc = await asyncio.gather(write("Asia/Shanghai"), write("UTC"))
+        assert local == ["1970-01-01T23:59:59+08:00", "1970-01-02T00:00:00+08:00"]
+        assert utc == ["1970-01-01T15:59:59+00:00", "1970-01-01T16:00:00+00:00"]
+
+    asyncio.run(exercise())

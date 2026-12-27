@@ -645,11 +645,7 @@ export interface components {
         CutoffTriggerResponse: {
             /** Fact Id */
             fact_id: string;
-            /**
-             * Valid End
-             * Format: date-time
-             */
-            valid_end: string;
+            valid_end: components["schemas"]["TemporalResponse"];
             /** Source Message Ids */
             source_message_ids: string[];
         };
@@ -668,10 +664,10 @@ export interface components {
             fact_id: string;
             /** Text */
             text: string;
-            /** Valid At */
-            valid_at: string | null;
-            /** Invalid At */
-            invalid_at: string | null;
+            kind: components["schemas"]["FactKind"];
+            schedule: components["schemas"]["ScheduleResponse"] | null;
+            valid_at: components["schemas"]["TemporalResponse"] | null;
+            invalid_at: components["schemas"]["TemporalResponse"] | null;
             /** Source Message Ids */
             source_message_ids: string[];
             relation: components["schemas"]["RelationResponse"] | null;
@@ -704,6 +700,11 @@ export interface components {
             cutoff_triggers: components["schemas"]["CutoffTriggerResponse"][];
         };
         /**
+         * FactKind
+         * @enum {string}
+         */
+        FactKind: "STATE" | "EVENT" | "PLAN";
+        /**
          * FactPage
          * @description 可见事实的一页结果。
          */
@@ -727,10 +728,10 @@ export interface components {
             fact_id: string;
             /** Text */
             text: string;
-            /** Valid At */
-            valid_at: string | null;
-            /** Invalid At */
-            invalid_at: string | null;
+            kind: components["schemas"]["FactKind"];
+            schedule: components["schemas"]["ScheduleResponse"] | null;
+            valid_at: components["schemas"]["TemporalResponse"] | null;
+            invalid_at: components["schemas"]["TemporalResponse"] | null;
             /** Source Message Ids */
             source_message_ids: string[];
             relation: components["schemas"]["RelationResponse"] | null;
@@ -761,10 +762,10 @@ export interface components {
             object_entity_id: string;
             /** Text */
             text: string;
-            /** Valid At */
-            valid_at: string | null;
-            /** Invalid At */
-            invalid_at: string | null;
+            kind: components["schemas"]["FactKind"];
+            schedule: components["schemas"]["ScheduleResponse"] | null;
+            valid_at: components["schemas"]["TemporalResponse"] | null;
+            invalid_at: components["schemas"]["TemporalResponse"] | null;
             /**
              * Status
              * @enum {string}
@@ -1103,6 +1104,12 @@ export interface components {
          * @enum {string}
          */
         Role: "user" | "assistant";
+        /** ScheduleResponse */
+        ScheduleResponse: {
+            start: components["schemas"]["TemporalResponse"] | null;
+            end: components["schemas"]["TemporalResponse"] | null;
+            deadline: components["schemas"]["TemporalResponse"] | null;
+        };
         /**
          * SessionPage
          * @description 按创建时间分页的会话登记。
@@ -1150,6 +1157,8 @@ export interface components {
          */
         SpaceName: {
             name: components["schemas"]["_SpaceNameText"];
+            /** Timezone */
+            timezone?: string;
         };
         /**
          * SpacePage
@@ -1187,6 +1196,8 @@ export interface components {
             space_id: string;
             /** Name */
             name: string;
+            /** Timezone */
+            timezone: string;
             /** Memory Decay */
             memory_decay: boolean;
             /** Profile Auto Refresh */
@@ -1225,6 +1236,20 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** TemporalResponse */
+        TemporalResponse: {
+            /**
+             * Value
+             * Format: date-time
+             */
+            value: string;
+            precision: components["schemas"]["TimePrecision"];
+        };
+        /**
+         * TimePrecision
+         * @enum {string}
+         */
+        TimePrecision: "YEAR" | "MONTH" | "WEEK" | "DAY" | "HOUR" | "MINUTE" | "SECOND";
         /**
          * TimelineEntryResponse
          * @description 时间线主轴事实及其收拢的旧事实链。
@@ -1264,10 +1289,10 @@ export interface components {
          * @description 变更前或变更后的业务有效区间。
          */
         ValidityResponse: {
-            /** Valid At */
-            valid_at: string | null;
-            /** Invalid At */
-            invalid_at: string | null;
+            kind: components["schemas"]["FactKind"];
+            schedule: components["schemas"]["ScheduleResponse"] | null;
+            valid_at: components["schemas"]["TemporalResponse"] | null;
+            invalid_at: components["schemas"]["TemporalResponse"] | null;
         };
         _SpaceNameText: string;
     };

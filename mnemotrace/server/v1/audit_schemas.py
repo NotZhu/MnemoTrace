@@ -8,10 +8,17 @@ from pydantic import BaseModel, ConfigDict
 
 from ...application.operations import OperationStatus
 from ...domain.fact import Fact
-from ...domain.time import optional_utc_datetime, utc_datetime
+from ...domain.temporal import FactKind
+from ...domain.time import utc_datetime
 from ...ports.storage import FactChange
 from ..page_cursor import SequencePageCursor
 from ..schemas.common import NonblankText, PageQuery
+from ..schemas.memory import (
+    ScheduleResponse,
+    TemporalResponse,
+    schedule_response,
+    temporal_response,
+)
 
 
 class FactChangesQuery(PageQuery):
@@ -37,14 +44,18 @@ ChangePageCursor = SequencePageCursor[ChangeListScope]
 class ValidityResponse(BaseModel):
     """变更前或变更后的业务有效区间。"""
 
-    valid_at: datetime | None
-    invalid_at: datetime | None
+    kind: FactKind
+    schedule: ScheduleResponse | None
+    valid_at: TemporalResponse | None
+    invalid_at: TemporalResponse | None
 
 
 def _validity(fact: Fact) -> ValidityResponse:
     return ValidityResponse(
-        valid_at=optional_utc_datetime(fact.valid_at),
-        invalid_at=optional_utc_datetime(fact.invalid_at),
+        kind=fact.kind,
+        schedule=schedule_response(fact.schedule),
+        valid_at=temporal_response(fact.valid_at),
+        invalid_at=temporal_response(fact.invalid_at),
     )
 
 
@@ -52,7 +63,7 @@ class CutoffTriggerResponse(BaseModel):
     """一次设置或调整事实截止的可见依据，无来源时返回空数组。"""
 
     fact_id: str
-    valid_end: datetime
+    valid_end: TemporalResponse
     source_message_ids: list[str]
 
 
@@ -76,7 +87,7 @@ class FactChangeResponse(BaseModel):
             cutoff_triggers=[
                 CutoffTriggerResponse(
                     fact_id=trigger.fact_id.value,
-                    valid_end=utc_datetime(trigger.valid_end),
+                    valid_end=TemporalResponse.from_time(trigger.valid_end),
                     source_message_ids=[
                         item.value for item in trigger.source_message_ids
                     ],

@@ -19,6 +19,7 @@ from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.inference import (
     Completion,
@@ -114,13 +115,14 @@ async def _prepare_space(
     if with_fact:
         subject = Entity(space_id, "用户")
         fact = Fact(
+            kind=FactKind.STATE,
             id=FactId("1" * 32),
             space_id=space_id,
             subject=EntityRef(subject.id),
             predicate=Predicate("工作地点"),
             object=LiteralValue("上海"),
             text="用户目前在上海工作",
-            valid_at=1_690_000_000.0,
+            valid_at=TemporalValue(1_690_000_000.0, TimePrecision.SECOND),
             invalid_at=None,
             created_at=clock.now(),
             expired_at=None,

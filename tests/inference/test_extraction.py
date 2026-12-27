@@ -32,6 +32,13 @@ from mnemotrace.domain.enums import ProfileGroup, Role
 from mnemotrace.domain.ids import MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import (
+    FactKind,
+    Schedule,
+    TemporalValue,
+    TimePrecision,
+    epoch,
+)
 from mnemotrace.domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from mnemotrace.ports.inference import (
     InferenceInputTooLarge,
@@ -90,6 +97,8 @@ def _fact(**overrides: object) -> dict[str, object]:
         "predicate": "default_reply_language",
         "object": {"kind": "Literal", "value": "英文"},
         "text": "用户从 2026 年 11 月 23 日开始默认用英文回复。",
+        "kind": "STATE",
+        "schedule": None,
         "valid_at": "2026-11-23",
         "invalid_at": None,
         "source_message_numbers": [3, 1],
@@ -352,7 +361,9 @@ def test_extraction_anchors_relative_date_to_evidence(
         assert fact.labels == (Label("user_preferences"),)
         assert not fact.sensitive and fact.invalid_at is None
         expected = datetime(2026, 11, 23, tzinfo=_ZONE).timestamp()
-        assert fact.valid_at == (expected if known_time else None)
+        assert fact.valid_at == (
+            TemporalValue(expected, TimePrecision.DAY) if known_time else None
+        )
         (request,) = calls
         sent = json.loads(request.content)
         payload = json.loads(sent["messages"][-1]["content"])
@@ -388,8 +399,10 @@ def test_extraction_separates_message_time_and_calendar_end() -> None:
             (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
         assert fact.object == EntityMention("星河项目")
         assert fact.sensitive
-        assert fact.valid_at == _CONFIRMED_AT
-        assert fact.invalid_at == datetime(2026, 12, 1, tzinfo=_ZONE).timestamp()
+        assert fact.valid_at == TemporalValue(_CONFIRMED_AT, TimePrecision.SECOND)
+        assert fact.invalid_at == TemporalValue(
+            datetime(2026, 12, 1, tzinfo=_ZONE).timestamp(), TimePrecision.DAY
+        )
 
     asyncio.run(exercise())
 
@@ -465,8 +478,10 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
                 received_at=_RECEIVED_AT,
             )
             history, ended = (item.fact for item in prepared)
-            assert (history.valid_at, history.invalid_at) == (start, end)
-            assert (ended.valid_at, ended.invalid_at) == (end, None)
+            start_time = TemporalValue(start, TimePrecision.MINUTE)
+            end_time = TemporalValue(end, TimePrecision.MINUTE)
+            assert (history.valid_at, history.invalid_at) == (start_time, end_time)
+            assert (ended.valid_at, ended.invalid_at) == (end_time, None)
             assert build_batch_pairs(prepared) == ((), ())
             candidates = ComparisonCandidates(
                 {old.id: old},
@@ -484,15 +499,16 @@ def test_historical_interval_supports_state_closed_by_termination() -> None:
         writes = calculate_fact_writes(
             prepared,
             comparisons,
+            timezone=UTC,
             existing_facts=candidates.existing_facts,
             changed_at=_RECEIVED_AT,
         )
         assert {fact.id for fact in writes.facts} == {old.id, ended.id}
         updated = next(fact for fact in writes.facts if fact.id == old.id)
-        assert updated.invalid_at == end
+        assert updated.invalid_at == end_time
         assert updated.provenance == (*old.provenance, historical.id)
         assert writes.cutoff_triggers[old.id] == (
-            CutoffTrigger(ended.id, end, (termination.id,)),
+            CutoffTrigger(ended.id, end_time, (termination.id,)),
         )
 
     asyncio.run(exercise())
@@ -510,6 +526,8 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
     response = {
         "facts": [
             _fact(
+                kind="PLAN",
+                schedule={"start": "2026-11-23", "end": None, "deadline": None},
                 predicate="plans_to_visit",
                 object={"kind": "Location", "value": "上海"},
                 text=plan_text,
@@ -530,24 +548,44 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
             lambda _: chat_response(json.dumps(response, ensure_ascii=False))
         ) as llm:
             plan, historical = await extract_facts(llm, (), messages)
+        assert plan.kind is FactKind.PLAN
+        assert plan.schedule == Schedule(
+            start=TemporalValue(
+                datetime(2026, 11, 23, tzinfo=UTC).timestamp(), TimePrecision.DAY
+            )
+        )
         assert plan.text == plan_text
         assert plan.object == EntityMention("上海", EntityType.LOCATION)
-        assert plan.valid_at == _CONFIRMED_AT
+        assert plan.valid_at == TemporalValue(_CONFIRMED_AT, TimePrecision.SECOND)
         assert plan.invalid_at is None and historical.valid_at is None
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("period", ["2025年", "2026年10月", "上周"])
-def test_extraction_keeps_imprecise_dates_in_fact_text(period: str) -> None:
-    """原文没有确定生效日时，保留粗精度时间并接受空边界。"""
+@pytest.mark.parametrize(
+    ("period", "raw", "precision", "start"),
+    [
+        ("2025年", "2025", TimePrecision.YEAR, datetime(2025, 1, 1, tzinfo=_ZONE)),
+        (
+            "2026年10月",
+            "2026-10",
+            TimePrecision.MONTH,
+            datetime(2026, 10, 1, tzinfo=_ZONE),
+        ),
+        ("上周", "2026-W46", TimePrecision.WEEK, datetime(2026, 11, 9, tzinfo=_ZONE)),
+    ],
+)
+def test_extraction_keeps_imprecise_dates_in_fact_text(
+    period: str, raw: str, precision: TimePrecision, start: datetime
+) -> None:
+    """保留原文粒度，日历单位起点仅用于计算。"""
     text = f"用户于{period}搬到上海居住。"
     message = _message("move", Role.USER, text, _CONFIRMED_AT)
     response = _fact(
         text=text,
         predicate="lives_in",
         object={"kind": "Location", "value": "上海"},
-        valid_at=None,
+        valid_at=raw,
         source_message_numbers=[1],
     )
 
@@ -557,7 +595,8 @@ def test_extraction_keeps_imprecise_dates_in_fact_text(period: str) -> None:
         ) as llm:
             (fact,) = await extract_facts(llm, (), (message,), timezone=_ZONE)
         assert fact.text == text
-        assert fact.valid_at is None and fact.invalid_at is None
+        assert fact.valid_at == TemporalValue(start.timestamp(), precision)
+        assert fact.invalid_at is None
         assert fact.provenance == (message.id,)
 
     asyncio.run(exercise())
@@ -566,9 +605,10 @@ def test_extraction_keeps_imprecise_dates_in_fact_text(period: str) -> None:
 @pytest.mark.parametrize(
     "value",
     [
-        "2026",
-        "2026-11",
-        "2026-W48",
+        "0000",
+        "2026-13",
+        "2026-W54",
+        "2026-04-05T10+24:00",
         "09:00",
         "2026-11-23T09:00.5",
         "2026-11-23T24:00",
@@ -612,7 +652,7 @@ def test_extraction_accepts_calendar_time(value: str, expected: datetime) -> Non
             lambda _: chat_response(json.dumps({"facts": [response]}))
         ) as llm:
             (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
-        assert fact.valid_at == expected.timestamp()
+        assert epoch(fact.valid_at) == expected.timestamp()
 
     asyncio.run(exercise())
 
@@ -677,7 +717,8 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         ) as llm:
             (fact,) = await extract_facts(llm, (), messages, timezone=_NEW_YORK)
         assert (
-            fact.valid_at == datetime(2026, 11, 1, utc_hour, 30, tzinfo=UTC).timestamp()
+            epoch(fact.valid_at)
+            == datetime(2026, 11, 1, utc_hour, 30, tzinfo=UTC).timestamp()
         )
 
     asyncio.run(exercise())
@@ -693,7 +734,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
             r"messages \(3\.\.4\).*previous \(1\.\.2\)",
         ),
         ({"text": " "}, "nonempty text"),
-        ({"valid_at": "2026-W48"}, "time format is invalid"),
+        ({"valid_at": "2026-W00"}, "time format is invalid"),
         ({"valid_at": 42}, "JSON Schema"),
         ({"invalid_at": "2026-11-01"}, "must precede the end time"),
         ({"invalid_at": "2026-11-23"}, "must precede the end time"),
@@ -718,13 +759,49 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         ({"sensitive": "false"}, "JSON Schema type rule"),
         ({"valid_at": " "}, "time format is invalid"),
         ({"invalid_at": ""}, "time format is invalid"),
+        ({"kind": "TASK"}, "JSON Schema enum rule"),
+        (
+            {
+                "kind": "EVENT",
+                "schedule": {"start": "2026", "end": None, "deadline": None},
+            },
+            "Only PLAN",
+        ),
+        (
+            {
+                "kind": "PLAN",
+                "schedule": {"start": None, "end": None, "deadline": None},
+            },
+            "Provide a start",
+        ),
+        (
+            {
+                "kind": "PLAN",
+                "schedule": {"start": None, "end": "2026", "deadline": "2027"},
+            },
+            "An end requires",
+        ),
+        (
+            {
+                "kind": "PLAN",
+                "schedule": {"start": "2026", "end": "2026-01", "deadline": None},
+            },
+            "An end requires",
+        ),
+        (
+            {
+                "kind": "PLAN",
+                "schedule": {"start": None, "end": None, "deadline": "2026-W54"},
+            },
+            "time format is invalid",
+        ),
     ],
     ids=[
         "unknown-reference",
         "no-reference",
         "only-history",
         "blank-text",
-        "week-only-date",
+        "invalid-week",
         "nonstring-time",
         "invalid-interval",
         "empty-interval",
@@ -740,6 +817,12 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         "nonboolean-sensitive",
         "blank-start",
         "blank-end",
+        "unknown-kind",
+        "event-schedule",
+        "empty-schedule",
+        "end-without-start",
+        "empty-schedule-interval",
+        "invalid-deadline",
     ],
 )
 def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
@@ -848,13 +931,38 @@ def test_extraction_allows_current_assistant_evidence_and_clears_profile_groups(
     asyncio.run(exercise())
 
 
+def test_schedule_and_source_errors_share_one_correction() -> None:
+    invalid = _fact(
+        kind="PLAN",
+        source_message_numbers=[99],
+        schedule={"start": "2026-12", "end": "2026-11", "deadline": None},
+    )
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return chat_response(
+            json.dumps({"facts": [invalid if len(requests) == 1 else _fact()]})
+        )
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            await extract_facts(llm, *_batch())
+        _, retry = requests
+        correction = json.loads(retry.content)["messages"][-1]["content"]
+        assert "facts[0].source_message_numbers" in correction
+        assert "facts[0].schedule" in correction
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     ("mode", "overrides", "feedback"),
     [
         ("json_object", {"object": {"kind": "Literal", "value": None}}, "object.value"),
         ("prompt", {"source_message_numbers": [1, 99]}, "source_message_numbers"),
-        ("json_schema", {"valid_at": "2026-11"}, "valid_at"),
-        ("json_schema", {"invalid_at": "2026-11"}, "invalid_at"),
+        ("json_schema", {"valid_at": "2026-13"}, "valid_at"),
+        ("json_schema", {"invalid_at": "2026-13"}, "invalid_at"),
         ("json_schema", {"text": " "}, "text"),
     ],
 )
@@ -1058,11 +1166,15 @@ def test_extraction_normalizes_equivalent_fields_on_the_first_answer(
         assert first.labels == (Label("sports"), Label("user_preferences"))
         assert first.profile_groups == (ProfileGroup.BASIC, ProfileGroup.PREFERENCES)
         assert first.provenance == (MessageId("proposal"), MessageId("confirmation"))
-        assert first.valid_at == _CONFIRMED_AT
-        assert first.invalid_at == datetime(2026, 11, 23, 1, tzinfo=UTC).timestamp()
+        assert first.valid_at == TemporalValue(_CONFIRMED_AT, TimePrecision.SECOND)
+        assert (
+            epoch(first.invalid_at) == datetime(2026, 11, 23, 1, tzinfo=UTC).timestamp()
+        )
         assert second.subject == EntityMention(" 合成实体 ")
         assert second.object == LiteralValue(" 合成值 ")
-        assert second.valid_at == datetime(2026, 11, 23, 2, tzinfo=UTC).timestamp()
+        assert (
+            epoch(second.valid_at) == datetime(2026, 11, 23, 2, tzinfo=UTC).timestamp()
+        )
         assert third.sensitive is True
         assert second.profile_groups == third.profile_groups == ()
 
@@ -1185,11 +1297,15 @@ def test_extraction_deduplicates_only_equal_facts() -> None:
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            first, second, third, fourth = await extract_facts(
+            first, second, precise, third, fourth = await extract_facts(
                 llm, *_batch(), timezone=_ZONE
             )
         assert first.text == original["text"]
         assert second.text == different_text["text"]
+        assert (
+            epoch(first.valid_at) == epoch(precise.valid_at)
+            and first.valid_at != precise.valid_at
+        )
         assert third.valid_at is None
         assert fourth.provenance == (
             MessageId("proposal"),
@@ -1301,5 +1417,71 @@ def test_empty_batch_skips_extraction() -> None:
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
             assert await extract_facts(llm, previous, ()) == ()
+
+    asyncio.run(exercise())
+
+
+def test_temporal_extraction_preserves_calendar_and_schedule_precision() -> None:
+    facts = [
+        _fact(
+            kind="PLAN",
+            valid_at="2025",
+            invalid_at="2025-12",
+            schedule={
+                "start": "2026-W01",
+                "end": "2026-01-04",
+                "deadline": "2026-01-03T13+08:00",
+            },
+        ),
+        _fact(
+            kind="PLAN",
+            valid_at=None,
+            schedule={"start": None, "end": None, "deadline": "2026-01-03T13:15"},
+        ),
+        _fact(kind="EVENT", valid_at="2026-01-03T13:15:00.123Z"),
+    ]
+    calls = 0
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return chat_response(json.dumps({"facts": facts}))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            plan, due, event = await extract_facts(llm, *_batch(), timezone=_NEW_YORK)
+        assert calls == 1
+        assert plan.kind is FactKind.PLAN
+        assert plan.valid_at == TemporalValue(
+            datetime(2025, 1, 1, tzinfo=_NEW_YORK).timestamp(), TimePrecision.YEAR
+        )
+        assert plan.invalid_at == TemporalValue(
+            datetime(2025, 12, 1, tzinfo=_NEW_YORK).timestamp(), TimePrecision.MONTH
+        )
+        assert plan.schedule == Schedule(
+            TemporalValue(
+                datetime(2025, 12, 29, tzinfo=_NEW_YORK).timestamp(), TimePrecision.WEEK
+            ),
+            TemporalValue(
+                datetime(2026, 1, 4, tzinfo=_NEW_YORK).timestamp(), TimePrecision.DAY
+            ),
+            TemporalValue(
+                datetime(2026, 1, 3, 5, tzinfo=UTC).timestamp(), TimePrecision.HOUR
+            ),
+        )
+        assert due.valid_at is None
+        assert due.schedule == Schedule(
+            deadline=TemporalValue(
+                datetime(2026, 1, 3, 13, 15, tzinfo=_NEW_YORK).timestamp(),
+                TimePrecision.MINUTE,
+            )
+        )
+        assert event.kind is FactKind.EVENT
+        assert event.invalid_at is None
+        assert event.schedule is None
+        assert event.valid_at == TemporalValue(
+            datetime(2026, 1, 3, 13, 15, 0, 123000, tzinfo=UTC).timestamp(),
+            TimePrecision.SECOND,
+        )
 
     asyncio.run(exercise())

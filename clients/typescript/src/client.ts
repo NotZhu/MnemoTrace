@@ -156,6 +156,22 @@ function validateOperation(operation: OperationSummary, response: Response): voi
   }
 }
 
+function isEvidenceTime(value: unknown): value is RecallEvidence['valid_at'] {
+  if (value === null) return true
+  if (typeof value !== 'object' || !('value' in value) || !('precision' in value)) return false
+  return typeof value.value === 'string'
+    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value.value)
+    && Number.isFinite(Date.parse(value.value))
+    && typeof value.precision === 'string'
+    && ['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'].includes(value.precision)
+}
+
+// UTC 响应最多保留六位小数。Date.parse 会截断微秒，比较前统一补齐。
+function utcOrderKey(value: string): string {
+  const [seconds, fraction = ''] = value.slice(0, -1).split('.')
+  return seconds + fraction.padEnd(6, '0')
+}
+
 function isRecallEvidence(value: unknown): value is RecallEvidence {
   const item = value as Partial<RecallEvidence> | null
   if (!item || !isResourceId(item.fact_id) || typeof item.text !== 'string'
@@ -163,8 +179,14 @@ function isRecallEvidence(value: unknown): value is RecallEvidence {
     return false
   }
   const relation = item.relation
-  return [item.valid_at, item.invalid_at].every(time => time === null
-    || (typeof time === 'string' && Number.isFinite(Date.parse(time))))
+  if (item.kind !== 'STATE' && item.kind !== 'PLAN' && item.kind !== 'EVENT') return false
+  if (item.schedule !== null) {
+    if (item.kind !== 'PLAN' || !item.schedule || typeof item.schedule !== 'object') return false
+    const { start, end, deadline } = item.schedule
+    if (![start, end, deadline].every(isEvidenceTime) || (!start && !deadline)
+      || (end && (!start || utcOrderKey(start.value) >= utcOrderKey(end.value)))) return false
+  }
+  return isEvidenceTime(item.valid_at) && isEvidenceTime(item.invalid_at)
     && (relation === null || (typeof relation === 'object'
       && typeof relation.subject_entity_id === 'string'
       && typeof relation.predicate === 'string'

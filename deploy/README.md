@@ -39,7 +39,7 @@ API 和 worker 通过 `MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS` 设置等待池连接
 
 已有部署修改并发后，运行 `docker compose --env-file .env -f deploy/compose.yaml up -d --no-deps --wait worker` 应用配置并等待就绪探针通过。查看 worker 启动日志，核对三类并发和 `max_db_connections`。
 
-`MNEMOTRACE_EXTRACTION_TIMEZONE` 接受 IANA 时区名称，默认 `UTC`。API 用它校验新写入任务的发言时刻，worker 用它解释「今天」等相对日期。API 和所有 worker 须使用相同值。切换时区前暂停接收新写入，等已有写入任务进入终态，再同时更新 API 和所有 worker 的配置。
+`MNEMOTRACE_EXTRACTION_TIMEZONE` 指定新空间的默认 IANA 时区，缺省为 `UTC`。创建空间可显式指定时区。首次签发密钥时自动创建的默认空间使用签发进程的配置。API 和 worker 按已保存的空间时区校验消息时间并解释相对日期，修改部署配置不会改变已有空间。
 
 ## 控制台登录
 

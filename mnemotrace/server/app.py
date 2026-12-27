@@ -80,7 +80,6 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             operation_store: OperationAccess = PostgresOperations(
                 pool,
                 SubmissionSettings(
-                    settings.runtime.extraction_timezone,
                     settings.queue_limit,
                     app.state.write_configured,
                 ),
@@ -105,6 +104,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     app.state.reranker = None
     app.state.llm = None
     app.state.recall_usage = None
+    app.state.default_space_timezone = settings.runtime.default_space_timezone
     app.state.clock = runtime_clock
     app.state.read_profile = read_profile
     app.state.submit_profile_refresh = submit_profile_refresh

@@ -1,12 +1,13 @@
 """将事实配对转换为三问，按问题编号还原关系判定。"""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Literal, NamedTuple
 
 from ..domain.fact import Fact
 from ..domain.ids import EntityId, FactId
+from ..domain.temporal import FactKind, Schedule, TemporalValue
 from ..domain.values import EntityRef, LiteralValue, Predicate
 from ..ports.inference import InvalidStructuredOutput
 from .fact_matching import FactPair
@@ -45,6 +46,14 @@ identities. A shared name alone is insufficient to establish that they are the s
 3. Interpret time within the scope stated by each fact
 
 A historical statement applies only to the period it describes.
+Time values are UTC epoch seconds with evidence precision. Compare the actual
+assertions; sharing a calendar unit, topic or location is not enough for a match.
+Different kinds are never duplicates. A rescheduled PLAN replaces the same
+commitment only if it is clearly a change, not a separate occurrence.
+For EVENT versus PLAN, use conflict only for explicit cancellation of that
+specific plan. Actual completion and a plan coexist. Separate EVENT instances
+coexist; a later description of the same event can add details without replacing it.
+An EVENT can terminate a STATE only if it explicitly ends that state.
 Compare values within their stated scope and time range. Similar wording,
 different dates, or recency alone are insufficient to establish a conflict. Determine
 whether an old fact has ended from its own validity interval. The backend computes the
@@ -100,8 +109,10 @@ class _ComparisonInput(NamedTuple):
     subject: EntityRef
     predicate: Predicate
     object: EntityRef | LiteralValue
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    schedule: Schedule | None
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
 
 
 @dataclass(frozen=True)
@@ -152,6 +163,8 @@ def comparison_input(fact: Fact) -> _ComparisonInput:
         fact.subject,
         fact.predicate,
         fact.object,
+        fact.kind,
+        fact.schedule,
         fact.valid_at,
         fact.invalid_at,
     )
@@ -185,8 +198,10 @@ def build_decision_batch(
                 "predicate": fact.predicate.value,
                 "object": target,
                 "text": fact.text,
-                "valid_at": fact.valid_at,
-                "invalid_at": fact.invalid_at,
+                "kind": fact.kind.value,
+                "schedule": asdict(fact.schedule) if fact.schedule else None,
+                "valid_at": asdict(fact.valid_at) if fact.valid_at else None,
+                "invalid_at": asdict(fact.invalid_at) if fact.invalid_at else None,
             }
         )
     questions = {}

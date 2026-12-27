@@ -14,6 +14,7 @@ from mnemotrace.adapters.postgres import search as postgres_search
 from mnemotrace.adapters.postgres.fact_filters import fact_conditions
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SpaceId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import ComparisonHits, ComparisonQuery
@@ -40,7 +41,7 @@ def test_comparison_search_matches_individual_queries(
                 rows = tuple(
                     replace(
                         fact(user, f"{target.id.value}-{i:02}", text=texts[i % 4]),
-                        valid_at=float(i),
+                        valid_at=TemporalValue(float(i), TimePrecision.SECOND),
                     )
                     for i in range(32)
                 )
@@ -254,13 +255,18 @@ def test_vector_top_k_filters_scope_before_ranking(
             label = Label("food")
             a = replace(
                 fact(subject, "a", provenance=(source_a.id, source_b.id)),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 labels=(label,),
             )
             b = replace(a, id=FactId("b"))
             unrelated = tuple(fact(subject, f"outside-{i}") for i in range(30))
             secret = replace(a, id=FactId("secret"), sensitive=True)
-            closed = replace(b, id=FactId("closed"), invalid_at=11.0, expired_at=15.0)
+            closed = replace(
+                b,
+                id=FactId("closed"),
+                invalid_at=TemporalValue(11.0, TimePrecision.SECOND),
+                expired_at=15.0,
+            )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 for session_id in {source_a.session_id, source_b.session_id}:

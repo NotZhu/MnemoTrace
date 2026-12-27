@@ -25,6 +25,7 @@ from mnemotrace.application.fact_preparation import prepare_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SpaceId
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef
 from mnemotrace.ports.inference import (
     InferenceInputTooLarge,
@@ -69,9 +70,38 @@ def test_resolving_known_comparisons_ignores_pair_orientation() -> None:
         }
 
         updated = ComparisonCandidates(
-            {old.id: replace(old, invalid_at=30.0, expired_at=100.0)}, (reverse,)
+            {
+                old.id: replace(
+                    old,
+                    invalid_at=TemporalValue(30.0, TimePrecision.SECOND),
+                    expired_at=100.0,
+                )
+            },
+            (reverse,),
         )
         assert resolve_known_comparisons(updated, previous, decisions) == {}
+        plan = replace(old, kind=FactKind.PLAN)
+        for before, after in (
+            (old, replace(old, valid_at=TemporalValue(10.0, TimePrecision.MINUTE))),
+            (old, plan),
+            (
+                plan,
+                replace(
+                    plan,
+                    schedule=Schedule(
+                        deadline=TemporalValue(50.0, TimePrecision.SECOND)
+                    ),
+                ),
+            ),
+        ):
+            assert (
+                resolve_known_comparisons(
+                    ComparisonCandidates({old.id: after}, (reverse,)),
+                    ComparisonCandidates({old.id: before}, (original,)),
+                    decisions,
+                )
+                == {}
+            )
 
     asyncio.run(exercise())
 
@@ -216,7 +246,7 @@ def test_comparison_sends_unique_facts_and_keeps_pair_order() -> None:
             new,
             id=FactId("conflict"),
             text="甲负责星河项目",
-            valid_at=10.0,
+            valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             subject=EntityRef(Entity(SPACE, "甲").id),
             predicate=replace(new.predicate, value="manages"),
             object=new.subject,

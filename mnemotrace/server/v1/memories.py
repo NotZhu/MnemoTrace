@@ -16,7 +16,7 @@ from ...application.answer import Answer, AnswerDeltaEvent
 from ...application.recall import Recall, RecallQuery, resolve_recall_models
 from ...domain.entity import Entity, EntityType
 from ...domain.ids import FactId, MessageId, SpaceId
-from ...domain.time import optional_utc_datetime, utc_datetime
+from ...domain.time import utc_datetime
 from ...domain.values import Label
 from ...ports.inference import Embedder
 from ...ports.queries import (
@@ -37,7 +37,13 @@ from ..dependencies import (
 )
 from ..errors import problem_responses
 from ..schemas.common import ResourceId
-from ..schemas.memory import FactResponse, MessageResponse, RecallResponse
+from ..schemas.memory import (
+    FactResponse,
+    MessageResponse,
+    RecallResponse,
+    schedule_response,
+    temporal_response,
+)
 from .audit_schemas import (
     ChangeListScope,
     ChangePageCursor,
@@ -280,12 +286,14 @@ async def get_graph(
                 object_entity_id=row.object_id,
                 predicate=row.predicate,
                 text=row.text,
-                valid_at=optional_utc_datetime(row.valid_at),
-                invalid_at=optional_utc_datetime(row.invalid_at),
+                kind=row.kind,
+                schedule=schedule_response(row.schedule),
+                valid_at=temporal_response(row.valid_at),
+                invalid_at=temporal_response(row.invalid_at),
                 status="history"
-                if row.invalid_at is not None and row.invalid_at <= at
+                if row.invalid_at is not None and row.invalid_at.value <= at
                 else "future"
-                if row.valid_at is not None and row.valid_at > at
+                if row.valid_at is not None and row.valid_at.value > at
                 else "current",
             )
         )
@@ -406,7 +414,7 @@ async def list_timeline(
                 return TimelinePageCursor(
                     scope=scope,
                     evaluated_at=evaluated_at,
-                    valid_at=fact.valid_at,
+                    valid_at=fact.valid_at.value,
                     fact_id=fact.id.value,
                 )
 

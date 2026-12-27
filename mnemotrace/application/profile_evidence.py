@@ -8,6 +8,7 @@ from ..domain.entity import Entity
 from ..domain.enums import ProfileGroup, Source
 from ..domain.fact import Fact
 from ..domain.ids import EntityId
+from ..domain.temporal import epoch
 
 
 @dataclass(frozen=True)
@@ -29,8 +30,8 @@ class ProfileFactState:
             fact.source,
             fact.sensitive,
             fact.profile_groups,
-            fact.valid_at,
-            fact.invalid_at,
+            epoch(fact.valid_at),
+            epoch(fact.invalid_at),
         )
 
     def evidence_for(self, subject_id: EntityId) -> Self | None:

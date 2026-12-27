@@ -1,7 +1,6 @@
 """装配空间的会话、记忆写入和召回用例。"""
 
 from collections.abc import Sequence
-from datetime import UTC, tzinfo
 
 from ..domain.ids import SessionId, SpaceId
 from ..ports.inference import LLM, DecisionModel, Embedder
@@ -24,7 +23,6 @@ class Memory:
         embedder: 装配时已校验配置的嵌入端口。
         clock: 提供 UTC epoch 秒的时钟。
         ids: 提供不可复用标识的生成器。
-        timezone: 解释日历日期的时区，默认 UTC。
         exclude_sensitive: 是否排除召回中的敏感事实，由服务端设置。
         reranker: 由服务端装配且获准接收候选正文的可选重排端口。
         vector_min_cosine: 向量候选的最低余弦分数，包含阈值本身。
@@ -43,7 +41,6 @@ class Memory:
         embedder: Embedder,
         clock: Clock,
         ids: IdGenerator,
-        timezone: tzinfo = UTC,
         exclude_sensitive: bool = False,
         reranker: Reranker | None = None,
         vector_min_cosine: float = DEFAULT_VECTOR_MIN_COSINE,
@@ -67,7 +64,6 @@ class Memory:
             embedder=embedder,
             clock=clock,
             ids=ids,
-            timezone=timezone,
         )
         self._space_id = space_id
         self._storage = storage

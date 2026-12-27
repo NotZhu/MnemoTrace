@@ -41,6 +41,7 @@ from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision, epoch
 from mnemotrace.domain.values import LiteralValue, Predicate
 from mnemotrace.ports.inference import InvalidStructuredOutput
 from mnemotrace.ports.queries import FactFilter, FactQuery
@@ -120,6 +121,8 @@ class _Model(FakeLLM):
                     "predicate": _PREDICATE.value,
                     "object": {"kind": "Literal", "value": "英文"},
                     "text": _CURRENT,
+                    "kind": "STATE",
+                    "schedule": None,
                     "valid_at": message["sent_at"],
                     "invalid_at": None,
                     "source_message_numbers": [source],
@@ -195,7 +198,7 @@ def test_remember_commits_messages_facts_indexes_and_audit(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,
                 object=LiteralValue("中文"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             profile = Profile(
                 scope.id, {"language": (ProfileEntry(old.text, (old.id,)),)}, 10.0
@@ -232,15 +235,21 @@ def test_remember_commits_messages_facts_indexes_and_audit(
                 MessageId("incoming-1"),
             )
             created, cutoff = result.fact_changes
-            assert created.before is None and created.after.valid_at == 50.0
+            assert created.before is None and created.after.valid_at == TemporalValue(
+                50.0, TimePrecision.SECOND
+            )
             assert created.after.provenance == (result.message_ids[0],)
             assert (
                 cutoff.before,
                 cutoff.after.invalid_at,
                 cutoff.after.expired_at,
-            ) == (old, 50.0, 100.0)
+            ) == (old, TemporalValue(50.0, TimePrecision.SECOND), 100.0)
             assert cutoff.cutoff_triggers == (
-                CutoffTrigger(created.after.id, 50.0, (result.message_ids[0],)),
+                CutoffTrigger(
+                    created.after.id,
+                    TemporalValue(50.0, TimePrecision.SECOND),
+                    (result.message_ids[0],),
+                ),
             )
             assert created.cursor < cutoff.cursor
             assert model.comparison_calls == [(old.text,)]
@@ -291,7 +300,7 @@ def test_remember_separates_audit_time_from_future_candidate_created_at(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,
                 object=LiteralValue("中文"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 created_at=900.0,
             )
             model = _Model(verdicts={old.text: verdict})
@@ -318,7 +327,9 @@ def test_remember_separates_audit_time_from_future_candidate_created_at(
             if verdict == "conflict":
                 (cutoff,) = changes
                 assert cutoff.changed_at == 100.0
-                assert cutoff.after.invalid_at == 100.0
+                assert cutoff.after.invalid_at == TemporalValue(
+                    100.0, TimePrecision.SECOND
+                )
                 assert cutoff.after.expired_at == old.created_at
             else:
                 assert changes == ()
@@ -336,7 +347,7 @@ def test_remember_can_commit_only_messages(database: PgDatabase, empty: bool) ->
             old = replace(
                 fact(project, "old", text="星河项目的语言待确认"),
                 predicate=_PREDICATE,
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             model, embedder = (
                 _Model(verdicts={old.text: "unknown"}, empty=empty),
@@ -386,7 +397,7 @@ def test_remember_adds_erasable_evidence_to_manual_fact(
                 fact(project, "old", text=_CURRENT),
                 predicate=_PREDICATE,
                 object=LiteralValue("英文"),
-                valid_at=100.0,
+                valid_at=TemporalValue(100.0, TimePrecision.SECOND),
             )
             model = _Model(verdicts={old.text: "duplicate"}, sensitive=sensitive)
             memory = _memory(scope, storage, model, _Embedder())
@@ -435,19 +446,19 @@ def test_remember_rejudges_only_changed_pairs(
             stable = replace(
                 fact(project, "a-stable", text="星河项目初次比较的事实"),
                 predicate=_PREDICATE,
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             added = replace(
                 stable,
                 id=FactId("b-added"),
                 text="星河项目首次比较后加入的事实",
-                valid_at=20.0,
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
             )
             newer = replace(
                 stable,
                 id=FactId("c-added"),
                 text="星河项目重判期间加入的事实",
-                valid_at=30.0,
+                valid_at=TemporalValue(30.0, TimePrecision.SECOND),
             )
             gate = _ComparisonGate(1 if second_update == "none" else 2)
             model, embedder = (
@@ -489,7 +500,9 @@ def test_remember_rejudges_only_changed_pairs(
                     assert len(result.fact_changes) == 2
                     assert result.fact_changes[0].after.id == FactId("new-0")
                     assert result.fact_changes[1].after.id == added.id
-                    assert result.fact_changes[1].after.invalid_at == 100.0
+                    assert result.fact_changes[1].after.invalid_at == TemporalValue(
+                        100.0, TimePrecision.SECOND
+                    )
             assert len(model.extraction_calls) == 1
             assert embedder.calls == [(_CURRENT,)]
             assert model.comparison_calls == [(stable.text,), (added.text,)]
@@ -537,7 +550,7 @@ def test_remember_rejudges_newly_ranked_fact_and_drops_evicted_conflict(
                 replace(
                     fact(project, f"old-{index}", text=f"星河 候选说明 {index}"),
                     predicate=_PREDICATE,
-                    valid_at=10.0,
+                    valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 )
                 for index in range(6)
             )
@@ -604,7 +617,7 @@ def test_remember_revalidates_time_and_reads_latest_sources(
                 fact(project, "old", text=_CURRENT),
                 predicate=_PREDICATE,
                 object=LiteralValue("英文"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             verdict: Verdict = "duplicate" if update == "metadata" else "unknown"
             gate = _ComparisonGate()
@@ -630,7 +643,15 @@ def test_remember_revalidates_time_and_reads_latest_sources(
                     else:
                         cutoff = 20.0 if update == "shorten" else 100.0
                         await writer.save_facts(
-                            (replace(old, invalid_at=cutoff, expired_at=105.0),),
+                            (
+                                replace(
+                                    old,
+                                    invalid_at=TemporalValue(
+                                        cutoff, TimePrecision.SECOND
+                                    ),
+                                    expired_at=105.0,
+                                ),
+                            ),
                             changed_at=105.0,
                         )
                 gate.resume[0].set()
@@ -657,7 +678,9 @@ def test_remember_revalidates_time_and_reads_latest_sources(
                 assert result.fact_changes == ()
             else:
                 (change,) = result.fact_changes
-                assert change.before is None and change.after.valid_at == sent_at
+                assert change.before is None and change.after.valid_at == TemporalValue(
+                    sent_at, TimePrecision.SECOND
+                )
 
     run(exercise())
 
@@ -756,6 +779,8 @@ def test_remember_writes_disjoint_facts_without_comparison(
                         **template,
                         "object": {"kind": "Literal", "value": language},
                         "text": f"星河项目在第 {start} 至 {end} 秒使用{language}",
+                        "kind": "STATE",
+                        "schedule": None,
                         "valid_at": f"1970-01-01T00:00:{start:02d}Z",
                         "invalid_at": f"1970-01-01T00:00:{end:02d}Z",
                     }
@@ -778,7 +803,10 @@ def test_remember_writes_disjoint_facts_without_comparison(
                 saved = await reader.query_facts(
                     FactQuery(FactFilter(state="all")), reference_time=100.0
                 )
-            assert [(row.object, row.valid_at, row.invalid_at) for row in saved] == [
+            assert [
+                (row.object, epoch(row.valid_at), epoch(row.invalid_at))
+                for row in saved
+            ] == [
                 (LiteralValue("中文"), 10.0, 20.0),
                 (LiteralValue("英文"), 20.0, 30.0),
             ]
@@ -801,7 +829,7 @@ def test_remember_rejects_inflight_erasure(
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             gate = _ComparisonGate()
             model = _Model(
@@ -894,7 +922,7 @@ def test_remember_rolls_back_failed_writes(
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             model, embedder = (
                 _Model(verdicts={old.text: "conflict"}, invalid=fault == "comparison"),
@@ -1040,7 +1068,7 @@ def test_remember_propagates_commit_failure_without_resending(
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
                 predicate=_PREDICATE,
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
             model = _Model(verdicts={old.text: "conflict", _CURRENT: "duplicate"})
             memory = _memory(scope, storage, model, _Embedder())
@@ -1230,14 +1258,16 @@ def test_remember_records_write_lock_duration_for_long_timeline(
         async with _workspace(database, TimedStorage) as (scope, storage):
             project = Entity(scope.id, "星河项目")
             old = replace(
-                fact(project, "old", text=_CURRENT), predicate=_PREDICATE, valid_at=1.0
+                fact(project, "old", text=_CURRENT),
+                predicate=_PREDICATE,
+                valid_at=TemporalValue(1.0, TimePrecision.SECOND),
             )
             history = tuple(
                 replace(
                     old,
                     id=FactId(f"history-{index:03}"),
                     text=f"历史安排 {index}",
-                    invalid_at=120.0,
+                    invalid_at=TemporalValue(120.0, TimePrecision.SECOND),
                     expired_at=20.0,
                 )
                 for index in range(250)

@@ -122,8 +122,8 @@ def test_salience_above_baseline_requires_last_access(
         with psycopg.connect(dsn) as conn:
             issue_key(conn, scope.owner_id)
             conn.execute(
-                "INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at) "
-                "VALUES (%s, %s, %s, %s)",
+                "INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at, timezone) "
+                "VALUES (%s, %s, %s, %s, 'UTC')",
                 (scope.id.value, scope.owner_id, scope.name, scope.created_at),
             )
             conn.execute(
@@ -135,8 +135,8 @@ def test_salience_above_baseline_requires_last_access(
                 """
                 INSERT INTO mnemotrace.facts
                     (space_id, fact_id, subject_id, predicate, object_value, text,
-                     created_at, labels, sensitive, source)
-                VALUES (%s, %s, %s, '喜欢', '茶', '喜欢茶', 10, '{}', false, 'manual')
+                     created_at, labels, sensitive, source, kind)
+                VALUES (%s, %s, %s, '喜欢', '茶', '喜欢茶', 10, '{}', false, 'manual','STATE')
                 """,
                 (*fact_key, subject.id.value),
             )

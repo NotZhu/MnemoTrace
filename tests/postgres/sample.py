@@ -14,6 +14,7 @@ from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 
 
@@ -107,6 +108,7 @@ def fact(
         测试空间内有效起点未知的事实。
     """
     return Fact(
+        kind=FactKind.STATE,
         id=FactId(identifier),
         space_id=subject.space_id,
         subject=EntityRef(subject.id),

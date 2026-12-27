@@ -124,7 +124,7 @@ def test_worker_starts_configured_consumers_with_matching_pool_limit(
 @pytest.mark.parametrize(
     ("configured", "expected"), [(None, "UTC"), ("Asia/Shanghai", "Asia/Shanghai")]
 )
-def test_worker_loads_extraction_timezone(
+def test_worker_loads_default_space_timezone(
     monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str
 ) -> None:
     """命令行按部署配置选择时区，省略时保持 UTC。"""
@@ -141,20 +141,20 @@ def test_worker_loads_extraction_timezone(
     run_worker.assert_awaited_once()
     settings = run_worker.await_args_list[0].args[0]
     assert isinstance(settings, RuntimeSettings)
-    assert str(settings.extraction_timezone) == expected
+    assert settings.default_space_timezone == expected
 
 
 @pytest.mark.parametrize("configured", ["Invalid/TimeZone", ""])
 @pytest.mark.parametrize(
     "entrypoint", [worker.main, server_main], ids=["worker", "http"]
 )
-def test_process_rejects_invalid_extraction_timezone_before_starting(
+def test_process_rejects_invalid_default_space_timezone_before_starting(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     configured: str,
     entrypoint: Callable[[], int],
 ) -> None:
-    """HTTP 与 worker 在启动前拒绝无效的抽取时区。"""
+    """HTTP 与 worker 在启动前拒绝无效的空间默认时区。"""
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", "dbname=unused")
     monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", configured)
     monkeypatch.setattr(sys, "argv", ["mnemotrace"])

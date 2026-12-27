@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -14,11 +15,18 @@ from mnemotrace.domain.entity import EntityType
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, MessageId
+from mnemotrace.domain.temporal import (
+    FactKind,
+    Schedule,
+    TemporalValue,
+    TimePrecision,
+    epoch,
+)
 from mnemotrace.domain.values import LiteralValue
 from mnemotrace.ports.storage import CutoffTrigger
 
 from ..ports.fakes import FakeEmbedder, FakeIdGenerator
-from .adjudication_samples import SPACE, candidate
+from .adjudication_samples import SPACE, at_second, candidate
 
 
 def _prepare(*extracted: ExtractedFact) -> tuple[PreparedFact, ...]:
@@ -41,6 +49,7 @@ def _decide(
     return calculate_fact_writes(
         prepared,
         decisions,
+        timezone=UTC,
         existing_facts={item.id: item for item in old},
         changed_at=110.0,
     )
@@ -98,7 +107,11 @@ def test_duplicates_choose_one_stable_target_and_merges_sources() -> None:
         replace(selected, id=FactId("b")),
         replace(selected, id=FactId("0"), created_at=60.0),
     )
-    conflicting = replace(selected, id=FactId("conflicting"), valid_at=5.0)
+    conflicting = replace(
+        selected,
+        id=FactId("conflicting"),
+        valid_at=at_second(5.0),
+    )
     result = _decide(
         (repeat, same_group),
         (*alternatives, selected, conflicting),
@@ -234,17 +247,17 @@ def test_unknown_allows_direct_support_of_existing_fact_only() -> None:
     [(None, 20.0, "conflict"), (10.0, 10.0, "conflict"), (10.0, 20.0, "unknown")],
     ids=["unknown-start", "same-start", "uncertain-verdict"],
 )
-def test_uncertain_new_pair_stays_original_only(
+def test_uncertain_order_keeps_conflicts_but_suspends_unknown(
     start: float | None, other_start: float, verdict: Verdict
 ) -> None:
-    """无从确认先后或关系时，双方仅保留原文。"""
+    """冲突先后不明时保留双方，关系未知时仅保留原文。"""
     first, second = _prepare(
         candidate("one", start=start), candidate("two", start=other_start)
     )
     result = _decide(
         (first, second), (), FactComparison((first.fact.id, second.fact.id), verdict)
     )
-    assert result.facts == ()
+    assert result.facts == (() if verdict == "unknown" else (first.fact, second.fact))
     assert result.cutoff_triggers == {}
 
 
@@ -265,11 +278,19 @@ def test_termination_and_multiple_cutoffs_use_actual_application_order() -> None
         ),
     )
     saved = {fact.id: fact for fact in result.facts}
-    assert saved[old.fact.id].invalid_at == 20.0
+    assert saved[old.fact.id].invalid_at == at_second(20.0)
     assert saved[old.fact.id].expired_at == 110.0
     assert result.cutoff_triggers[old.fact.id] == (
-        CutoffTrigger(later.fact.id, 40.0, later.fact.provenance),
-        CutoffTrigger(sooner.fact.id, 20.0, sooner.fact.provenance),
+        CutoffTrigger(
+            later.fact.id,
+            at_second(40.0),
+            later.fact.provenance,
+        ),
+        CutoffTrigger(
+            sooner.fact.id,
+            at_second(20.0),
+            sooner.fact.provenance,
+        ),
     )
 
 
@@ -292,16 +313,22 @@ def test_bounded_conflict_updates_cutoff_only_for_overlapping_facts(
         (later,), (old.fact,), FactComparison((later.fact.id, old.fact.id), "conflict")
     )
     if old_end <= 20.0:
-        assert result.facts == (replace(later.fact, expired_at=110.0),)
+        assert result.facts == (later.fact,)
         assert result.cutoff_triggers == {}
         return
 
-    assert {fact.id: (fact.valid_at, fact.invalid_at) for fact in result.facts} == {
+    assert {
+        fact.id: (epoch(fact.valid_at), epoch(fact.invalid_at)) for fact in result.facts
+    } == {
         old.fact.id: (10.0, 20.0),
         later.fact.id: (20.0, 30.0),
     }
     assert result.cutoff_triggers[old.fact.id] == (
-        CutoffTrigger(later.fact.id, 20.0, later.fact.provenance),
+        CutoffTrigger(
+            later.fact.id,
+            at_second(20.0),
+            later.fact.provenance,
+        ),
     )
     assert next(fact for fact in result.facts if fact.id == old.fact.id).expired_at == (
         old.fact.expired_at
@@ -334,9 +361,13 @@ def test_earliest_existing_successor_closes_backfill(nearest_first: bool) -> Non
         ),
     )
     (saved,) = result.facts
-    assert saved.invalid_at == 60.0
+    assert saved.invalid_at == at_second(60.0)
     assert result.cutoff_triggers[saved.id] == (
-        CutoffTrigger(nearest.fact.id, 60.0, nearest.fact.provenance),
+        CutoffTrigger(
+            nearest.fact.id,
+            at_second(60.0),
+            nearest.fact.provenance,
+        ),
     )
     assert result.vectors == {saved.id: historical.vector}
 
@@ -361,10 +392,14 @@ def test_cutoff_enables_duplicate_evidence_to_cover_final_interval() -> None:
         FactComparison((termination.fact.id, original.fact.id), "conflict"),
     )
     updated = next(fact for fact in result.facts if fact.id == original.fact.id)
-    assert updated.invalid_at == 30.0
+    assert updated.invalid_at == at_second(30.0)
     assert updated.provenance == (*original.fact.provenance, *matching.fact.provenance)
     assert result.cutoff_triggers[original.fact.id] == (
-        CutoffTrigger(termination.fact.id, 30.0, termination.fact.provenance),
+        CutoffTrigger(
+            termination.fact.id,
+            at_second(30.0),
+            termination.fact.provenance,
+        ),
     )
 
 
@@ -382,7 +417,7 @@ def test_duplicate_evidence_is_checked_against_the_final_cutoff() -> None:
     closed = next(fact for fact in terminated.facts if fact.id == original.fact.id)
     later = _decide((repeat,), (closed,), duplicate)
 
-    assert closed.invalid_at == 30.0
+    assert closed.invalid_at == at_second(30.0)
     assert later.facts == ()
     assert combined == terminated
 
@@ -416,9 +451,13 @@ def test_batch_change_keeps_disjoint_facts_and_uses_later_evidence() -> None:
         (),
         FactComparison((earlier.fact.id, later.fact.id), "conflict"),
     )
-    assert [fact.invalid_at for fact in result.facts] == [10.0, 20.0, None]
+    assert [epoch(fact.invalid_at) for fact in result.facts] == [10.0, 20.0, None]
     assert result.cutoff_triggers[earlier.fact.id] == (
-        CutoffTrigger(later.fact.id, 20.0, later.fact.provenance),
+        CutoffTrigger(
+            later.fact.id,
+            at_second(20.0),
+            later.fact.provenance,
+        ),
     )
 
 
@@ -440,7 +479,11 @@ def test_projected_cutoff_uses_the_compared_candidate_sources() -> None:
     ).provenance == (*representative.fact.provenance, *corroboration.fact.provenance)
     assert result.cutoff_triggers == {
         old.fact.id: (
-            CutoffTrigger(representative.fact.id, 20.0, corroboration.fact.provenance),
+            CutoffTrigger(
+                representative.fact.id,
+                at_second(20.0),
+                corroboration.fact.provenance,
+            ),
         )
     }
 
@@ -468,12 +511,20 @@ def test_cutoff_requires_support_retained_by_new_representative(
 
     result = _decide((representative, alias, later), (old.fact,), *comparisons)
     saved = {fact.id: fact for fact in result.facts}
-    assert saved[representative.fact.id].invalid_at == 40.0
+    assert saved[representative.fact.id].invalid_at == TemporalValue(
+        40.0, TimePrecision.SECOND
+    )
     assert saved[representative.fact.id].provenance == representative.fact.provenance
     if direct_conflict:
-        assert saved[old.fact.id].invalid_at == 20.0
+        assert saved[old.fact.id].invalid_at == TemporalValue(
+            20.0, TimePrecision.SECOND
+        )
         assert result.cutoff_triggers[old.fact.id] == (
-            CutoffTrigger(representative.fact.id, 20.0, representative.fact.provenance),
+            CutoffTrigger(
+                representative.fact.id,
+                at_second(20.0),
+                representative.fact.provenance,
+            ),
         )
     else:
         assert old.fact.id not in saved
@@ -512,14 +563,22 @@ def test_newly_covering_support_can_trigger_a_cutoff(
     result = _decide(items, (old.fact,), *comparisons)
     saved = {fact.id: fact for fact in result.facts}
     if closes_representative:
-        assert saved[representative.fact.id].invalid_at == 40.0
-        assert saved[old.fact.id].invalid_at == 20.0
+        assert saved[representative.fact.id].invalid_at == TemporalValue(
+            40.0, TimePrecision.SECOND
+        )
+        assert saved[old.fact.id].invalid_at == TemporalValue(
+            20.0, TimePrecision.SECOND
+        )
         assert saved[representative.fact.id].provenance == (
             *representative.fact.provenance,
             *alias.fact.provenance,
         )
         assert result.cutoff_triggers[old.fact.id] == (
-            CutoffTrigger(representative.fact.id, 20.0, alias.fact.provenance),
+            CutoffTrigger(
+                representative.fact.id,
+                at_second(20.0),
+                alias.fact.provenance,
+            ),
         )
     else:
         assert saved[representative.fact.id].invalid_at is None
@@ -549,17 +608,25 @@ def test_newly_covering_support_can_enable_an_earlier_cutoff() -> None:
         FactComparison((second_alias.fact.id, first.fact.id), "conflict"),
         FactComparison((first_alias.fact.id, old.fact.id), "conflict"),
     )
-    assert {fact.id: fact.invalid_at for fact in result.facts} == {
+    assert {fact.id: epoch(fact.invalid_at) for fact in result.facts} == {
         old.fact.id: 20.0,
         first.fact.id: 30.0,
         second.fact.id: 40.0,
         latest.fact.id: None,
     }
     assert result.cutoff_triggers[old.fact.id] == (
-        CutoffTrigger(first.fact.id, 20.0, first_alias.fact.provenance),
+        CutoffTrigger(
+            first.fact.id,
+            at_second(20.0),
+            first_alias.fact.provenance,
+        ),
     )
     assert result.cutoff_triggers[first.fact.id] == (
-        CutoffTrigger(second.fact.id, 30.0, second_alias.fact.provenance),
+        CutoffTrigger(
+            second.fact.id,
+            at_second(30.0),
+            second_alias.fact.provenance,
+        ),
     )
 
 
@@ -595,11 +662,123 @@ def test_duplicate_evidence_requires_a_surviving_independent_cutoff(
         assert saved[first.fact.id] == first.fact
         assert not result.cutoff_triggers
     else:
-        assert saved[first.fact.id].invalid_at == 35.0
+        assert saved[first.fact.id].invalid_at == TemporalValue(
+            35.0, TimePrecision.SECOND
+        )
         assert saved[first.fact.id].provenance == (
             *first.fact.provenance,
             *first_alias.fact.provenance,
         )
         assert result.cutoff_triggers[first.fact.id][-1] == CutoffTrigger(
-            earlier.fact.id, 35.0, earlier.fact.provenance
+            earlier.fact.id,
+            at_second(35.0),
+            earlier.fact.provenance,
         )
+
+
+def _date(month: int, day: int | None = None) -> TemporalValue:
+    return TemporalValue(
+        datetime(2026, month, day or 1, tzinfo=UTC).timestamp(),
+        TimePrecision.MONTH if day is None else TimePrecision.DAY,
+    )
+
+
+@pytest.mark.parametrize("arrival", ["forward", "reverse", "batch"])
+def test_adjacent_months_close_in_calendar_order(arrival: str) -> None:
+    early, late = _prepare(
+        replace(candidate("early"), valid_at=_date(9)),
+        replace(candidate("late"), valid_at=_date(10)),
+    )
+    change = FactComparison((late.fact.id, early.fact.id), "conflict")
+    if arrival == "forward":
+        result = _decide((late,), (early.fact,), change)
+    elif arrival == "reverse":
+        result = _decide((early,), (late.fact,), change)
+    else:
+        result = _decide((late, early), (), change)
+    written = {fact.id: fact for fact in result.facts}
+    assert written[early.fact.id] == replace(
+        early.fact,
+        invalid_at=_date(10),
+        expired_at=110.0 if arrival == "forward" else early.fact.created_at,
+    )
+    assert result.cutoff_triggers == {
+        early.fact.id: (CutoffTrigger(late.fact.id, _date(10), late.fact.provenance),)
+    }
+
+
+@pytest.mark.parametrize("kind", [FactKind.STATE, FactKind.PLAN])
+def test_overlapping_precision_windows_keep_both(kind: FactKind) -> None:
+    early, late = _prepare(
+        replace(candidate("early"), kind=kind, valid_at=_date(10)),
+        replace(
+            candidate("late"),
+            kind=FactKind.EVENT if kind is FactKind.PLAN else kind,
+            valid_at=_date(10, 15),
+        ),
+    )
+    change = FactComparison((late.fact.id, early.fact.id), "conflict")
+    assert _decide((late,), (early.fact,), change).facts == (late.fact,)
+    assert _decide((early,), (late.fact,), change).facts == (early.fact,)
+    result = _decide((early, late), (), change)
+    assert result.facts == (early.fact, late.fact)
+    assert not result.cutoff_triggers
+
+
+def test_completion_coexists_and_cancellation_never_closes_an_earlier_event() -> None:
+    plan, done, previous = _prepare(
+        replace(
+            candidate("plan"),
+            kind=FactKind.PLAN,
+            valid_at=_date(3, 1),
+            schedule=Schedule(start=_date(4, 1)),
+        ),
+        replace(candidate("done"), kind=FactKind.EVENT, valid_at=_date(3, 20)),
+        replace(candidate("cancelled"), kind=FactKind.EVENT, valid_at=_date(2, 28)),
+    )
+    result = _decide(
+        (plan, done, previous),
+        (),
+        FactComparison((done.fact.id, plan.fact.id), "coexists"),
+        FactComparison((plan.fact.id, previous.fact.id), "conflict"),
+    )
+    assert result.facts == (plan.fact, done.fact, previous.fact)
+    assert not result.cutoff_triggers
+
+
+def test_duplicate_event_does_not_supply_end_or_refine_precision() -> None:
+    event = replace(candidate("event"), kind=FactKind.EVENT, valid_at=_date(5))
+    old, supplement, precise = _prepare(
+        event,
+        replace(event, invalid_at=_date(5, 4), provenance=(MessageId("end"),)),
+        replace(event, valid_at=_date(5, 1), provenance=(MessageId("day"),)),
+    )
+    result = _decide(
+        (supplement, precise),
+        (old.fact,),
+        *(
+            FactComparison((other.fact.id, old.fact.id), "duplicate")
+            for other in (supplement, precise)
+        ),
+    )
+    assert result.facts == (
+        replace(old.fact, provenance=(*old.fact.provenance, *precise.fact.provenance)),
+    )
+    assert supplement.fact.expired_at == supplement.fact.created_at
+
+
+def test_unrepresentable_next_year_keeps_conflicting_facts() -> None:
+    year = TemporalValue(
+        datetime(9999, 1, 1, tzinfo=UTC).timestamp(), TimePrecision.YEAR
+    )
+    early, late = _prepare(
+        replace(candidate("early"), valid_at=year),
+        candidate("late", start=year.value + 86400),
+    )
+    result = _decide(
+        (late,),
+        (early.fact,),
+        FactComparison((late.fact.id, early.fact.id), "conflict"),
+    )
+    assert result.facts == (late.fact,)
+    assert not result.cutoff_triggers

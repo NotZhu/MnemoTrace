@@ -105,7 +105,7 @@ test('replays lost submissions and reads the original message after recall', asy
           evidence: [{
             fact_id: FACT_ID,
             text: '默认导出 CSV。',
-            valid_at: TIME,
+            kind: 'STATE', schedule: null, valid_at: { value: TIME, precision: 'SECOND' },
             invalid_at: null,
             source_message_ids: [messageId],
             relation: null,
@@ -348,9 +348,9 @@ test('pages operations and follows audit evidence back to a session message', as
   const auditItem = {
     fact_id: FACT_ID,
     changed_at: TIME,
-    before: { valid_at: null, invalid_at: null },
-    after: { valid_at: null, invalid_at: TIME },
-    cutoff_triggers: [{ fact_id: CAUSE_ID, valid_end: TIME, source_message_ids: [MESSAGE_ID] }],
+    before: { kind: 'STATE', schedule: null, valid_at: null, invalid_at: null },
+    after: { kind: 'STATE', schedule: null, valid_at: null, invalid_at: { value: TIME, precision: 'SECOND' } },
+    cutoff_triggers: [{ fact_id: CAUSE_ID, valid_end: { value: TIME, precision: 'SECOND' }, source_message_ids: [MESSAGE_ID] }],
   }
   const message = {
     message_id: MESSAGE_ID, session_id: SESSION_ID, content: '以后使用 XLSX。',
@@ -439,7 +439,7 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
     evidence: [{
       fact_id: FACT_ID,
       text: '喜欢 TypeScript',
-      valid_at: TIME,
+      kind: 'STATE', schedule: null, valid_at: { value: TIME, precision: 'SECOND' },
       invalid_at: null,
       source_message_ids: [MESSAGE_ID],
       relation: null,

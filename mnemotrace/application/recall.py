@@ -13,6 +13,7 @@ from ..domain.fact import Fact
 from ..domain.ids import EntityId, FactId, MessageId, SpaceId
 from ..domain.message import Message
 from ..domain.salience import FactSalience
+from ..domain.temporal import FactKind, Schedule, TemporalValue, epoch
 from ..domain.values import EntityRef, Label, Predicate
 from ..ports.inference import Embedder, InferenceError, validate_embedding_batch
 from ..ports.queries import FactFilter
@@ -171,8 +172,10 @@ class RecallEvidence:
 
     fact_id: FactId
     text: str
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    schedule: Schedule | None
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
     source_message_ids: tuple[MessageId, ...]
     relation: RecallRelation | None = None
 
@@ -189,6 +192,8 @@ class RecallEvidence:
         return cls(
             fact.id,
             fact.text,
+            fact.kind,
+            fact.schedule,
             fact.valid_at,
             fact.invalid_at,
             fact.provenance,
@@ -539,7 +544,7 @@ async def _rank_candidates(
     def ranking_key(fact_id: FactId) -> tuple[float, float]:
         relevance = relevance_scores_by_id[fact_id]
         recency_bonus = (
-            _recency_bonus(facts[fact_id].valid_at, reference_time)
+            _recency_bonus(epoch(facts[fact_id].valid_at), reference_time)
             if use_recency
             else 0.0
         )

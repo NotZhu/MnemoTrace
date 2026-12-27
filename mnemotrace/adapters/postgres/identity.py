@@ -1,5 +1,6 @@
 """签发和验证与账号绑定的高熵 API key。"""
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -13,6 +14,7 @@ from psycopg.rows import TupleRow, class_row
 from psycopg_pool import AsyncConnectionPool
 
 from ...domain.space import Space
+from ...runtime_settings import read_default_space_timezone
 from ..runtime import SystemClock, UuidGenerator
 from .rows import INSERT_SPACE, space_insert_values
 
@@ -69,18 +71,23 @@ async def authenticate(
 
 def issue_key(conn: Connection[TupleRow], owner_id: str) -> IssuedApiKey:
     """为账号签发 key，在同一事务内初始化首次签发所需的账号和空间。"""
-    space = Space(
-        UuidGenerator().new_space_id(), owner_id, "default", SystemClock().now()
-    )
+    space_id = UuidGenerator().new_space_id()
     with conn.transaction():
         inserted = conn.execute(
             """
             INSERT INTO mnemotrace.accounts (owner_id, default_space_id)
             VALUES (%s, %s) ON CONFLICT (owner_id) DO NOTHING
             """,
-            (owner_id, space.id.value),
+            (owner_id, space_id.value),
         ).rowcount
         if inserted:
+            space = Space(
+                space_id,
+                owner_id,
+                "default",
+                SystemClock().now(),
+                timezone=read_default_space_timezone(os.environ),
+            )
             conn.execute(INSERT_SPACE, space_insert_values(space))
         # READ COMMITTED 下新语句能读取刚结束的并发首签事务。
         row = conn.execute(

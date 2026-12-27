@@ -8,6 +8,7 @@ from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import EntityId, FactId, MessageId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, Predicate
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import GraphEdge, GraphEdgeBatch
@@ -52,12 +53,12 @@ def test_adjacent_edges_match_fact_filters_and_bound_space(
             work, family = Label("professional_details"), Label("family")
             incoming = replace(
                 _edge("01-in", incoming_from, endpoint, provenance=(source_a.id,)),
-                valid_at=5.0,
+                valid_at=TemporalValue(5.0, TimePrecision.SECOND),
                 labels=(work,),
             )
             active = replace(
                 _edge("02-active", endpoint, outgoing_to, provenance=(source_b.id,)),
-                valid_at=20.0,
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 labels=(family,),
             )
             records = (
@@ -65,17 +66,20 @@ def test_adjacent_edges_match_fact_filters_and_bound_space(
                 active,
                 replace(
                     _edge("03-ended", endpoint, outgoing_to),
-                    valid_at=5.0,
-                    invalid_at=20.0,
+                    valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+                    invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
                     expired_at=20.0,
                 ),
                 replace(
                     _edge("04-ended-unknown", endpoint, outgoing_to),
-                    invalid_at=20.0,
+                    invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
                     expired_at=20.0,
                 ),
                 _edge("05-unknown", endpoint, outgoing_to),
-                replace(_edge("06-future", endpoint, outgoing_to), valid_at=21.0),
+                replace(
+                    _edge("06-future", endpoint, outgoing_to),
+                    valid_at=TemporalValue(21.0, TimePrecision.SECOND),
+                ),
                 replace(_edge("07-sensitive", endpoint, hidden), sensitive=True),
                 replace(
                     _edge("08-predicate", endpoint, outgoing_to),
@@ -185,10 +189,20 @@ def test_outgoing_edges_filter_before_ordered_batch_limit(database: PgDatabase) 
             foreign = Entity(sibling.id, right.name)
             member, manages = Predicate("member_of"), Predicate("manages")
             loop = replace(
-                _edge("b-self", right, right), predicate=member, valid_at=20.0
+                _edge("b-self", right, right),
+                predicate=member,
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
             )
-            first = replace(_edge("a-out", right, tip), predicate=manages, valid_at=5.0)
-            later = replace(_edge("0-out", left, right), predicate=member, valid_at=5.0)
+            first = replace(
+                _edge("a-out", right, tip),
+                predicate=manages,
+                valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+            )
+            later = replace(
+                _edge("0-out", left, right),
+                predicate=member,
+                valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+            )
             other_relation = replace(
                 first,
                 id=FactId("0-other-predicate"),
@@ -198,13 +212,30 @@ def test_outgoing_edges_filter_before_ordered_batch_limit(database: PgDatabase) 
                 later,
                 loop,
                 first,
-                replace(_edge("0-in", tip, right), predicate=member, valid_at=5.0),
+                replace(
+                    _edge("0-in", tip, right),
+                    predicate=member,
+                    valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+                ),
                 replace(first, id=FactId("0-sensitive"), sensitive=True),
-                replace(first, id=FactId("0-ended"), invalid_at=20.0, expired_at=20.0),
-                replace(first, id=FactId("0-future"), valid_at=21.0),
+                replace(
+                    first,
+                    id=FactId("0-ended"),
+                    invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
+                    expired_at=20.0,
+                ),
+                replace(
+                    first,
+                    id=FactId("0-future"),
+                    valid_at=TemporalValue(21.0, TimePrecision.SECOND),
+                ),
                 replace(first, id=FactId("0-unknown"), valid_at=None),
                 other_relation,
-                replace(fact(right, "0-literal"), predicate=member, valid_at=5.0),
+                replace(
+                    fact(right, "0-literal"),
+                    predicate=member,
+                    valid_at=TemporalValue(5.0, TimePrecision.SECOND),
+                ),
             )
             async with storage.session(scope.id, write=True) as writer:
                 for entity in (left, right, tip):
@@ -215,7 +246,7 @@ def test_outgoing_edges_filter_before_ordered_batch_limit(database: PgDatabase) 
                 foreign_edge = replace(
                     _edge(loop.id.value, foreign, foreign),
                     predicate=member,
-                    valid_at=20.0,
+                    valid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 )
                 await writer.save_facts((foreign_edge,), changed_at=21.0)
 

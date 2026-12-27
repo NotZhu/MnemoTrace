@@ -1,7 +1,7 @@
 """定义 REST 空间管理和请求头的契约。"""
 
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, NotRequired, Self
 
 from fastapi import Header
 from pydantic import (
@@ -19,7 +19,7 @@ from typing_extensions import TypedDict
 from ...domain.space import Space
 from ...domain.time import utc_datetime
 from ..mcp.settings import MCP_TOOLS, McpToolName
-from ..schemas.common import NonblankText
+from ..schemas.common import IanaTimezone, NonblankText
 
 
 def _strip_text(value: object) -> object:
@@ -47,11 +47,12 @@ type _SpaceNameText = Annotated[
 ]
 
 
-class SpaceName(BaseModel):
+@with_config(ConfigDict(extra="forbid"))
+class SpaceName(TypedDict):
     """创建空间时提供的名称。"""
 
-    model_config = ConfigDict(extra="forbid")
     name: _SpaceNameText
+    timezone: NotRequired[IanaTimezone]
 
 
 @with_config(ConfigDict(extra="forbid", json_schema_extra={"minProperties": 1}))
@@ -85,6 +86,7 @@ class SpaceResponse(BaseModel):
 
     space_id: str
     name: str
+    timezone: str
     memory_decay: bool
     profile_auto_refresh: bool
     session_summary_enabled: bool
@@ -98,6 +100,7 @@ class SpaceResponse(BaseModel):
         return cls(
             space_id=space.id.value,
             name=space.name,
+            timezone=space.timezone,
             memory_decay=space.memory_decay,
             profile_auto_refresh=space.profile_auto_refresh,
             session_summary_enabled=space.session_summary_enabled,

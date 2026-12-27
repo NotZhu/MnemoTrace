@@ -18,6 +18,7 @@ from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import EntityId, FactId, MessageId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.ports.queries import FactFilter
 from mnemotrace.ports.storage import GraphEdge
@@ -42,7 +43,7 @@ def _relation(
         fact(subject, identifier, text=text, provenance=provenance),
         object=EntityRef(target.id),
         predicate=Predicate("links_to"),
-        valid_at=10.0,
+        valid_at=TemporalValue(10.0, TimePrecision.SECOND),
     )
 
 
@@ -109,20 +110,23 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
             text = source.content
             current = replace(
                 fact(subject, "current", text=text, provenance=(source.id,)),
-                valid_at=100.0,
+                valid_at=TemporalValue(100.0, TimePrecision.SECOND),
             )
             unknown = fact(subject, "unknown", text=text)
             stopped = replace(
                 fact(subject, "stopped", text=text),
-                valid_at=10.0,
-                invalid_at=100.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
+                invalid_at=TemporalValue(100.0, TimePrecision.SECOND),
                 expired_at=100.0,
             )
-            future = replace(fact(subject, "future", text=text), valid_at=101.0)
+            future = replace(
+                fact(subject, "future", text=text),
+                valid_at=TemporalValue(101.0, TimePrecision.SECOND),
+            )
             hidden = tuple(
                 replace(
                     fact(subject, f"00-hidden-{index:02}", text=text),
-                    valid_at=100.0,
+                    valid_at=TemporalValue(100.0, TimePrecision.SECOND),
                     sensitive=True,
                 )
                 for index in range(33)
@@ -143,7 +147,8 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
 
             other_subject = Entity(other.id, "另一个合成主体")
             other_fact = replace(
-                fact(other_subject, "00-foreign", text=text), valid_at=100.0
+                fact(other_subject, "00-foreign", text=text),
+                valid_at=TemporalValue(100.0, TimePrecision.SECOND),
             )
             async with storage.session(other.id, write=True) as writer:
                 await writer.upsert_entity(other_subject)
@@ -188,12 +193,12 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
                     unknown.id,
                 ]
                 assert recalled.evidence[:2] == (
-                    RecallEvidence(current.id, text, 100.0, None, (source.id,)),
-                    RecallEvidence(stopped.id, text, 10.0, 100.0, ()),
+                    RecallEvidence.from_fact(current),
+                    RecallEvidence.from_fact(stopped),
                 )
             assert (
                 await restricted.recall(RecallQuery("上线前看哪些记录", top_k=1))
-            ).evidence == (RecallEvidence(current.id, text, 100.0, None, (source.id,)),)
+            ).evidence == (RecallEvidence.from_fact(current),)
 
     run(exercise())
 
@@ -234,7 +239,10 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             subject = Entity(scope.id, "合成主体")
-            current = replace(fact(subject, "current", text="发布规范"), valid_at=10.0)
+            current = replace(
+                fact(subject, "current", text="发布规范"),
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
+            )
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 await writer.save_facts((current,), changed_at=10.0)
@@ -269,7 +277,15 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
                 if not updated:
                     async with storage.session(scope.id, write=True) as writer:
                         await writer.save_facts(
-                            (replace(current, invalid_at=50.0, expired_at=100.0),),
+                            (
+                                replace(
+                                    current,
+                                    invalid_at=TemporalValue(
+                                        50.0, TimePrecision.SECOND
+                                    ),
+                                    expired_at=100.0,
+                                ),
+                            ),
                             changed_at=100.0,
                         )
                     updated = True
@@ -280,10 +296,13 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
                 space_id=scope.id, storage=storage, embedder=embedder, clock=FakeClock()
             )
             assert (await recall.recall(RecallQuery("发布规范"))).evidence == (
-                RecallEvidence(current.id, current.text, 10.0, None, ()),
+                RecallEvidence.from_fact(current),
             )
             assert (await recall.recall(RecallQuery("发布规范"))).evidence == (
-                RecallEvidence(current.id, current.text, 10.0, 50.0, ()),
+                replace(
+                    RecallEvidence.from_fact(current),
+                    invalid_at=TemporalValue(50, TimePrecision.SECOND),
+                ),
             )
 
     run(exercise())
@@ -350,9 +369,7 @@ def test_recall_keeps_authorized_evidence_when_erased_during_reranking(
                 resume.set()
 
             result = inflight.result()
-            assert result.evidence == (
-                RecallEvidence(second.id, second.text, None, None, (source.id,)),
-            )
+            assert result.evidence == (RecallEvidence.from_fact(second),)
             assert result.degraded_reason is None
 
     run(exercise())
@@ -376,7 +393,9 @@ def test_graph_recall_filters_every_bridge_before_expanding(
             )
             good = _relation(root, valid, "a-good")
             ended = replace(
-                _relation(root, closed, "b-ended"), invalid_at=20.0, expired_at=20.0
+                _relation(root, closed, "b-ended"),
+                invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
+                expired_at=20.0,
             )
             good_tail = _relation(valid, tip, "c-good-tail")
             ended_tail = _relation(closed, tip, "d-ended-tail")

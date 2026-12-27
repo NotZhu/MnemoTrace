@@ -10,12 +10,12 @@ from datetime import UTC, datetime, tzinfo
 from typing import TypedDict, cast
 
 from ..diagnostics import correlation_id
-from ..domain._validation import timestamp
 from ..domain.entity import EntityType
 from ..domain.enums import ProfileGroup, Role
 from ..domain.errors import DomainError
 from ..domain.ids import MessageId
 from ..domain.message import Message
+from ..domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from ..domain.time import optional_utc_datetime
 from ..domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from ..ports.inference import (
@@ -28,9 +28,11 @@ from ..ports.inference import (
 from .session_summary import RECENT_MESSAGE_WINDOW
 
 _ISO_CALENDAR_TIME = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
-    r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]{1,6})?)?"
-    r"(?:Z|[+-][0-9]{2}:[0-5][0-9])?)?"
+    r"(?P<year>[0-9]{4})(?:-W(?P<week>[0-9]{2})"
+    r"|-(?P<month>[0-9]{2})(?:-(?P<day>[0-9]{2})"
+    r"(?:[T ](?P<hour>[0-9]{2})(?::(?P<minute>[0-9]{2})"
+    r"(?::(?P<second>[0-9]{2})(?:[.][0-9]{1,6})?)?)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?)?)?"
 )
 _LOG = logging.getLogger(__name__)
 _MAX_TRUNCATION_SPLIT_DEPTH = 2
@@ -185,18 +187,26 @@ following rules in order, independently for each validity boundary:
    when the assertion is explicitly current or immediately effective and no
    other effective time is specified. If a specified effective time cannot be
    resolved, leave valid_at null.
-4. For plans, commitments, and scheduled actions, use their establishment
-   time as valid_at. Preserve execution dates and deadlines in the fact text.
-   Set invalid_at when the assertion ceases to hold. Use a termination time as
-   the start of an assertion describing that termination.
-5. Preserve the precision supported by the source in both the fact text and
-   the resolved boundaries. Use ISO 8601 dates (YYYY-MM-DD) for determined
-   calendar days or date-times (YYYY-MM-DDTHH:MM[:SS[.ffffff]]) for determined
-   instants. When using a message's sent_at as a boundary, keep its full
-   timestamp. Date-only boundaries use local midnight. Preserve explicit offsets
-   (Z or ±HH:MM) when supported; otherwise use the input time zone. A local
-   time must identify a unique instant. Do not invent missing calendar
-   components or time-zone offsets.
+4. Use STATE for continuing states, preferences and activities in progress.
+   Use EVENT for occurrences, including actual completion and explicit cancellation.
+   Leave an event end null unless the evidence establishes it. Never infer an end
+   from the precision of its start. A correction of a mistaken claim is not a cancellation.
+   Use PLAN for intentions, commitments and scheduled actions. Its valid_at is
+   establishment, invalid_at is cancellation or replacement. Keep execution dates
+   and deadlines in the fact text and in schedule (start, end, deadline). Never
+   infer a start from a deadline. Use null for schedule without supported dates
+   and for all non-plans. A schedule end requires a strictly earlier start.
+   On rescheduling, record the new plan separately. For explicit cancellation,
+   record an EVENT identifying the cancelled plan and its original schedule in text,
+   starting at cancellation time. If both decisions are in this batch and no
+   separate positive plan interval can be established, emit only that cancellation
+   EVENT. Completion does not cancel a plan. Do not infer completion from elapsed time.
+5. Keep the original precision. Use YYYY, YYYY-MM, YYYY-Www (ISO week), YYYY-MM-DD,
+   or YYYY-MM-DDTHH[:MM[:SS[.ffffff]]]. Keep the full timestamp when using sent_at.
+   Preserve explicit offsets (Z or ±HH:MM) for instants, otherwise use the input
+   time zone. Never guess ambiguous times, missing components or offsets.
+   Both invalid_at and schedule.end are exclusive. Through May 3 inclusive
+   means an end on May 4, using local calendar days.
 
 Tag each fact with supported labels that directly match its topic, or use an empty array.
 Set sensitive to true only for private or regulated personal data, not for ordinary everyday
@@ -240,8 +250,10 @@ class ExtractedFact:
     predicate: Predicate
     object: UserMention | EntityMention | LiteralValue
     text: str
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    schedule: Schedule | None
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
     provenance: tuple[MessageId, ...]
     labels: tuple[Label, ...]
     sensitive: bool
@@ -259,7 +271,15 @@ class _Endpoint(TypedDict):
     value: str | None
 
 
+class _ScheduleOutput(TypedDict):
+    start: str | None
+    end: str | None
+    deadline: str | None
+
+
 class _FactOutput(TypedDict):
+    kind: str
+    schedule: _ScheduleOutput | None
     subject: _Endpoint
     predicate: str
     object: _Endpoint
@@ -310,18 +330,24 @@ _FACT = _object_schema(
             }
         ),
         "text": _STRING,
+        "kind": {"type": "string", "enum": [item.value for item in FactKind]},
+        "schedule": _nullable(
+            _object_schema(
+                {key: _nullable(_STRING) for key in ("start", "end", "deadline")}
+            )
+        ),
         "valid_at": {
             **_nullable(_STRING),
             "description": (
                 "The effective start of the assertion. "
-                "An ISO 8601 date or date-time, or null if undetermined."
+                "An ISO year, month, week, date or date-time, or null if undetermined."
             ),
         },
         "invalid_at": {
             **_nullable(_STRING),
             "description": (
                 "The exclusive effective end of the assertion. "
-                "An ISO 8601 date or date-time, or null if undetermined."
+                "An ISO year, month, week, date or date-time, or null if undetermined."
             ),
         },
         "source_message_numbers": {"type": "array", "items": _INT},
@@ -631,20 +657,9 @@ def _parse_fact(
             len(raw["source_message_numbers"]) - len(refs),
         )
         provenance = tuple(numbered[ref].message.id for ref in sorted(refs))
-    valid_at = check(
-        lambda: _parse_time(raw["valid_at"], timezone, changes, path="valid_at")
-    )
-    invalid_at = check(
-        lambda: _parse_time(raw["invalid_at"], timezone, changes, path="invalid_at")
-    )
-    if valid_at is not None and invalid_at is not None and valid_at >= invalid_at:
-        issues.append(
-            ValidationIssue(
-                "The validity start time must precede the end time; "
-                "set invalid_at to null if there is no explicit later end time.",
-                "invalid_at",
-            )
-        )
+    kind = FactKind(raw["kind"])
+    valid_at, invalid_at = _parse_validity(raw, timezone, changes, issues)
+    schedule = _parse_schedule(kind, raw["schedule"], timezone, changes, issues)
     obj = raw["object"]
     subject = check(lambda: _entity_mention(raw["subject"], changes, path="subject"))
     has_current_user_evidence = any(
@@ -678,6 +693,8 @@ def _parse_fact(
         and text is not None
     )
     return ExtractedFact(
+        kind=kind,
+        schedule=schedule,
         subject=subject,
         predicate=predicate,
         object=object_value,
@@ -725,44 +742,100 @@ def _entity_mention(
     return EntityMention(_text(value, path=value_path), EntityType(raw["kind"]))
 
 
+def _parse_validity(
+    raw: _FactOutput,
+    timezone: tzinfo,
+    changes: Counter[tuple[str, str]],
+    issues: list[ValidationIssue],
+) -> tuple[TemporalValue | None, TemporalValue | None]:
+    valid_at = _parse_time(raw["valid_at"], timezone, changes, issues, path="valid_at")
+    invalid_at = _parse_time(
+        raw["invalid_at"], timezone, changes, issues, path="invalid_at"
+    )
+    if (
+        valid_at is not None
+        and invalid_at is not None
+        and valid_at.value >= invalid_at.value
+    ):
+        issues.append(
+            ValidationIssue(
+                "The validity start time must precede the end time; "
+                "set invalid_at to null if there is no explicit later end time.",
+                "invalid_at",
+            )
+        )
+    return valid_at, invalid_at
+
+
+def _parse_schedule(
+    kind: FactKind,
+    dates: _ScheduleOutput | None,
+    timezone: tzinfo,
+    changes: Counter[tuple[str, str]],
+    issues: list[ValidationIssue],
+) -> Schedule | None:
+    if dates is None:
+        return None
+    if kind is not FactKind.PLAN:
+        issues.append(ValidationIssue("Only PLAN can have a schedule.", "schedule"))
+        return None
+
+    # 仅在日程字段解析失败时跳过区间校验，避免把无效时间当作缺失值。
+    previous_issue_count = len(issues)
+    start = _parse_time(
+        dates["start"], timezone, changes, issues, path="schedule.start"
+    )
+    end = _parse_time(dates["end"], timezone, changes, issues, path="schedule.end")
+    deadline = _parse_time(
+        dates["deadline"], timezone, changes, issues, path="schedule.deadline"
+    )
+    if len(issues) != previous_issue_count:
+        return None
+    try:
+        return Schedule(start, end, deadline)
+    except DomainError:
+        issues.append(
+            ValidationIssue(
+                "Provide a start or deadline. An end requires a strictly earlier start.",
+                "schedule",
+            )
+        )
+        return None
+
+
 def _parse_time(
     raw: str | None,
     timezone: tzinfo,
     changes: Counter[tuple[str, str]],
+    issues: list[ValidationIssue],
     *,
     path: str,
-) -> float | None:
+) -> TemporalValue | None:
     if raw is None:
         return None
     value = raw.strip()
     if value != raw:
         changes[path, "trimmed"] += 1
     try:
-        if _ISO_CALENDAR_TIME.fullmatch(value) is None:
+        match = _ISO_CALENDAR_TIME.fullmatch(value)
+        if match is None or match.lastgroup is None:
             raise ValueError
-        if value[10:11] == " ":
-            changes[path, "date_time_separator"] += 1
-        parsed = datetime.fromisoformat(value)
-        at = (
-            parsed.timestamp()
-            if parsed.tzinfo is not None
-            else _local_timestamp(parsed, timezone)
-        )
-        return timestamp(at, "事实时间", DomainError)
+        precision = TimePrecision[match.lastgroup.upper()]
+        year = int(match["year"])
+        if precision is TimePrecision.WEEK:
+            return TemporalValue.from_iso_week(year, int(match["week"]), timezone)
+        if precision in (TimePrecision.YEAR, TimePrecision.MONTH):
+            parsed = datetime(year, int(match["month"] or 1), 1)
+        else:
+            if value[10:11] == " ":
+                changes[path, "date_time_separator"] += 1
+            parsed = datetime.fromisoformat(value)
+        return TemporalValue.from_calendar(parsed, precision, timezone)
     except (ValueError, OverflowError):
-        raise InvalidStructuredOutput(
-            "The time format is invalid; provide a resolvable ISO 8601 date or date-time.",
-            path=path,
-        ) from None
-
-
-def _local_timestamp(local: datetime, timezone: tzinfo) -> float:
-    instants: set[datetime] = set()
-    for fold in (0, 1):
-        # 在 UTC 去重，因为同一时区的 datetime 比较会忽略 fold。
-        instant = local.replace(tzinfo=timezone, fold=fold).astimezone(UTC)
-        if instant.astimezone(timezone).replace(tzinfo=None) == local:
-            instants.add(instant)
-    if len(instants) != 1:
-        raise ValueError("本地时刻须在配置时区内唯一")
-    return instants.pop().timestamp()
+        issues.append(
+            ValidationIssue(
+                "The time format is invalid; provide an ISO year, month, week, date or date-time.",
+                path=path,
+            )
+        )
+        return None

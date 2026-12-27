@@ -26,6 +26,7 @@ from mnemotrace.domain.enums import Source
 from mnemotrace.domain.ids import FactId, SessionId, SpaceId
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, Predicate
 from mnemotrace.ports.inference import Embedder
 from mnemotrace.ports.reranker import Reranker
@@ -77,8 +78,8 @@ def corpus(database: PgDatabase) -> Corpus:
         records = (
             replace(
                 fact(root, resource_id("old"), text="dispatchtag CSV"),
-                valid_at=10.0,
-                invalid_at=20.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
+                invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 expired_at=21.0,
             ),
             replace(
@@ -88,23 +89,23 @@ def corpus(database: PgDatabase) -> Corpus:
                     text="dispatchtag XLSX",
                     provenance=(source.id,),
                 ),
-                valid_at=20.0,
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 created_at=21.0,
             ),
             replace(
                 fact(root, resource_id("hidden"), text="dispatchtag 敏感"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 sensitive=True,
             ),
             replace(
                 fact(root, resource_id("seed"), text="dispatchtag 组长属于发布组"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 predicate=predicate,
                 object=EntityRef(mid.id),
             ),
             replace(
                 fact(mid, resource_id("tail"), text="发布组归工程部"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 predicate=predicate,
                 object=EntityRef(tail.id),
             ),
@@ -171,7 +172,7 @@ def test_space_stats_count_visible_facts_and_saved_messages(
                         fact(subject, resource_id("undated")),
                         replace(
                             fact(subject, resource_id("future")),
-                            valid_at=86_400.0,
+                            valid_at=TemporalValue(86_400.0, TimePrecision.SECOND),
                             labels=(Label("technology"), Label("food")),
                         ),
                     ),
@@ -287,23 +288,27 @@ def test_recall_filters_candidates_before_ranking(
         )
         lexical = replace(
             fact(root, "z-lexical", text="channellex", provenance=(original.id,)),
-            valid_at=10.0,
+            valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             labels=(technology,),
         )
         semantic = replace(
             lexical, id=FactId("z-semantic"), text="合成向量", labels=(professional,)
         )
         hidden = replace(lexical, id=FactId("z-hidden"), sensitive=True)
-        future = replace(lexical, id=FactId("z-future"), valid_at=20.0)
+        future = replace(
+            lexical,
+            id=FactId("z-future"),
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+        )
         path = replace(
             fact(root, "z-path", text="首跳", provenance=(original.id,)),
-            valid_at=10.0,
+            valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             labels=(technology,),
             object=EntityRef(middle.id),
         )
         final = replace(
             fact(middle, "z-tail", text="末跳", provenance=(original.id,)),
-            valid_at=10.0,
+            valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             labels=(professional,),
             object=EntityRef(tail.id),
         )
@@ -320,7 +325,7 @@ def test_recall_filters_candidates_before_ranking(
         decoys = tuple(
             replace(
                 fact(root, f"a-{index:02}", text="channellex"),
-                valid_at=10.0,
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 labels=(technology,),
             )
             for index in range(36)
@@ -587,8 +592,14 @@ def test_http_timeline_groups_superseded_chains_and_respects_sensitivity(
         settings = Settings(RuntimeSettings(database.runtime))
         scope = corpus.sibling
         subject = Entity(scope.id, "时间线主体")
-        old = replace(fact(subject, "tl_old", text="住在杭州"), valid_at=100.0)
-        latest = replace(fact(subject, "tl_new", text="住在上海"), valid_at=200.0)
+        old = replace(
+            fact(subject, "tl_old", text="住在杭州"),
+            valid_at=TemporalValue(100.0, TimePrecision.SECOND),
+        )
+        latest = replace(
+            fact(subject, "tl_new", text="住在上海"),
+            valid_at=TemporalValue(200.0, TimePrecision.SECOND),
+        )
         undated = replace(fact(subject, "tl_undated", text="无发生时间"), valid_at=None)
         async with pool(database.runtime) as connections, _http(settings) as client:
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
@@ -596,9 +607,23 @@ def test_http_timeline_groups_superseded_chains_and_respects_sensitivity(
                 await writer.upsert_entity(subject)
                 await writer.save_facts((old, latest, undated), changed_at=10.0)
                 await writer.save_facts(
-                    (replace(old, invalid_at=200.0, expired_at=20.0),),
+                    (
+                        replace(
+                            old,
+                            invalid_at=TemporalValue(200.0, TimePrecision.SECOND),
+                            expired_at=20.0,
+                        ),
+                    ),
                     changed_at=20.0,
-                    cutoff_triggers={old.id: (CutoffTrigger(latest.id, 200.0, ()),)},
+                    cutoff_triggers={
+                        old.id: (
+                            CutoffTrigger(
+                                latest.id,
+                                TemporalValue(200.0, TimePrecision.SECOND),
+                                (),
+                            ),
+                        )
+                    },
                 )
             response = await client.get(
                 f"/v1/spaces/{scope.id.value}/timeline", headers=corpus.headers
@@ -938,11 +963,15 @@ def test_http_recall_matches_core_order_and_boundaries(
                     ]
                     for field in ("valid_at", "invalid_at"):
                         stamp = item[field]
-                        assert (
-                            datetime.fromisoformat(stamp).timestamp()
-                            if stamp is not None
-                            else None
-                        ) == getattr(expected_item, field)
+                        expected_time = getattr(expected_item, field)
+                        if expected_time is None:
+                            assert stamp is None
+                        else:
+                            assert (
+                                datetime.fromisoformat(stamp["value"]).timestamp()
+                                == expected_time.value
+                            )
+                            assert stamp["precision"] == expected_time.precision
                     relation = expected_item.relation
                     if relation is not None:
                         assert item["relation"] == {
@@ -992,10 +1021,11 @@ def test_http_recall_matches_core_order_and_boundaries(
             subject = Entity(corpus.scope.id, "近期排序合成主体")
             older = replace(
                 fact(subject, "recency-older", text="recencytag older"),
-                valid_at=now - 90 * 86_400,
+                valid_at=TemporalValue(now - 90 * 86_400, TimePrecision.SECOND),
             )
             recent = replace(
-                fact(subject, "recency-recent", text="recencytag recent"), valid_at=now
+                fact(subject, "recency-recent", text="recencytag recent"),
+                valid_at=TemporalValue(now, TimePrecision.SECOND),
             )
             async with storage.session(corpus.scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
@@ -1173,8 +1203,8 @@ def test_http_fact_pages_and_message_scope(
                 )
             ).json()
             assert (
-                old["valid_at"],
-                old["invalid_at"],
+                old["valid_at"]["value"],
+                old["invalid_at"]["value"],
                 old["created_at"],
                 old["expired_at"],
             ) == (
@@ -1230,8 +1260,8 @@ def test_calendar_bounds_round_trip_in_fact_reads(
         subject = Entity(corpus.scope.id, "旧档案")
         old = replace(
             fact(subject, resource_id("calendar-bounds"), text="temporalfixture"),
-            valid_at=-62_135_596_800.0,
-            invalid_at=253_402_300_799.0,
+            valid_at=TemporalValue(-62_135_596_800.0, TimePrecision.SECOND),
+            invalid_at=TemporalValue(253_402_300_799.0, TimePrecision.SECOND),
             created_at=253_402_300_799.0,
             expired_at=253_402_300_799.0,
         )
@@ -1251,8 +1281,10 @@ def test_calendar_bounds_round_trip_in_fact_reads(
             (item,) = first.json()["items"]
             assert item["fact_id"] == old.id.value
             assert item["text"] == old.text
-            assert item["valid_at"] == "0001-01-01T00:00:00Z"
-            assert item["invalid_at"] == item["created_at"] == item["expired_at"]
+            assert item["valid_at"]["value"] == "0001-01-01T00:00:00Z"
+            assert (
+                item["invalid_at"]["value"] == item["created_at"] == item["expired_at"]
+            )
             assert item["expired_at"] == "9999-12-31T23:59:59Z"
             detail = await client.get(f"{path}/{old.id.value}", headers=corpus.headers)
             assert detail.status_code == 200 and detail.json() == item
@@ -1453,7 +1485,10 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
     scope_id = corpus.sibling.id
     subject = Entity(scope_id, "合成重排")
     items = tuple(
-        replace(fact(subject, f"rank-{i}", text=f"rankedtag {i}"), valid_at=20.0)
+        replace(
+            fact(subject, f"rank-{i}", text=f"rankedtag {i}"),
+            valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+        )
         for i in range(6)
     )
     hidden = replace(
@@ -1698,7 +1733,11 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             elif after_queue in {"expire", "sensitive"}:
                 current = items[5]
                 updated = (
-                    replace(current, invalid_at=now + 1, expired_at=now + 1)
+                    replace(
+                        current,
+                        invalid_at=TemporalValue(now + 1, TimePrecision.SECOND),
+                        expired_at=now + 1,
+                    )
                     if after_queue == "expire"
                     else replace(current, sensitive=True)
                 )

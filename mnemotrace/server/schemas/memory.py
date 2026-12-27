@@ -18,6 +18,7 @@ from ...application.recall import (
 from ...domain.enums import Role, Source
 from ...domain.fact import Fact
 from ...domain.message import Message
+from ...domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from ...domain.time import optional_utc_datetime, utc_datetime
 from ...domain.values import KNOWN_LABELS, Label
 from .common import SessionKey
@@ -64,13 +65,44 @@ class RelationResponse(BaseModel):
         )
 
 
+class TemporalResponse(BaseModel):
+    value: datetime
+    precision: TimePrecision
+
+    @classmethod
+    def from_time(cls, time: TemporalValue) -> Self:
+        return cls(value=utc_datetime(time.value), precision=time.precision)
+
+
+def temporal_response(time: TemporalValue | None) -> TemporalResponse | None:
+    return TemporalResponse.from_time(time) if time is not None else None
+
+
+class ScheduleResponse(BaseModel):
+    start: TemporalResponse | None
+    end: TemporalResponse | None
+    deadline: TemporalResponse | None
+
+
+def schedule_response(schedule: Schedule | None) -> ScheduleResponse | None:
+    if schedule is None:
+        return None
+    return ScheduleResponse(
+        start=temporal_response(schedule.start),
+        end=temporal_response(schedule.end),
+        deadline=temporal_response(schedule.deadline),
+    )
+
+
 class EvidenceResponse(BaseModel):
     """模型可使用的事实证据，不展开原文。"""
 
     fact_id: str
     text: str
-    valid_at: datetime | None
-    invalid_at: datetime | None
+    kind: FactKind
+    schedule: ScheduleResponse | None
+    valid_at: TemporalResponse | None
+    invalid_at: TemporalResponse | None
     source_message_ids: list[str]
     relation: RelationResponse | None
 
@@ -78,8 +110,10 @@ class EvidenceResponse(BaseModel):
 class _EvidenceFields(TypedDict):
     fact_id: str
     text: str
-    valid_at: datetime | None
-    invalid_at: datetime | None
+    kind: FactKind
+    schedule: ScheduleResponse | None
+    valid_at: TemporalResponse | None
+    invalid_at: TemporalResponse | None
     source_message_ids: list[str]
     relation: RelationResponse | None
 
@@ -88,8 +122,10 @@ def _evidence_fields(evidence: RecallEvidence) -> _EvidenceFields:
     return {
         "fact_id": evidence.fact_id.value,
         "text": evidence.text,
-        "valid_at": optional_utc_datetime(evidence.valid_at),
-        "invalid_at": optional_utc_datetime(evidence.invalid_at),
+        "kind": evidence.kind,
+        "schedule": schedule_response(evidence.schedule),
+        "valid_at": temporal_response(evidence.valid_at),
+        "invalid_at": temporal_response(evidence.invalid_at),
         "source_message_ids": [item.value for item in evidence.source_message_ids],
         "relation": (
             RelationResponse.from_relation(evidence.relation)

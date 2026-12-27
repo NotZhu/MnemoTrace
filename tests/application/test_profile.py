@@ -31,6 +31,7 @@ from mnemotrace.domain.enums import ProfileGroup, Source
 from mnemotrace.domain.ids import EntityId, FactId, SpaceId
 from mnemotrace.domain.profile import ProfileEntry
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.ports.inference import InvalidStructuredOutput
 from tests.inference.sample import CHAT_ENV, chat_response, configured_chat
 from tests.ports.fakes import FakeClock, FakeLLM, FakeStorage
@@ -83,7 +84,15 @@ class _ProfileLLM(FakeLLM):
 
 
 def _fact(identifier: str, text: str = "合成偏好") -> ProfileEvidence:
-    return ProfileEvidence(FactId(identifier), "language", text, 80.0, None)
+    return ProfileEvidence(
+        FactId(identifier),
+        "language",
+        text,
+        FactKind.STATE,
+        None,
+        TemporalValue(80, TimePrecision.SECOND),
+        None,
+    )
 
 
 def _generate(

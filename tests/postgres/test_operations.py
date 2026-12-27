@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime
 from types import TracebackType
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -79,6 +79,8 @@ class _Model(FakeLLM):
                     "predicate": "export_format",
                     "object": {"kind": "Literal", "value": "XLSX"},
                     "text": _FACT,
+                    "kind": "STATE",
+                    "schedule": None,
                     "valid_at": (
                         datetime.fromisoformat(message["sent_at"]).date().isoformat()
                         if self._starts_today
@@ -129,7 +131,6 @@ class _Scope:
         self,
         model: LLM,
         *,
-        timezone: tzinfo = UTC,
         decision: DecisionModel | None = None,
     ) -> OperationRunner:
         return OperationRunner(
@@ -142,7 +143,6 @@ class _Scope:
                 embedder=FakeEmbedder(),
                 clock=SystemClock(),
                 ids=UuidGenerator(),
-                timezone=timezone,
             ),
             worker._is_transient,
         )
@@ -154,7 +154,7 @@ async def _scope(
     *,
     limit: int = 10,
     configured: bool = True,
-    extraction_timezone: str = "UTC",
+    default_space_timezone: str = "UTC",
 ) -> AsyncIterator[_Scope]:
     owner = uuid4().hex
     with psycopg.connect(database.key_admin) as connection:
@@ -175,7 +175,7 @@ async def _scope(
     env = {
         "MNEMOTRACE_POSTGRES_DSN": database.runtime,
         "MNEMOTRACE_QUEUE_LIMIT": str(limit),
-        "MNEMOTRACE_EXTRACTION_TIMEZONE": extraction_timezone,
+        "MNEMOTRACE_EXTRACTION_TIMEZONE": default_space_timezone,
         **(config if configured else {}),
     }
     app = create_app(Settings.from_env(env))
@@ -213,7 +213,7 @@ def test_http_rejects_unrepresentable_sent_at_before_enqueue(
     """新批次的发言时刻须能转换到配置的抽取时区。"""
 
     async def exercise() -> None:
-        async with _scope(database, extraction_timezone="Asia/Shanghai") as scope:
+        async with _scope(database, default_space_timezone="Asia/Shanghai") as scope:
             session = await scope.new_session()
             headers = {**scope.headers, "Idempotency-Key": "boundary"}
             messages = [
@@ -256,17 +256,17 @@ def test_http_rejects_unrepresentable_sent_at_before_enqueue(
 def test_timezone_validation_preserves_admitted_replays(
     database: PgDatabase,
 ) -> None:
-    """受理时可表示的任务仍可重放，执行时复核当前抽取时区。"""
+    """任务受理、重放和执行使用空间创建时的时区。"""
 
     async def exercise() -> None:
         zone = ZoneInfo("Asia/Shanghai")
-        async with _scope(database, extraction_timezone=zone.key) as scope:
+        async with _scope(database, default_space_timezone=zone.key) as scope:
             session = await scope.new_session()
-            sent_at = "9999-12-31T23:30:00Z"
+            sent_at = "2026-12-31T23:30:00Z"
             text = "切换时区前受理的消息"
             key = "admitted-before-switch"
             existing = await PostgresOperations(
-                scope.connections, SubmissionSettings(UTC, 10, True)
+                scope.connections, SubmissionSettings(10, True)
             ).submit(
                 owner_id=scope.owner,
                 space_id=scope.space_id,
@@ -302,15 +302,14 @@ def test_timezone_validation_preserves_admitted_replays(
             assert conflict.json()["code"] == "idempotency_conflict"
 
             model = _Model()
-            assert await scope.runner(model, timezone=zone).run_once()
-            failed = (await scope.status(replay.headers["Location"])).json()
-            assert failed["status"] == "failed"
-            assert failed["error"] == {"code": "invalid_message"}
-            assert model.prompts == []
+            assert await scope.runner(model).run_once()
+            published = (await scope.status(replay.headers["Location"])).json()
+            assert published["status"] == "succeeded"
+            assert model.prompts[0]["timezone"] == zone.key
 
             accepted = await scope.submit(session, "without-sent-at", text)
             assert accepted.status_code == 202, accepted.text
-            assert await scope.runner(model, timezone=zone).run_once()
+            assert await scope.runner(model).run_once()
             published = (await scope.status(accepted.headers["Location"])).json()
             assert published["status"] == "succeeded"
             (message_id,) = published["message_ids"]
@@ -431,10 +430,10 @@ def test_http_admission_idempotency_capacity_and_publication(
     ("zone", "valid_at"),
     [("UTC", "2026-11-21T00:00:00Z"), ("Asia/Shanghai", "2026-11-21T16:00:00Z")],
 )
-def test_http_write_worker_uses_extraction_timezone(
+def test_http_write_worker_uses_space_timezone(
     database: PgDatabase, monkeypatch: pytest.MonkeyPatch, zone: str, valid_at: str
 ) -> None:
-    """午夜后的同一条原文按 worker 时区解析当日生效时刻。"""
+    """午夜后的同一条原文按空间时区解析，不受 worker 配置变化影响。"""
 
     @asynccontextmanager
     async def inference(
@@ -459,7 +458,7 @@ def test_http_write_worker_uses_extraction_timezone(
     monkeypatch.setattr(worker, "_consume", consume_one)
 
     async def exercise() -> None:
-        async with _scope(database, extraction_timezone=zone) as scope:
+        async with _scope(database, default_space_timezone=zone) as scope:
             session = await scope.new_session()
             admitted = await scope.client.post(
                 scope.path + "/remember",
@@ -479,7 +478,7 @@ def test_http_write_worker_uses_extraction_timezone(
             await asyncio.wait_for(
                 worker._run(
                     RuntimeSettings(
-                        database.runtime, extraction_timezone=ZoneInfo(zone)
+                        database.runtime, default_space_timezone="Europe/Paris"
                     ),
                     worker._WorkerConcurrency(write=1),
                 ),
@@ -492,7 +491,7 @@ def test_http_write_worker_uses_extraction_timezone(
             )
             assert facts.status_code == 200
             (item,) = facts.json()["items"]
-            assert item["valid_at"] == valid_at
+            assert item["valid_at"] == {"value": valid_at, "precision": "DAY"}
             (message_id,) = result["message_ids"]
             original = await scope.status(f"{scope.path}/messages/{message_id}")
             assert original.status_code == 200
@@ -869,7 +868,9 @@ def test_retry_holds_session_head_and_terminal_failure_releases_it(
         async def _structured_response(
             self, *, system: str, prompt: str, schema: Mapping[str, object]
         ) -> Mapping[str, object]:
-            (message,) = json.loads(prompt)["messages"]
+            context = json.loads(prompt)
+            assert context["timezone"] == "Asia/Shanghai"
+            (message,) = context["messages"]
             if message["content"] == "失败的前批":
                 raise failure
             return await super()._structured_response(
@@ -877,7 +878,7 @@ def test_retry_holds_session_head_and_terminal_failure_releases_it(
             )
 
     async def exercise() -> None:
-        async with _scope(database) as scope:
+        async with _scope(database, default_space_timezone="Asia/Shanghai") as scope:
             session, sibling = await scope.new_session(), await scope.new_session()
             first = await scope.submit(session, "first", "失败的前批")
             tail = await scope.submit(session, "tail", "同会话后批")
@@ -1509,5 +1510,92 @@ def test_optional_session_id_and_erased_empty_session(database: PgDatabase) -> N
             assert (await scope.submit(empty, "empty", _FACT)).json()[
                 "code"
             ] == "write_erased"
+
+    run(exercise())
+
+
+def test_reschedule_and_cancel_keep_independent_event_and_original_schedule(
+    database: PgDatabase,
+) -> None:
+    steps = {
+        "3 月 1 日决定 4 月 1 日参会": ("2026-03-01", "2026-04-01"),
+        "3 月 15 日将参会日期改至 4 月 10 日": ("2026-03-15", "2026-04-10"),
+        "3 月 20 日取消 4 月 10 日参会计划": ("2026-03-20", None),
+    }
+
+    class Model(FakeLLM):
+        calls = 0
+
+        async def _structured_response(
+            self, *, system: str, prompt: str, schema: Mapping[str, object]
+        ) -> Mapping[str, object]:
+            self.calls += 1
+            (message,) = json.loads(prompt)["messages"]
+            text = message["content"]
+            valid_at, start = steps[text]
+            return {
+                "facts": [
+                    {
+                        "subject": {"kind": "User", "value": None},
+                        "predicate": "conference_attendance",
+                        "object": {"kind": "Entity", "value": "合成会议"},
+                        "text": text,
+                        "kind": "PLAN" if start else "EVENT",
+                        "valid_at": valid_at,
+                        "invalid_at": None,
+                        "schedule": {"start": start, "end": None, "deadline": None}
+                        if start
+                        else None,
+                        "source_message_numbers": [message["message_number"]],
+                        "profile_groups": [],
+                        "labels": [],
+                        "sensitive": False,
+                    }
+                ]
+            }
+
+    async def exercise() -> None:
+        async with _scope(database) as scope:
+            session = await scope.new_session()
+            model = Model()
+            decision = FakeDecision(lambda left, right: "conflict")
+            runner = scope.runner(model, decision=decision)
+            for i, text in enumerate(steps):
+                admitted = await scope.submit(session, f"plan-{i}", text)
+                assert admitted.status_code == 202
+                assert await runner.run_once()
+                assert (await scope.status(admitted.headers["Location"])).json()[
+                    "status"
+                ] == "succeeded"
+            assert model.calls == 3
+            assert len(decision.batches) == 2
+            response = await scope.client.get(
+                scope.path + "/facts", params={"state": "all"}, headers=scope.headers
+            )
+            assert response.status_code == 200
+            first, second, cancelled = sorted(
+                response.json()["items"], key=lambda item: item["valid_at"]["value"]
+            )
+            assert first["kind"] == second["kind"] == "PLAN"
+            assert (
+                first["invalid_at"]
+                == second["valid_at"]
+                == {"value": "2026-03-15T00:00:00Z", "precision": "DAY"}
+            )
+            assert (
+                second["invalid_at"]
+                == cancelled["valid_at"]
+                == {"value": "2026-03-20T00:00:00Z", "precision": "DAY"}
+            )
+            assert first["schedule"]["start"] == {
+                "value": "2026-04-01T00:00:00Z",
+                "precision": "DAY",
+            }
+            assert second["schedule"]["start"] == {
+                "value": "2026-04-10T00:00:00Z",
+                "precision": "DAY",
+            }
+            assert cancelled["kind"] == "EVENT"
+            assert cancelled["schedule"] is cancelled["invalid_at"] is None
 
     run(exercise())

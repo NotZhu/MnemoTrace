@@ -2,13 +2,14 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 
 from ..domain.entity import Entity
 from ..domain.enums import ProfileGroup
 from ..domain.ids import FactId
 from ..domain.profile import Profile, ProfileEntry
+from ..domain.temporal import FactKind, Schedule, TemporalValue
 from ..ports.inference import (
     LLM,
     InferenceInputTooLarge,
@@ -130,8 +131,10 @@ class ProfileEvidence:
     id: FactId
     predicate: str
     text: str
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    schedule: Schedule | None
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
 
 
 async def read_visible_profile(
@@ -201,8 +204,10 @@ async def generate_profile(
                     "profile_groups": groups_by_id[fact.id],
                     "predicate": fact.predicate,
                     "text": fact.text,
-                    "valid_at": fact.valid_at,
-                    "invalid_at": fact.invalid_at,
+                    "kind": fact.kind.value,
+                    "schedule": asdict(fact.schedule) if fact.schedule else None,
+                    "valid_at": asdict(fact.valid_at) if fact.valid_at else None,
+                    "invalid_at": asdict(fact.invalid_at) if fact.invalid_at else None,
                 }
                 for number, fact in enumerate(numbered, start=1)
             ],

@@ -15,17 +15,18 @@ from .rows import fact_to_row
 _INSERT_FACT = """
     INSERT INTO mnemotrace.facts
         (space_id, fact_id, subject_id, predicate, object_entity_id, object_value,
+         kind, schedule, valid_at_precision, invalid_at_precision,
          text, valid_at, invalid_at, created_at, expired_at, labels, sensitive,
          source, profile_groups)
     VALUES (%(space_id)s, %(fact_id)s, %(subject_id)s, %(predicate)s,
-            %(object_entity_id)s, %(object_value)s, %(text)s,
+            %(object_entity_id)s, %(object_value)s, %(kind)s, %(schedule)s, %(valid_at_precision)s, %(invalid_at_precision)s, %(text)s,
             %(valid_at)s, %(invalid_at)s, %(created_at)s, %(expired_at)s,
             %(labels)s, %(sensitive)s, %(source)s, %(profile_groups)s)
     """
 
 _UPDATE_FACT = """
     UPDATE mnemotrace.facts
-    SET invalid_at = %(invalid_at)s, expired_at = %(expired_at)s,
+    SET invalid_at_precision = %(invalid_at_precision)s, invalid_at = %(invalid_at)s, expired_at = %(expired_at)s,
         labels = %(labels)s, sensitive = %(sensitive)s, profile_groups = %(profile_groups)s
     WHERE space_id = %(space_id)s AND fact_id = %(fact_id)s
     """
@@ -39,6 +40,13 @@ class FactWrite:
     after: Fact
     new_source_ids: tuple[MessageId, ...]
     triggers: tuple[CutoffTrigger, ...]
+
+
+def _insert_values(fact: Fact) -> dict[str, object]:
+    values: dict[str, object] = dict(fact_to_row(fact))
+    if values["schedule"] is not None:
+        values["schedule"] = Jsonb(values["schedule"])
+    return values
 
 
 def _fact_row_changes(before: Fact, after: Fact) -> bool:
@@ -86,7 +94,7 @@ async def write_fact_batch(
         async with conn.cursor() as cursor:
             if created:
                 await cursor.executemany(
-                    _INSERT_FACT, [fact_to_row(fact) for fact in created]
+                    _INSERT_FACT, [_insert_values(fact) for fact in created]
                 )
             if updated:
                 await cursor.executemany(
@@ -152,7 +160,8 @@ async def write_fact_batch(
                     record.cursor,
                     position,
                     trigger.fact_id.value,
-                    trigger.valid_end,
+                    trigger.valid_end.value,
+                    trigger.valid_end.precision.value,
                     [source.value for source in trigger.source_message_ids],
                 )
                 for record in records
@@ -162,9 +171,9 @@ async def write_fact_batch(
                 await cursor.executemany(
                     """
                     INSERT INTO mnemotrace.fact_change_triggers
-                        (space_id, fact_id, cursor, position, trigger_fact_id, valid_end,
+                        (space_id, fact_id, cursor, position, trigger_fact_id, valid_end, valid_end_precision,
                          source_message_ids)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     triggers,
                 )

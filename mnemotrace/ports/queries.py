@@ -13,6 +13,7 @@ from ..domain.entity import EntityType
 from ..domain.enums import Source
 from ..domain.errors import DomainError
 from ..domain.ids import FactId, MessageId
+from ..domain.temporal import FactKind, Schedule, TemporalValue
 from ..domain.values import EntityRef, Label, Predicate
 
 type FactState = Literal["current", "history", "all"]
@@ -47,8 +48,10 @@ class GraphRelation:
     object_type: str
     object_created_at: float
     text: str
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    schedule: Schedule | None
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
 
 
 def validate_min_score(min_score: float | None) -> None:

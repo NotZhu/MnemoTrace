@@ -10,6 +10,7 @@ from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.salience import FactSalience
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SessionUnavailable
@@ -90,7 +91,11 @@ def test_only_sensitivity_and_erasure_prune_the_stored_profile(
             async with storage.session(scope.id, write=True) as writer:
                 revised = {
                     "sensitive": replace(first, sensitive=True),
-                    "cutoff": replace(first, invalid_at=35.0, expired_at=40.0),
+                    "cutoff": replace(
+                        first,
+                        invalid_at=TemporalValue(35.0, TimePrecision.SECOND),
+                        expired_at=40.0,
+                    ),
                     "labels": replace(first, labels=(Label("technology"),)),
                 }[change]
                 await writer.save_facts((revised,), changed_at=40.0)
@@ -133,12 +138,12 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                     text="删除标记",
                     provenance=(removed.id,),
                 ),
-                invalid_at=18.0,
+                invalid_at=TemporalValue(18.0, TimePrecision.SECOND),
                 expired_at=20.0,
             )
             future = replace(
                 fact(subject, "future", text="删除标记", provenance=(removed.id,)),
-                valid_at=120.0,
+                valid_at=TemporalValue(120.0, TimePrecision.SECOND),
             )
             previous = fact(
                 subject, "survivor", text="保留标记", provenance=(removed.id,)
@@ -256,17 +261,29 @@ def test_erasure_keeps_cross_session_sources_and_cleans_cutoff_audit(
             erased = message(scope, "erased")
             joint = message(scope, "joint", session=SessionId("kept"))
             old = replace(
-                fact(subject, "old", provenance=(original.id,)), valid_at=10.0
+                fact(subject, "old", provenance=(original.id,)),
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
-            closed = replace(old, invalid_at=20.0, expired_at=25.0)
+            closed = replace(
+                old,
+                invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
+                expired_at=25.0,
+            )
             cause = replace(
                 fact(subject, "cause", provenance=(erased.id, joint.id, erased.id)),
-                valid_at=23.0,
+                valid_at=TemporalValue(23.0, TimePrecision.SECOND),
             )
-            successor = replace(fact(subject, "successor"), valid_at=20.0)
+            successor = replace(
+                fact(subject, "successor"),
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+            )
             triggers = (
-                CutoffTrigger(cause.id, 23.0, (erased.id, joint.id)),
-                CutoffTrigger(successor.id, 20.0),
+                CutoffTrigger(
+                    cause.id,
+                    TemporalValue(23.0, TimePrecision.SECOND),
+                    (erased.id, joint.id),
+                ),
+                CutoffTrigger(successor.id, TemporalValue(20.0, TimePrecision.SECOND)),
             )
             async with storage.session(scope.id, write=True) as writer:
                 for session_id in (

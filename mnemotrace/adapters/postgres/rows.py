@@ -1,5 +1,6 @@
 """转换 SQL 行、JSONB 快照和领域对象。"""
 
+from dataclasses import asdict
 from typing import TypedDict, Unpack
 
 from ...domain.entity import Entity, EntityType
@@ -10,15 +11,17 @@ from ...domain.message import Message
 from ...domain.profile import Profile, ProfileEntry
 from ...domain.salience import FactSalience
 from ...domain.space import Space
+from ...domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision, epoch
 from ...domain.values import EntityRef, Label, LiteralValue, Predicate
+from ...ports.queries import GraphRelation
 from ...ports.storage import CutoffTrigger, FactChange, GraphEdge
 
 INSERT_SPACE = """
     WITH created AS (
         INSERT INTO mnemotrace.spaces
             (space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-             session_summary_enabled)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+             session_summary_enabled, timezone)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING 1
     )
     INSERT INTO mnemotrace.user_nodes
@@ -38,6 +41,7 @@ def space_insert_values(space: Space) -> tuple[str | float | bool, ...]:
         space.memory_decay,
         space.profile_auto_refresh,
         space.session_summary_enabled,
+        space.timezone,
         space.id.value,
         user.id.value,
         user.name_key,
@@ -56,6 +60,7 @@ def space_from_row(
     session_summary_enabled: bool,
     mcp_enabled_tools: list[str] | None,
     mcp_instructions: str | None,
+    timezone: str,
 ) -> Space:
     """从空间表还原领域快照。
 
@@ -69,6 +74,7 @@ def space_from_row(
         session_summary_enabled: 是否后台更新会话滚动摘要。
         mcp_enabled_tools: 空间允许的 MCP 工具。
         mcp_instructions: 空间的 MCP 使用说明。
+        timezone: 创建时固定的 IANA 时区名称。
 
     Returns:
         空间快照。
@@ -83,6 +89,7 @@ def space_from_row(
         session_summary_enabled,
         tuple(mcp_enabled_tools) if mcp_enabled_tools is not None else None,
         mcp_instructions,
+        timezone,
     )
 
 
@@ -158,6 +165,32 @@ def graph_edge_from_row(
     return GraphEdge(FactId(fact_id), EntityId(subject_id), EntityId(object_entity_id))
 
 
+def temporal_from_row(
+    value: float | None, precision: str | None
+) -> TemporalValue | None:
+    if value is None and precision is None:
+        return None
+    if value is None or precision is None:
+        raise ValueError("时间和精度必须成对")
+    return TemporalValue(value, TimePrecision(precision))
+
+
+def schedule_from_row(data: object) -> Schedule | None:
+    if data is None:
+        return None
+    if not isinstance(data, dict) or data.keys() != {"start", "end", "deadline"}:
+        raise ValueError("日程字段不完整")
+
+    def parse(part: object) -> TemporalValue | None:
+        if part is None:
+            return None
+        if not isinstance(part, dict) or part.keys() != {"value", "precision"}:
+            raise ValueError("日程时间字段无效")
+        return TemporalValue(part["value"], TimePrecision(part["precision"]))
+
+    return Schedule(parse(data["start"]), parse(data["end"]), parse(data["deadline"]))
+
+
 class FactRow(TypedDict):
     """事实列和变更快照共用的字段布局。"""
 
@@ -168,6 +201,10 @@ class FactRow(TypedDict):
     object_entity_id: str | None
     object_value: str | None
     text: str
+    kind: str
+    schedule: dict[str, object] | None
+    valid_at_precision: str | None
+    invalid_at_precision: str | None
     valid_at: float | None
     invalid_at: float | None
     created_at: float
@@ -202,8 +239,10 @@ def fact_from_row(**row: Unpack[FactRow]) -> Fact:
         predicate=Predicate(row["predicate"]),
         object=target,
         text=row["text"],
-        valid_at=row["valid_at"],
-        invalid_at=row["invalid_at"],
+        kind=FactKind(row["kind"]),
+        schedule=schedule_from_row(row["schedule"]),
+        valid_at=temporal_from_row(row["valid_at"], row["valid_at_precision"]),
+        invalid_at=temporal_from_row(row["invalid_at"], row["invalid_at_precision"]),
         created_at=row["created_at"],
         expired_at=row["expired_at"],
         provenance=tuple(map(MessageId, row["provenance"])),
@@ -234,8 +273,14 @@ def fact_to_row(fact: Fact) -> FactRow:
         else None,
         "object_value": target.value if isinstance(target, LiteralValue) else None,
         "text": fact.text,
-        "valid_at": fact.valid_at,
-        "invalid_at": fact.invalid_at,
+        "kind": fact.kind.value,
+        "schedule": asdict(fact.schedule) if fact.schedule else None,
+        "valid_at": epoch(fact.valid_at),
+        "valid_at_precision": fact.valid_at.precision.value if fact.valid_at else None,
+        "invalid_at": epoch(fact.invalid_at),
+        "invalid_at_precision": fact.invalid_at.precision.value
+        if fact.invalid_at
+        else None,
         "created_at": fact.created_at,
         "expired_at": fact.expired_at,
         "labels": [label.value for label in fact.labels],
@@ -248,6 +293,7 @@ def fact_to_row(fact: Fact) -> FactRow:
 
 class _CutoffTriggerRow(TypedDict):
     fact_id: str
+    valid_end_precision: str
     valid_end: float
     source_message_ids: list[str]
 
@@ -274,7 +320,9 @@ def change_from_row(
     cutoff_triggers = tuple(
         CutoffTrigger(
             FactId(trigger["fact_id"]),
-            trigger["valid_end"],
+            TemporalValue(
+                trigger["valid_end"], TimePrecision(trigger["valid_end_precision"])
+            ),
             tuple(map(MessageId, trigger["source_message_ids"])),
         )
         for trigger in triggers
@@ -360,3 +408,43 @@ def salience_from_row(
     """
     state = FactSalience() if salience is None else FactSalience(salience, last_access)
     return FactId(fact_id), state
+
+
+def graph_relation_from_row(
+    *,
+    fact_id: str,
+    subject_id: str,
+    subject_name: str,
+    subject_type: str,
+    subject_created_at: float,
+    predicate: str,
+    object_id: str,
+    object_name: str,
+    object_type: str,
+    object_created_at: float,
+    text: str,
+    kind: str,
+    schedule: object,
+    valid_at: float | None,
+    valid_at_precision: str | None,
+    invalid_at: float | None,
+    invalid_at_precision: str | None,
+) -> GraphRelation:
+    """从有界的关系查询结果还原事实时间和日程。"""
+    return GraphRelation(
+        fact_id=fact_id,
+        subject_id=subject_id,
+        subject_name=subject_name,
+        subject_type=subject_type,
+        subject_created_at=subject_created_at,
+        predicate=predicate,
+        object_id=object_id,
+        object_name=object_name,
+        object_type=object_type,
+        object_created_at=object_created_at,
+        text=text,
+        kind=FactKind(kind),
+        schedule=schedule_from_row(schedule),
+        valid_at=temporal_from_row(valid_at, valid_at_precision),
+        invalid_at=temporal_from_row(invalid_at, invalid_at_precision),
+    )

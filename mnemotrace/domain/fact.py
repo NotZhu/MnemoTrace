@@ -12,6 +12,7 @@ from ._validation import (
 from .enums import ProfileGroup, Source
 from .errors import InvalidFact
 from .ids import FactId, MessageId, SpaceId
+from .temporal import FactKind, Schedule, TemporalValue
 from .values import EntityRef, Label, LiteralValue, Predicate
 
 
@@ -30,14 +31,16 @@ class Fact:
     predicate: Predicate
     object: EntityRef | LiteralValue
     text: str
-    valid_at: float | None
-    invalid_at: float | None
+    kind: FactKind
+    valid_at: TemporalValue | None
+    invalid_at: TemporalValue | None
     created_at: float
     expired_at: float | None
     provenance: tuple[MessageId, ...]
     labels: tuple[Label, ...]
     sensitive: bool
     source: Source
+    schedule: Schedule | None = None
     profile_groups: tuple[ProfileGroup, ...] = ()
 
     def __post_init__(self) -> None:
@@ -58,13 +61,24 @@ class Fact:
         if self.source is Source.EXTRACTED and not self.provenance:
             raise InvalidFact("抽取事实必须包含 provenance")
 
-        valid_at = optional_timestamp(self.valid_at, "valid_at", InvalidFact)
-        invalid_at = optional_timestamp(self.invalid_at, "invalid_at", InvalidFact)
+        require_type(self.kind, FactKind, "kind", InvalidFact)
+        if self.schedule is not None:
+            require_type(self.schedule, Schedule, "schedule", InvalidFact)
+            if self.kind is not FactKind.PLAN:
+                raise InvalidFact("只有计划可填写日程")
+        valid_at, invalid_at = self.valid_at, self.invalid_at
+        for name, bound in (("valid_at", valid_at), ("invalid_at", invalid_at)):
+            if bound is not None:
+                require_type(bound, TemporalValue, name, InvalidFact)
         created_at = timestamp(self.created_at, "created_at", InvalidFact)
         expired_at = optional_timestamp(self.expired_at, "expired_at", InvalidFact)
         if (invalid_at is None) != (expired_at is None):
             raise InvalidFact("invalid_at 和 expired_at 必须成对")
-        if valid_at is not None and invalid_at is not None and valid_at >= invalid_at:
+        if (
+            valid_at is not None
+            and invalid_at is not None
+            and valid_at.value >= invalid_at.value
+        ):
             raise InvalidFact("valid_at 必须早于 invalid_at")
         if expired_at is not None and expired_at < created_at:
             raise InvalidFact("expired_at 必须晚于或等于 created_at")
@@ -73,13 +87,17 @@ class Fact:
             self.text.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise InvalidFact("text 必须能编码为 UTF-8") from exc
-        object.__setattr__(self, "valid_at", valid_at)
-        object.__setattr__(self, "invalid_at", invalid_at)
         object.__setattr__(self, "created_at", created_at)
         object.__setattr__(self, "expired_at", expired_at)
         object.__setattr__(self, "provenance", tuple(dict.fromkeys(self.provenance)))
         labels = tuple(sorted(set(self.labels), key=lambda label: label.value))
         object.__setattr__(self, "labels", labels)
+
+    def valid_at_time(self, at: float) -> bool:
+        """按业务时间判断有效性，未知边界视为开放。"""
+        return (self.valid_at is None or self.valid_at.value <= at) and (
+            self.invalid_at is None or at < self.invalid_at.value
+        )
 
     @property
     def is_edge(self) -> bool:
@@ -133,9 +151,9 @@ def intervals_disjoint(left: Fact, right: Fact) -> bool:
     return (
         left.invalid_at is not None
         and right.valid_at is not None
-        and left.invalid_at <= right.valid_at
+        and left.invalid_at.value <= right.valid_at.value
     ) or (
         right.invalid_at is not None
         and left.valid_at is not None
-        and right.invalid_at <= left.valid_at
+        and right.invalid_at.value <= left.valid_at.value
     )

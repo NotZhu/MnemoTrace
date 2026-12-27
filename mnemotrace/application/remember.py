@@ -2,8 +2,9 @@
 
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, tzinfo
+from datetime import tzinfo
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from ..domain.enums import Role
 from ..domain.errors import InvalidMessage
@@ -105,6 +106,7 @@ class _RememberContext:
     previous: tuple[Message, ...]
     session_summary: str | None
     messages: tuple[Message, ...]
+    timezone: ZoneInfo
 
 
 class Remember:
@@ -118,7 +120,6 @@ class Remember:
         embedder: 装配时已校验配置的嵌入端口。
         clock: 提供 UTC epoch 秒的时钟。
         ids: 提供不可复用标识的生成器。
-        timezone: 解释日历日期的时区，默认 UTC。
     """
 
     def __init__(
@@ -131,7 +132,6 @@ class Remember:
         embedder: Embedder,
         clock: Clock,
         ids: IdGenerator,
-        timezone: tzinfo = UTC,
     ) -> None:
         self._space_id = space_id
         self._storage = storage
@@ -142,7 +142,6 @@ class Remember:
         self._embedder = embedder
         self._clock = clock
         self._ids = ids
-        self._timezone = timezone
 
     async def remember(
         self,
@@ -177,7 +176,6 @@ class Remember:
             messages,
             clock=self._clock,
             ids=self._ids,
-            timezone=self._timezone,
             accepted_at=operation.received_at if operation else None,
         )
 
@@ -188,7 +186,7 @@ class Remember:
             self._llm,
             context.previous,
             context.messages,
-            timezone=self._timezone,
+            timezone=context.timezone,
             session_summary=context.session_summary,
         )
         if extracted:
@@ -315,6 +313,7 @@ class Remember:
             prepared,
             comparisons,
             existing_facts=candidates.existing_facts,
+            timezone=context.timezone,
             changed_at=changed_at,
         )
 
@@ -366,7 +365,6 @@ async def _prepare_remember_context(
     *,
     clock: Clock,
     ids: IdGenerator,
-    timezone: tzinfo = UTC,
     accepted_at: float | None = None,
 ) -> _RememberContext:
     """校验新消息，在一个只读快照里授权并读取抽取前文。
@@ -378,7 +376,6 @@ async def _prepare_remember_context(
         messages: 单条用户文本或按提交顺序排列的消息批次。
         clock: 提供同步请求的 UTC epoch 接收时刻。
         ids: 提供本批尚未入库的原文标识。
-        timezone: 抽取解释日历日期所用的时区。
         accepted_at: 后台任务已持久化的接收时间。
 
     Returns:
@@ -399,16 +396,19 @@ async def _prepare_remember_context(
         _prepare_message(item, space_id, session_id, received_at, ids)
         for item in inputs
     )
-    validate_message_timestamps(
-        (message.sent_at for message in prepared), timezone=timezone
-    )
     async with storage.session(space_id) as reader:
+        timezone = ZoneInfo((await reader.get_space()).timezone)
+        validate_message_timestamps(
+            (message.sent_at for message in prepared), timezone=timezone
+        )
         if not await reader.has_session(session_id):
             raise SessionUnavailable("会话不可用")
         erasure_token = await reader.get_erasure_token()
         previous = tuple(await reader.last_messages(session_id, RECENT_MESSAGE_WINDOW))
         summary = await reader.get_session_summary(session_id)
-    return _RememberContext(received_at, erasure_token, previous, summary, prepared)
+    return _RememberContext(
+        received_at, erasure_token, previous, summary, prepared, timezone
+    )
 
 
 def _prepare_message(

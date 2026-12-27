@@ -1,6 +1,7 @@
 """定义具有单一所有者的空间。"""
 
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ._validation import require_nonblank, require_type, timestamp
 from .errors import InvalidSpace
@@ -32,8 +33,10 @@ class Space:
     session_summary_enabled: bool = False
     mcp_enabled_tools: tuple[str, ...] | None = None
     mcp_instructions: str | None = None
+    timezone: str = "UTC"
 
     def __post_init__(self) -> None:
+        validate_timezone(self.timezone)
         require_type(self.id, SpaceId, "id", InvalidSpace)
         require_nonblank(self.owner_id, "owner_id", InvalidSpace)
         require_nonblank(self.name, "name", InvalidSpace)
@@ -46,3 +49,13 @@ class Space:
         )
         created_at = timestamp(self.created_at, "created_at", InvalidSpace)
         object.__setattr__(self, "created_at", created_at)
+
+
+def validate_timezone(name: str) -> str:
+    """拒绝未知时区及非法路径。"""
+    require_nonblank(name, "timezone", InvalidSpace)
+    try:
+        ZoneInfo(name)
+    except (ValueError, ZoneInfoNotFoundError, OSError):
+        raise InvalidSpace("timezone 须为有效的 IANA 时区名称") from None
+    return name

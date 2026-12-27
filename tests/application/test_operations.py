@@ -104,6 +104,8 @@ class _ExtractionModel(FakeLLM):
                     "predicate": "preference",
                     "object": {"kind": "Literal", "value": f"选项 {index}"},
                     "text": f"用户偏好选项 {index}",
+                    "kind": "STATE",
+                    "schedule": None,
                     "valid_at": None,
                     "invalid_at": None,
                     "source_message_numbers": [1],

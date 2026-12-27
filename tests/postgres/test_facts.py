@@ -1,15 +1,20 @@
 """验证事实生命周期、强引用、筛选、分页和一跳边。"""
 
 from dataclasses import replace
+from datetime import datetime
 from typing import cast
+from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres.session import PostgresSession
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.enums import Source
 from mnemotrace.domain.ids import FactId, MessageId, SessionId
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label
 from mnemotrace.ports.queries import FactCursor, FactFilter, FactQuery
 from mnemotrace.ports.storage import CutoffTrigger
@@ -34,21 +39,33 @@ def test_fact_updates_keep_fixed_fields_and_first_expiration(
             original = message(scope, "a")
             correction = message(scope, "b")
             old = replace(
-                fact(subject, "old", provenance=(original.id,)), valid_at=10.0
+                fact(subject, "old", provenance=(original.id,)),
+                valid_at=TemporalValue(10.0, TimePrecision.SECOND),
             )
-            closed = replace(old, invalid_at=30.0, expired_at=35.0)
+            closed = replace(
+                old,
+                invalid_at=TemporalValue(30.0, TimePrecision.SECOND),
+                expired_at=35.0,
+            )
             shortened = replace(
                 closed,
-                invalid_at=25.0,
+                invalid_at=TemporalValue(25.0, TimePrecision.SECOND),
                 labels=(Label("food"),),
                 sensitive=True,
                 provenance=(original.id, correction.id),
             )
-            newer = replace(fact(subject, "new"), valid_at=25.0)
-            intermediate = replace(fact(subject, "intermediate"), valid_at=28.0)
+            newer = replace(
+                fact(subject, "new"), valid_at=TemporalValue(25.0, TimePrecision.SECOND)
+            )
+            intermediate = replace(
+                fact(subject, "intermediate"),
+                valid_at=TemporalValue(28.0, TimePrecision.SECOND),
+            )
             triggers = (
-                CutoffTrigger(intermediate.id, 28.0),
-                CutoffTrigger(newer.id, 25.0),
+                CutoffTrigger(
+                    intermediate.id, TemporalValue(28.0, TimePrecision.SECOND)
+                ),
+                CutoffTrigger(newer.id, TemporalValue(25.0, TimePrecision.SECOND)),
             )
             batch = (shortened, newer, intermediate)
             async with storage.session(scope.id, write=True) as writer:
@@ -262,11 +279,20 @@ def test_strong_references_and_failed_batches_do_not_publish(
                     await writer.save_facts(
                         (
                             pending,
-                            replace(candidate, invalid_at=18.0, expired_at=20.0),
+                            replace(
+                                candidate,
+                                invalid_at=TemporalValue(18.0, TimePrecision.SECOND),
+                                expired_at=20.0,
+                            ),
                         ),
                         changed_at=20.0,
                         cutoff_triggers={
-                            candidate.id: (CutoffTrigger(foreign_fact.id, 18.0),)
+                            candidate.id: (
+                                CutoffTrigger(
+                                    foreign_fact.id,
+                                    TemporalValue(18.0, TimePrecision.SECOND),
+                                ),
+                            )
                         },
                     )
                 assert await writer.get_fact(pending.id) is None
@@ -305,18 +331,26 @@ def test_fact_filters_and_keyset_paging(database: PgDatabase) -> None:
             food = Label("food")
             current = replace(
                 fact(subject, "b", provenance=(origin.id,)),
-                valid_at=50.0,
+                valid_at=TemporalValue(50.0, TimePrecision.SECOND),
                 labels=(food,),
             )
             ended = replace(
                 fact(subject, "a"),
-                valid_at=5.0,
+                valid_at=TemporalValue(5.0, TimePrecision.SECOND),
                 labels=(food,),
-                invalid_at=50.0,
+                invalid_at=TemporalValue(50.0, TimePrecision.SECOND),
                 expired_at=60.0,
             )
-            unknown_end = replace(fact(subject, "c"), invalid_at=35.0, expired_at=60.0)
-            future = replace(fact(subject, "中"), valid_at=100.0, created_at=12.0)
+            unknown_end = replace(
+                fact(subject, "c"),
+                invalid_at=TemporalValue(35.0, TimePrecision.SECOND),
+                expired_at=60.0,
+            )
+            future = replace(
+                fact(subject, "中"),
+                valid_at=TemporalValue(100.0, TimePrecision.SECOND),
+                created_at=12.0,
+            )
             unknown = fact(subject, "ä")
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
@@ -388,14 +422,26 @@ def test_edges_follow_direction_time_and_visibility(database: PgDatabase) -> Non
             scope = space()
             await storage.create_space(scope)
             a, b = Entity(scope.id, "甲"), Entity(scope.id, "乙")
-            outbound = replace(fact(a, "out"), object=EntityRef(b.id), valid_at=20.0)
-            inbound = replace(fact(b, "in"), object=EntityRef(a.id), valid_at=20.0)
-            loop = replace(fact(a, "loop"), object=EntityRef(a.id), valid_at=25.0)
+            outbound = replace(
+                fact(a, "out"),
+                object=EntityRef(b.id),
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+            )
+            inbound = replace(
+                fact(b, "in"),
+                object=EntityRef(a.id),
+                valid_at=TemporalValue(20.0, TimePrecision.SECOND),
+            )
+            loop = replace(
+                fact(a, "loop"),
+                object=EntityRef(a.id),
+                valid_at=TemporalValue(25.0, TimePrecision.SECOND),
+            )
             secret = replace(fact(a, "secret"), object=EntityRef(b.id), sensitive=True)
             ended = replace(
                 fact(a, "ended"),
                 object=EntityRef(b.id),
-                invalid_at=20.0,
+                invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
                 expired_at=30.0,
             )
             async with storage.session(scope.id, write=True) as writer:
@@ -433,5 +479,127 @@ def test_edges_follow_direction_time_and_visibility(database: PgDatabase) -> Non
                     valid_at=20.0,
                     limit=1,
                 ) == (inbound,)
+
+    run(exercise())
+
+
+def test_space_calendar_and_schedule_round_trip(database: PgDatabase) -> None:
+    """事实表、审计快照与触发记录均保留同一 UTC 时刻的不同精度。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id="owner")
+            scope = replace(space(), timezone="Asia/Shanghai")
+            await storage.create_space(scope)
+            subject = Entity(scope.id, "合成用户")
+            zone = ZoneInfo(scope.timezone)
+
+            def at(unit: TimePrecision) -> TemporalValue:
+                return TemporalValue.from_calendar(datetime(2026, 10, 1), unit, zone)
+
+            values = [
+                replace(
+                    fact(subject, unit.value), kind=FactKind.EVENT, valid_at=at(unit)
+                )
+                for unit in TimePrecision
+            ]
+            plan = replace(
+                fact(subject, "plan"),
+                kind=FactKind.PLAN,
+                valid_at=at(TimePrecision.YEAR),
+                schedule=Schedule(
+                    start=at(TimePrecision.MONTH), deadline=at(TimePrecision.DAY)
+                ),
+            )
+            values.append(
+                replace(
+                    fact(subject, "iso-week"),
+                    valid_at=TemporalValue.from_iso_week(2026, 1, zone),
+                )
+            )
+            values.append(
+                replace(
+                    fact(subject, "ended"),
+                    kind=FactKind.EVENT,
+                    valid_at=at(TimePrecision.YEAR),
+                    invalid_at=at(TimePrecision.MONTH),
+                    expired_at=10,
+                )
+            )
+            state = fact(subject, "state")
+            end = at(TimePrecision.MONTH)
+            closed = replace(state, invalid_at=end, expired_at=100)
+            trigger = CutoffTrigger(FactId("MONTH"), end)
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((*values, plan, state), changed_at=90)
+                await writer.save_facts(
+                    (closed,), changed_at=100, cutoff_triggers={state.id: (trigger,)}
+                )
+            async with storage.session(scope.id) as reader:
+                assert await reader.get_space() == scope
+                expected = {item.id: item for item in (*values, plan, closed)}
+                assert await reader.get_facts(tuple(expected)) == expected
+                assert (await reader.list_fact_changes(plan.id))[0].after == plan
+                change = (await reader.list_fact_changes(state.id))[0]
+                assert (
+                    change.before == state
+                    and change.after == closed
+                    and change.cutoff_triggers == (trigger,)
+                )
+            async with connections.connection() as conn:
+                point = {"value": 1, "precision": "DAY"}
+                for data in (
+                    {},
+                    {"start": None, "end": point, "deadline": point},
+                    {"start": point, "end": point, "deadline": None},
+                    {
+                        "start": dict(point, precision="INVALID"),
+                        "end": None,
+                        "deadline": None,
+                    },
+                    {"start": dict(point, value=True), "end": None, "deadline": None},
+                ):
+                    with pytest.raises(psycopg.errors.CheckViolation):
+                        async with conn.transaction():
+                            await conn.execute(
+                                "UPDATE mnemotrace.facts SET schedule=%s WHERE space_id=%s AND fact_id=%s",
+                                (Jsonb(data), scope.id.value, plan.id.value),
+                            )
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    async with conn.transaction():
+                        await conn.execute(
+                            "UPDATE mnemotrace.facts SET valid_at_precision=NULL WHERE space_id=%s AND fact_id=%s",
+                            (scope.id.value, plan.id.value),
+                        )
+
+    run(exercise())
+
+
+def test_daylight_saving_days_preserve_local_boundaries(database: PgDatabase) -> None:
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id="owner")
+            scope = replace(space(), timezone="America/New_York")
+            await storage.create_space(scope)
+            subject = Entity(scope.id, "夏令时测试")
+            zone = ZoneInfo(scope.timezone)
+            days = [
+                replace(
+                    fact(subject, day.date().isoformat()),
+                    kind=FactKind.EVENT,
+                    valid_at=TemporalValue.from_calendar(day, TimePrecision.DAY, zone),
+                )
+                for day in (datetime(2026, 3, 8), datetime(2026, 11, 1))
+            ]
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts(days, changed_at=10)
+            async with storage.session(scope.id) as reader:
+                saved = await reader.get_facts(tuple(day.id for day in days))
+                for day, hours in zip(days, (23, 25), strict=True):
+                    start = saved[day.id].valid_at
+                    assert start is not None
+                    assert start.window(zone).end - start.value == hours * 3600
 
     run(exercise())

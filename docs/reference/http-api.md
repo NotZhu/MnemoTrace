@@ -81,6 +81,8 @@ api "$BASE_URL/v1/spaces/$SPACE_ID"
 
 ### 创建空间
 
+可指定 IANA 时区 `timezone`，例如 `Asia/Shanghai`。省略时使用[部署默认值](../../deploy/README.md#配置)。创建、列表和详情响应返回已保存的时区，创建后不可更改。
+
 运行独立演示时，创建一个专用空间。成功返回 `201 Created`，`Location` 指向新空间；`name` 为 1–128 字符。
 
 ```bash
@@ -108,7 +110,7 @@ HTTP 与 MCP 的 `remember` 共用会话和幂等规则。可选的 `session_id`
 - 同一空间内重试必须保持原幂等键和请求内容，首次省略 ID 时重试也要省略。HTTP 的 `Idempotency-Key` 对应 MCP 的 `idempotency_key`。跨入口重放返回同一任务，换会话或消息会返回 `idempotency_conflict`。
 - 擦除会话或清空空间后，原会话 ID 和原写入键均不可复用。读取或删除不存在的会话不会创建会话。
 
-每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `sent_at`。对新任务，发言时刻须能转换到部署配置的抽取时区，否则返回 `422 invalid_request` 并指向对应的 `sent_at` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
+每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `sent_at`。对新任务，发言时刻须能转换到空间创建时固定的时区，否则返回 `422 invalid_request` 并指向对应的 `sent_at` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
 
 ```bash
 WRITE_KEY=$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')
@@ -200,7 +202,9 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
     {
       "fact_id": "…",
       "text": "工作日坐地铁上班。",
-      "valid_at": "2026-10-01T00:00:00Z",
+      "kind": "STATE",
+      "schedule": null,
+      "valid_at": {"value": "2026-10-01T00:00:00Z", "precision": "DAY"},
       "invalid_at": null,
       "source_message_ids": ["…"],
       "relation": null
@@ -360,13 +364,17 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 **原文可见性**　原文按当前账号和空间权限读取。`include_sensitive` 只筛选事实，整条消息可能还包含已过期的信息或敏感内容。仅在允许接收原文时开启，调用问答前还应确认允许向配置的回答模型发送原文。
 
-召回证据字段：
+事实、召回证据和审计中的业务时间与日程子字段使用 `{"value":"2026-10-01T00:00:00Z","precision":"MONTH"}` 或 `null`。精度为 YEAR、MONTH、WEEK、DAY、HOUR、MINUTE 或 SECOND。按空间时区解释单位起点，展示时保留精度。业务截止与执行结束均不含终点。
+
+召回证据字段
 
 
 | 字段                 | 含义                         |
 | ---------------------- | ------------------------------ |
 | `fact_id`            | 事实 ID                      |
 | `text`               | 事实正文                     |
+| `kind` | `STATE` 持续状态、`EVENT` 事件或 `PLAN` 计划 |
+| `schedule` | 计划的执行起点、排他终点和期限（`start`、`end`、`deadline`），无日程时为空 |
 | `valid_at`           | 业务有效起点，未知时为空     |
 | `invalid_at`         | 业务有效截止，尚无截止时为空 |
 | `source_message_ids` | 事实引用的原文 ID，去重并按首次加入顺序排列，可来自同一空间内的不同会话 |
@@ -406,7 +414,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 例如 `?entity_types=Location&entity_types=Organization` 查询涉及地点或组织的关系。节点类型为当前分类，隐藏敏感关系或擦除分类来源后仍可能显示该分类。详见[实体分类](../architecture/memory.md#实体分类)。
 
-`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。
+`edges` 每条对应一条 `fact_id`，包含 `subject_entity_id`、`predicate`、`object_entity_id`、`text`、`kind`、`schedule`、`valid_at`、`invalid_at`。服务以响应中的 `evaluated_at` 判断 `status`，起点包含、截止不包含。尚未生效为 `future`，已截止为 `history`，其余为 `current`。
 
 `GET /v1/spaces/{space_id}/facts` 支持以下筛选参数。使用游标续页时保留原搜索词和其他筛选条件。
 

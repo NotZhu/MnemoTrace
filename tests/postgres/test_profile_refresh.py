@@ -54,6 +54,7 @@ from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import FactId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label, Predicate
 from mnemotrace.ports.inference import LLM, InvalidStructuredOutput
 from mnemotrace.ports.queries import FactQuery
@@ -217,6 +218,8 @@ class _Model(FakeLLM):
                         "predicate": "language",
                         "object": {"kind": "Literal", "value": "中文"},
                         "text": origin["content"],
+                        "kind": "STATE",
+                        "schedule": None,
                         "valid_at": None,
                         "invalid_at": None,
                         "source_message_numbers": [origin["message_number"]],
@@ -267,8 +270,12 @@ async def _write_fact(
     evidence = replace(
         fact(subject, identifier, text=identifier, provenance=(origin.id,)),
         predicate=Predicate(predicate),
-        valid_at=valid_at,
-        invalid_at=invalid_at,
+        valid_at=TemporalValue(valid_at, TimePrecision.SECOND)
+        if valid_at is not None
+        else None,
+        invalid_at=TemporalValue(invalid_at, TimePrecision.SECOND)
+        if invalid_at is not None
+        else None,
         expired_at=20.0 if invalid_at is not None else None,
         sensitive=sensitive,
         profile_groups=groups,
@@ -359,10 +366,10 @@ def test_profile_claim_uses_due_order_across_ready_and_exhausted_jobs(
     database = owner_database
     with psycopg.connect(database.admin) as conn:
         conn.execute("""
-            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-            VALUES ('earliest', 'owner', 'fixture', 0),
-                   ('exhausted', 'owner', 'fixture', 0),
-                   ('latest', 'owner', 'fixture', 0)
+            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, timezone, created_at)
+            VALUES ('earliest', 'owner', 'fixture', 'UTC', 0),
+                   ('exhausted', 'owner', 'fixture', 'UTC', 0),
+                   ('latest', 'owner', 'fixture', 'UTC', 0)
             """)
         conn.execute("""
             INSERT INTO mnemotrace.profile_refreshes (space_id, available_at)
@@ -402,8 +409,8 @@ def test_profile_claim_continues_after_a_page_of_locked_candidates(
         conn.execute(
             """
             WITH inserted AS (
-                INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-                SELECT lpad(i::text, 6, '0'), 'owner', 'fixture', 0
+                INSERT INTO mnemotrace.spaces (space_id, owner_id, name, timezone, created_at)
+                SELECT lpad(i::text, 6, '0'), 'owner', 'fixture', 'UTC', 0
                 FROM generate_series(1, %s::integer) AS i
                 RETURNING space_id
             )
@@ -416,8 +423,8 @@ def test_profile_claim_continues_after_a_page_of_locked_candidates(
         )
         conn.execute(
             """
-            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-            VALUES (%s, 'owner', 'fixture', 0)
+            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, timezone, created_at)
+            VALUES (%s, 'owner', 'fixture', 'UTC', 0)
             """,
             (ready_space.value,),
         )
@@ -487,8 +494,8 @@ def test_profile_claim_scan_stays_bounded_as_ready_jobs_grow(
             conn.execute(
                 """
                 WITH inserted AS (
-                    INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-                    SELECT lpad(i::text, 6, '0'), 'owner', 'fixture', 0
+                    INSERT INTO mnemotrace.spaces (space_id, owner_id, name, timezone, created_at)
+                    SELECT lpad(i::text, 6, '0'), 'owner', 'fixture', 'UTC', 0
                     FROM generate_series(%s::integer, %s::integer) AS i
                     RETURNING space_id
                 )
@@ -1041,7 +1048,7 @@ def test_auto_refresh_ignores_ineligible_evidence_and_rolled_back_writes(
                             provenance=(origin.id,),
                         ),
                         profile_groups=(ProfileGroup.BASIC,),
-                        valid_at=3_999_999_000,
+                        valid_at=TemporalValue(3_999_999_000, TimePrecision.SECOND),
                     )
                     await writer.save_facts((evidence,), changed_at=20.0)
                     raise RuntimeError("回滚整个事务")
@@ -1111,7 +1118,13 @@ def test_auto_refresh_corrects_and_erases_entries_across_sessions(
 
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts(
-                    (replace(old, invalid_at=90.0, expired_at=95.0),),
+                    (
+                        replace(
+                            old,
+                            invalid_at=TemporalValue(90.0, TimePrecision.SECOND),
+                            expired_at=95.0,
+                        ),
+                    ),
                     changed_at=95.0,
                 )
             assert (await scope.view())["refresh_status"] == "queued"
@@ -1591,7 +1604,13 @@ def test_scheduled_expiry_preserves_the_last_profile_until_the_fact_expires(
             cutoff = clock.at + 120
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts(
-                    (replace(expires, invalid_at=cutoff, expired_at=clock.at),),
+                    (
+                        replace(
+                            expires,
+                            invalid_at=TemporalValue(cutoff, TimePrecision.SECOND),
+                            expired_at=clock.at,
+                        ),
+                    ),
                     changed_at=clock.at,
                 )
             await scope.submit()
@@ -1989,8 +2008,17 @@ def test_profile_evidence_matches_indexed_sql(database: PgDatabase) -> None:
         )
         cases = (
             seed,
-            replace(seed, id=FactId("starts"), valid_at=100.0),
-            replace(seed, id=FactId("ends"), invalid_at=100.0, expired_at=20.0),
+            replace(
+                seed,
+                id=FactId("starts"),
+                valid_at=TemporalValue(100.0, TimePrecision.SECOND),
+            ),
+            replace(
+                seed,
+                id=FactId("ends"),
+                invalid_at=TemporalValue(100.0, TimePrecision.SECOND),
+                expired_at=20.0,
+            ),
             replace(seed, id=FactId("sensitive"), sensitive=True),
             replace(seed, id=FactId("unassigned"), profile_groups=()),
             replace(
@@ -2142,9 +2170,9 @@ def test_due_profile_query_stays_bounded_as_disabled_spaces_grow(
         issue_key(conn, "fixture")
         conn.execute("""
             INSERT INTO mnemotrace.spaces
-                (space_id, owner_id, name, created_at, profile_auto_refresh,
+                (space_id, owner_id, name, timezone, created_at, profile_auto_refresh,
                  profile_next_transition_at)
-            VALUES ('poll-enabled', 'fixture', 'fixture', 0, true, 300)
+            VALUES ('poll-enabled', 'fixture', 'fixture', 'UTC', 0, true, 300)
             """)
         conn.execute("""
             INSERT INTO mnemotrace.profile_group_refreshes (space_id, group_name, transition_at)
@@ -2156,8 +2184,8 @@ def test_due_profile_query_stays_bounded_as_disabled_spaces_grow(
                 """
                 WITH inserted AS (
                     INSERT INTO mnemotrace.spaces
-                        (space_id, owner_id, name, created_at, profile_next_transition_at)
-                    SELECT 'poll-disabled-' || i, 'fixture', 'fixture', 0, 100
+                        (space_id, owner_id, name, timezone, created_at, profile_next_transition_at)
+                    SELECT 'poll-disabled-' || i, 'fixture', 'fixture', 'UTC', 0, 100
                     FROM generate_series(%s::integer, %s::integer) AS i
                     RETURNING space_id
                 )
@@ -2367,7 +2395,13 @@ def test_fact_write_preserves_unprocessed_profile_expiry(
                     )
                 else:
                     await writer.save_facts(
-                        (replace(timed, invalid_at=110.0),), changed_at=clock.at
+                        (
+                            replace(
+                                timed,
+                                invalid_at=TemporalValue(110.0, TimePrecision.SECOND),
+                            ),
+                        ),
+                        changed_at=clock.at,
                     )
 
             pending = await scope.view()
@@ -2414,12 +2448,14 @@ def test_group_query_buffers_stay_bounded_as_facts_grow(
                         INSERT INTO mnemotrace.facts
                             (space_id, fact_id, subject_id, predicate, object_value, text, valid_at,
                              invalid_at, expired_at, created_at, labels, sensitive, source,
-                             profile_groups)
+                             profile_groups,kind,valid_at_precision,invalid_at_precision)
                         SELECT %(space)s, 'growth-' || i, %(subject)s, 'tool', 'fixture', 'fixture',
                             CASE WHEN %(same_group)s THEN CASE WHEN i %% 2 = 0 THEN 20 ELSE 110 END END,
                             CASE WHEN %(same_group)s THEN CASE WHEN i %% 2 = 0 THEN 90 ELSE 120 END END,
                             CASE WHEN %(same_group)s THEN 10 END,
-                            10, '{}', false, 'extracted', %(groups)s::text[]
+                            10, '{}', false, 'extracted', %(groups)s::text[], 'STATE',
+                            CASE WHEN %(same_group)s THEN 'SECOND' END,
+                            CASE WHEN %(same_group)s THEN 'SECOND' END
                         FROM generate_series(%(start)s::integer, %(end)s::integer) AS i
                         """,
                         {

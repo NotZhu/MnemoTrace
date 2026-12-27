@@ -392,13 +392,20 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
             batch[1].content,
         ]
 
-        # 按当前系统提示字节数动态卡紧预算，使父窗口（4 条长新消息）放不下全部 3 条背景和摘要；
+        # 按当前系统提示和 Schema 字节数动态卡紧预算，使父窗口（4 条长新消息）放不下全部 3 条背景和摘要；
         # 拆成左 2 条后可装回全部 3 条背景和摘要；右 2 条再截断拆成单条后，
         # 深度 2 右左窗口（nw-3）因省去 nw-4 的空间，能重新装回被父窗口和右窗口裁掉的背景。
         system_bytes = len(extraction._SYSTEM.encode("utf-8"))
+        schema_bytes = len(
+            json.dumps(
+                extraction._SCHEMA, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        )
         tight_env = {
             **CHAT_ENV,
-            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": str(15_600 + system_bytes),
+            "MNEMOTRACE_LLM_CONTEXT_WINDOW_TOKENS": str(
+                14_100 + system_bytes + schema_bytes
+            ),
         }
         async with configured_chat(respond_budget, env=tight_env) as llm:
             assert (
@@ -435,6 +442,8 @@ def test_extraction_deduplicates_within_subbatch_and_keeps_distinct_cross_split_
     new = _seq_messages("dedup", 4)
     shared = {
         "text": "用户偏好深色界面。",
+        "kind": "STATE",
+        "schedule": None,
         "valid_at": None,
         "invalid_at": None,
     }

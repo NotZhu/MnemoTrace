@@ -12,6 +12,7 @@ from mnemotrace.application.operations import ClaimedOperation
 from mnemotrace.application.remember import RememberResult
 from mnemotrace.domain.entity import Entity, EntityType
 from mnemotrace.domain.ids import SessionId
+from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.ports.storage import CutoffTrigger, FactChange
 from mnemotrace.server.v1.audit_schemas import FactChangeResponse
@@ -54,13 +55,13 @@ def test_space_graph(database: PgDatabase) -> None:
                     current,
                     id=fact(user, "b" * 32).id,
                     predicate=Predicate("收藏"),
-                    invalid_at=10.0,
+                    invalid_at=TemporalValue(10.0, TimePrecision.SECOND),
                     expired_at=10.0,
                 )
                 future = replace(
                     current,
                     id=fact(user, "c" * 32).id,
-                    valid_at=4102444800.0,
+                    valid_at=TemporalValue(4102444800.0, TimePrecision.SECOND),
                     object=EntityRef(hidden.id),
                 )
                 private = replace(
@@ -262,7 +263,7 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
                 subject = await writer.upsert_entity(Entity(space.id, "合成事实"))
                 old = replace(
                     fact(subject, resource_id("old"), provenance=(initial.id,)),
-                    valid_at=10.0,
+                    valid_at=TemporalValue(10.0, TimePrecision.SECOND),
                 )
                 cause = replace(
                     fact(
@@ -270,20 +271,30 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
                         resource_id("hidden"),
                         provenance=(source.id, backfill.id),
                     ),
-                    valid_at=20.0,
+                    valid_at=TemporalValue(20.0, TimePrecision.SECOND),
                     sensitive=True,
                 )
                 visible = fact(subject, resource_id("visible"))
                 await writer.save_facts((old,), changed_at=11.0)
                 changes = await writer.save_facts(
                     (
-                        replace(old, invalid_at=20.0, expired_at=25.0),
+                        replace(
+                            old,
+                            invalid_at=TemporalValue(20.0, TimePrecision.SECOND),
+                            expired_at=25.0,
+                        ),
                         visible,
                         cause,
                     ),
                     changed_at=25.0,
                     cutoff_triggers={
-                        old.id: (CutoffTrigger(cause.id, 20.0, (source.id,)),)
+                        old.id: (
+                            CutoffTrigger(
+                                cause.id,
+                                TemporalValue(20.0, TimePrecision.SECOND),
+                                (source.id,),
+                            ),
+                        )
                     },
                 )
                 await queue.complete(
@@ -329,7 +340,10 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
             (old_change,) = second.json()["items"]
             assert old_change["fact_id"] == old.id.value
             assert old_change["before"]["invalid_at"] is None
-            assert old_change["after"]["invalid_at"] == "1970-01-01T00:00:20Z"
+            assert old_change["after"]["invalid_at"] == {
+                "value": "1970-01-01T00:00:20Z",
+                "precision": "SECOND",
+            }
             assert old_change["cutoff_triggers"] == []
             assert second.json()["next_cursor"] is None
             old_path = f"{scope.path}/facts/{old.id.value}/changes"
@@ -357,7 +371,10 @@ def test_audit_pages_follow_sensitivity_and_source_erasure(
             assert closed["cutoff_triggers"] == [
                 {
                     "fact_id": cause.id.value,
-                    "valid_end": "1970-01-01T00:00:20Z",
+                    "valid_end": {
+                        "value": "1970-01-01T00:00:20Z",
+                        "precision": "SECOND",
+                    },
                     "source_message_ids": [source_id],
                 }
             ]
@@ -436,19 +453,30 @@ def test_change_response_preserves_unknown_validity_and_empty_sources() -> None:
     subject = Entity(space().id, "合成事实")
     original = fact(subject, "target")
     cutoff = 30.0
-    updated = replace(original, invalid_at=cutoff, expired_at=cutoff)
+    updated = replace(
+        original,
+        invalid_at=TemporalValue(cutoff, TimePrecision.SECOND),
+        expired_at=cutoff,
+    )
     change = FactChange(
         1,
         cutoff,
         original,
         updated,
-        (CutoffTrigger(fact(subject, "cause").id, cutoff),),
+        (
+            CutoffTrigger(
+                fact(subject, "cause").id, TemporalValue(cutoff, TimePrecision.SECOND)
+            ),
+        ),
     )
     result = FactChangeResponse.from_change(change)
     assert result.changed_at.isoformat() == "1970-01-01T00:00:30+00:00"
     assert result.before is not None and result.before.valid_at is None
-    assert result.after.invalid_at == result.changed_at
-    assert result.cutoff_triggers[0].valid_end == result.changed_at
+    assert (
+        result.after.invalid_at is not None
+        and result.after.invalid_at.value == result.changed_at
+    )
+    assert result.cutoff_triggers[0].valid_end.value == result.changed_at
     assert result.cutoff_triggers[0].source_message_ids == []
 
 
@@ -544,14 +572,21 @@ def test_timeline_bidirectional_pagination_jump_and_timezone(
             t_secret = datetime(2024, 1, 10, 12, 0, tzinfo=UTC).timestamp()
             async with storage.session(scope.space_id, write=True) as writer:
                 subject = await writer.upsert_entity(Entity(scope.space_id, "用户"))
-                june = replace(fact(subject, "1" * 32, text="六月"), valid_at=t_june)
-                boundary = replace(
-                    fact(subject, "2" * 32, text="跨月"), valid_at=t_boundary
+                june = replace(
+                    fact(subject, "1" * 32, text="六月"),
+                    valid_at=TemporalValue(t_june, TimePrecision.SECOND),
                 )
-                nov = replace(fact(subject, "3" * 32, text="十一月"), valid_at=t_nov)
+                boundary = replace(
+                    fact(subject, "2" * 32, text="跨月"),
+                    valid_at=TemporalValue(t_boundary, TimePrecision.SECOND),
+                )
+                nov = replace(
+                    fact(subject, "3" * 32, text="十一月"),
+                    valid_at=TemporalValue(t_nov, TimePrecision.SECOND),
+                )
                 secret = replace(
                     fact(subject, "4" * 32, text="敏感"),
-                    valid_at=t_secret,
+                    valid_at=TemporalValue(t_secret, TimePrecision.SECOND),
                     sensitive=True,
                 )
                 await writer.save_facts(

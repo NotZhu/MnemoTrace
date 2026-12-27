@@ -39,6 +39,7 @@ from .rows import (
     entity_from_row,
     fact_from_row,
     graph_edge_from_row,
+    graph_relation_from_row,
     message_from_row,
     profile_from_row,
     salience_from_row,
@@ -120,7 +121,7 @@ _SESSION_PAGE_AFTER = _SESSION_DETAILS_SELECT.format(
 
 _SELECT_FACTS = sql.SQL("""
     SELECT f.space_id, f.fact_id, f.subject_id, f.predicate, f.object_entity_id,
-           f.object_value, f.text, f.valid_at, f.invalid_at,
+           f.object_value, f.kind, f.schedule, f.valid_at_precision, f.invalid_at_precision, f.text, f.valid_at, f.invalid_at,
            f.created_at, f.expired_at, f.labels, f.sensitive, f.source, f.profile_groups,
            ARRAY(
                SELECT p.message_id FROM mnemotrace.fact_provenance AS p
@@ -244,7 +245,7 @@ class PostgresReader:
             await cursor.execute(
                 """
                 SELECT space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions, timezone
                 FROM mnemotrace.spaces WHERE space_id = %s
                 """,
                 (self.space_id.value,),
@@ -603,15 +604,21 @@ class PostgresReader:
             )
         conditions.params["limit"] = spec.limit + 1
         query = sql.SQL("""
-            SELECT f.fact_id, s.entity_id, s.name, s.entity_type, s.created_at, f.predicate,
-                   o.entity_id, o.name, o.entity_type, o.created_at, f.text, f.valid_at, f.invalid_at
+            SELECT f.fact_id, f.predicate, f.text, f.kind, f.schedule,
+                   s.entity_id AS subject_id, s.name AS subject_name,
+                   s.entity_type AS subject_type, s.created_at AS subject_created_at,
+                   o.entity_id AS object_id, o.name AS object_name,
+                   o.entity_type AS object_type, o.created_at AS object_created_at,
+                   f.valid_at, f.valid_at_precision, f.invalid_at, f.invalid_at_precision
             FROM mnemotrace.facts f
             JOIN mnemotrace.entities s ON (s.space_id, s.entity_id) = (f.space_id, f.subject_id)
             JOIN mnemotrace.entities o ON (o.space_id, o.entity_id) = (f.space_id, f.object_entity_id)
             WHERE {}
             ORDER BY f.created_at DESC, f.fact_id DESC LIMIT %(limit)s
         """).format(conditions.where())
-        async with self._conn.cursor(row_factory=args_row(GraphRelation)) as cursor:
+        async with self._conn.cursor(
+            row_factory=kwargs_row(graph_relation_from_row)
+        ) as cursor:
             await cursor.execute(query, conditions.params)
             return tuple(await cursor.fetchall())
 
@@ -738,7 +745,7 @@ class PostgresReader:
                 (facts[old_id] for old_id in old_ids),
                 key=lambda f: (
                     f.valid_at is None,
-                    -(f.valid_at if f.valid_at is not None else 0.0),
+                    -(f.valid_at.value if f.valid_at is not None else 0.0),
                     -f.created_at,
                     f.id.value,
                 ),
@@ -844,7 +851,7 @@ class PostgresReader:
             SELECT c.cursor, c.changed_at, c.before, c.after, ARRAY(
                 SELECT jsonb_build_object(
                     'fact_id', t.trigger_fact_id,
-                    'valid_end', t.valid_end,
+                    'valid_end', t.valid_end, 'valid_end_precision', t.valid_end_precision,
                     'source_message_ids', t.source_message_ids
                 )
                 FROM mnemotrace.fact_change_triggers AS t

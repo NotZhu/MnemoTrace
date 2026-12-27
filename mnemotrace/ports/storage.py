@@ -13,6 +13,7 @@ from ..domain.message import Message
 from ..domain.profile import Profile
 from ..domain.salience import FactSalience
 from ..domain.space import Space
+from ..domain.temporal import TemporalValue
 from ..domain.values import Predicate
 from .queries import (
     FactFilter,
@@ -76,12 +77,12 @@ class CutoffTrigger:
 
     Attributes:
         fact_id: 触发截止的事实标识。
-        valid_end: 该触发事实设置的有效截止时刻，单位为 UTC epoch 秒。
+        valid_end: 触发事实的生效起点，包含 UTC 秒数和原始精度，用作被截止事实的有效终点。
         source_message_ids: 裁决时的触发来源快照，允许为空的条件见 save_facts。
     """
 
     fact_id: FactId
-    valid_end: float
+    valid_end: TemporalValue
     source_message_ids: tuple[MessageId, ...] = ()
 
 
@@ -115,7 +116,10 @@ def validate_cutoff_triggers(
     for trigger in triggers:
         if trigger.valid_end == previous_end:
             raise ValueError("每项触发须改变截止时点")
-        if after.valid_at is not None and trigger.valid_end <= after.valid_at:
+        if (
+            after.valid_at is not None
+            and trigger.valid_end.value <= after.valid_at.value
+        ):
             raise ValueError("触发时点须晚于事实的有效起点")
         cause = causes.get(trigger.fact_id)
         if cause is None or cause.id == after.id:
@@ -712,7 +716,7 @@ class SpaceSession(SpaceReader, Protocol):
 
         同 ID 可更新 labels、sensitive、provenance、profile_groups。首次截止同时设置
         invalid_at 和 expired_at，调整截止保留首次获知的 expired_at。
-        其余字段固定，包括 subject、predicate、object、text、valid_at、
+        其余字段固定，包括 subject、predicate、object、text、kind、schedule、valid_at、
         created_at 和 source。主体、实体客体及已提供的来源原文须在
         绑定空间的当前写事务内存在。新建手工事实的 provenance 须为空，
         后续可按首次出现顺序追加来源，来源可以属于同一空间内的不同会话。

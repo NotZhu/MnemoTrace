@@ -16,6 +16,7 @@ CREATE TABLE mnemotrace.spaces (
     owner_id text COLLATE "C" NOT NULL REFERENCES mnemotrace.accounts,
     name text NOT NULL,
     created_at mnemotrace.epoch_seconds NOT NULL,
+    timezone text NOT NULL CHECK (timezone <> ''),
     purge_generation bigint NOT NULL DEFAULT 0,
     fact_revision bigint NOT NULL DEFAULT 0,
     memory_decay boolean NOT NULL DEFAULT false,
@@ -147,6 +148,36 @@ CREATE VIEW mnemotrace.user_nodes AS
     SELECT * FROM mnemotrace.entities WHERE entity_type = 'User'
     WITH CASCADED CHECK OPTION;
 
+CREATE DOMAIN mnemotrace.time_precision AS text
+    CHECK (VALUE IN ('YEAR','MONTH','WEEK','DAY','HOUR','MINUTE','SECOND'));
+
+CREATE FUNCTION mnemotrace.valid_schedule(data jsonb)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+DECLARE
+    part jsonb;
+BEGIN
+    IF jsonb_typeof(data) <> 'object'
+       OR NOT data ?& ARRAY['start','end','deadline']
+       OR data - ARRAY['start','end','deadline'] <> '{}'::jsonb
+       OR (data->'start' = 'null'::jsonb AND data->'deadline' = 'null'::jsonb)
+    THEN RETURN false; END IF;
+    FOR part IN SELECT value FROM jsonb_each(data) LOOP
+        IF part = 'null'::jsonb THEN CONTINUE; END IF;
+        IF jsonb_typeof(part) <> 'object'
+           OR part - ARRAY['value','precision'] <> '{}'::jsonb
+           OR jsonb_typeof(part->'value') IS DISTINCT FROM 'number'
+           OR jsonb_typeof(part->'precision') IS DISTINCT FROM 'string'
+        THEN RETURN false; END IF;
+        PERFORM (part->>'value')::mnemotrace.epoch_seconds,
+                (part->>'precision')::mnemotrace.time_precision;
+    END LOOP;
+    RETURN data->'end' = 'null'::jsonb OR (
+        data->'start' <> 'null'::jsonb AND
+        (data#>>'{start,value}')::double precision < (data#>>'{end,value}')::double precision
+    );
+END;
+$$;
+
 CREATE TABLE mnemotrace.facts (
     space_id text COLLATE "C" REFERENCES mnemotrace.spaces NOT NULL,
     fact_id text COLLATE "C" NOT NULL,
@@ -155,6 +186,10 @@ CREATE TABLE mnemotrace.facts (
     object_entity_id text COLLATE "C",
     object_value text,
     text text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('STATE','EVENT','PLAN')),
+    schedule jsonb CHECK (schedule IS NULL OR (kind = 'PLAN' AND mnemotrace.valid_schedule(schedule))),
+    valid_at_precision mnemotrace.time_precision,
+    invalid_at_precision mnemotrace.time_precision,
     valid_at mnemotrace.epoch_seconds,
     invalid_at mnemotrace.epoch_seconds,
     created_at mnemotrace.epoch_seconds NOT NULL,
@@ -168,6 +203,8 @@ CREATE TABLE mnemotrace.facts (
     FOREIGN KEY (space_id, object_entity_id) REFERENCES mnemotrace.entities,
     CHECK (num_nonnulls(object_entity_id, object_value) = 1),
     CHECK ((invalid_at IS NULL) = (expired_at IS NULL)),
+    CHECK ((valid_at IS NULL) = (valid_at_precision IS NULL)),
+    CHECK ((invalid_at IS NULL) = (invalid_at_precision IS NULL)),
     CHECK (valid_at < invalid_at),
     CHECK (created_at <= expired_at),
     CHECK (cardinality(profile_groups) <= 4 AND array_position(profile_groups, NULL) IS NULL
@@ -390,6 +427,7 @@ CREATE TABLE mnemotrace.fact_change_triggers (
     position integer NOT NULL CHECK (position >= 0),
     trigger_fact_id text COLLATE "C" NOT NULL,
     valid_end mnemotrace.epoch_seconds NOT NULL,
+    valid_end_precision mnemotrace.time_precision NOT NULL,
     source_message_ids text[] NOT NULL,
     PRIMARY KEY (space_id, fact_id, cursor, position),
     FOREIGN KEY (space_id, fact_id, cursor)

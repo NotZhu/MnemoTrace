@@ -92,6 +92,7 @@ def test_server_space_and_session_isolation(database: PgDatabase) -> None:
                 "space_id",
                 "created_at",
                 "name",
+                "timezone",
                 "memory_decay",
                 "profile_auto_refresh",
                 "session_summary_enabled",
@@ -241,8 +242,8 @@ def test_session_pages_order_by_creation_time_and_id(
         key = issue_key(conn, owner)
         conn.execute(
             """
-            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-            VALUES (%s, %s, 'sessions', 1)
+            INSERT INTO mnemotrace.spaces (space_id, owner_id, timezone, name, created_at)
+            VALUES (%s, %s, 'UTC', 'sessions', 1)
             """,
             (space_id, owner),
         )
@@ -651,9 +652,9 @@ def test_default_space_account_isolation_and_deletion_order(
     with psycopg.connect(database.admin) as conn:
         conn.execute(
             """
-            INSERT INTO mnemotrace.spaces (space_id, owner_id, name, created_at)
-            VALUES (%s, %s, 'tie', 1), (%s, %s, 'early', 1),
-                   (%s, %s, 'later', 2), (%s, %s, 'selected', 3)
+            INSERT INTO mnemotrace.spaces (space_id, owner_id, timezone, name, created_at)
+            VALUES (%s, %s, 'UTC', 'tie', 1), (%s, %s, 'UTC', 'early', 1),
+                   (%s, %s, 'UTC', 'later', 2), (%s, %s, 'UTC', 'selected', 3)
             """,
             (tied, owner_id, earliest, owner_id, later, owner_id, selected, owner_id),
         )
@@ -857,3 +858,46 @@ def test_readiness_requires_explicit_migration(
 
     with database_factory() as dsn:
         run(exercise(dsn))
+
+
+def test_space_timezone_is_fixed_at_creation(
+    database: PgDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首次发放密钥与显式创建都固定时区，重发、更新和配置变化不改写。"""
+    owner = uuid4().hex
+    monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", "Asia/Shanghai")
+    with psycopg.connect(database.key_admin) as conn:
+        first = issue_key(conn, owner)
+        monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", "Invalid/Zone")
+        again = issue_key(conn, owner)
+        assert first.default_space_id == again.default_space_id
+
+    async def exercise() -> None:
+        headers = {"Authorization": f"Bearer {again.token}"}
+        async with _http(database.runtime) as client:
+            original = await client.get(
+                f"/v1/spaces/{first.default_space_id}", headers=headers
+            )
+            assert original.json()["timezone"] == "Asia/Shanghai"
+            for zone in ("", "Invalid/Zone", None, 42):
+                response = await client.post(
+                    "/v1/spaces",
+                    headers=headers,
+                    json={"name": "合成空间", "timezone": zone},
+                )
+                assert response.status_code == 422
+            saved = await client.post(
+                "/v1/spaces",
+                headers=headers,
+                json={"name": "合成空间", "timezone": "America/New_York"},
+            )
+            assert saved.json()["timezone"] == "America/New_York"
+            path = saved.headers["location"]
+            assert (
+                await client.patch(path, headers=headers, json={"timezone": "UTC"})
+            ).status_code == 422
+            assert (await client.get(path, headers=headers)).json()[
+                "timezone"
+            ] == "America/New_York"
+
+    run(exercise())

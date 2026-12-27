@@ -143,7 +143,7 @@ class PostgresStorage:
             await cursor.execute(
                 """
                 SELECT space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions, timezone
                 FROM mnemotrace.spaces
                 WHERE owner_id = %s AND space_id > %s
                 ORDER BY space_id LIMIT %s
@@ -191,7 +191,7 @@ class PostgresStorage:
                     mcp_instructions = CASE WHEN %s THEN %s ELSE mcp_instructions END
                 WHERE space_id = %s AND owner_id = %s
                 RETURNING space_id, owner_id, name, created_at, memory_decay, profile_auto_refresh,
-                    session_summary_enabled, mcp_enabled_tools, mcp_instructions
+                    session_summary_enabled, mcp_enabled_tools, mcp_instructions, timezone
                 """,
                 (
                     name,

@@ -46,7 +46,13 @@ async def create_space(
     clock: ClockDependency,
 ) -> SpaceResponse:
     """在认证账号下创建空间。"""
-    space = Space(_ids.new_space_id(), owner_id, body.name, clock.now())
+    space = Space(
+        _ids.new_space_id(),
+        owner_id,
+        body["name"],
+        clock.now(),
+        timezone=body.get("timezone", request.app.state.default_space_timezone),
+    )
     await storage.create_space(space)
     created = SpaceResponse.from_space(space)
     response.headers["Location"] = str(

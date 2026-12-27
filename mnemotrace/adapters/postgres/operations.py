@@ -2,11 +2,12 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta, tzinfo
+from datetime import timedelta
 from hashlib import sha256
 from json import dumps
 from typing import cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -94,7 +95,6 @@ def _lease(job: ClaimedOperation) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class SubmissionSettings:
-    extraction_timezone: tzinfo
     queue_limit: int
     configured: bool
 
@@ -147,7 +147,7 @@ class PostgresOperations:
                 return _operation(existing[1:])
             validate_message_timestamps(
                 (item.sent_at for item in messages),
-                timezone=settings.extraction_timezone,
+                timezone=ZoneInfo((await writer.get_space()).timezone),
             )
             if not settings.configured:
                 raise WriteModelsUnavailable

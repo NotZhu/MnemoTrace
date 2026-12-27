@@ -15,6 +15,7 @@ from mnemotrace.domain.fact import Fact
 from mnemotrace.domain.ids import EntityId, FactId, SpaceId
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.queries import FactFilter
 from tests.ports.fakes import (
@@ -35,13 +36,14 @@ def _edge(
     identifier: str, subject: Entity, target: Entity, text: str = "合成关系"
 ) -> Fact:
     return Fact(
+        kind=FactKind.STATE,
         id=FactId(identifier),
         space_id=_SPACE.id,
         subject=EntityRef(subject.id),
         predicate=_LINK,
         object=EntityRef(target.id),
         text=text,
-        valid_at=10.0,
+        valid_at=TemporalValue(10.0, TimePrecision.SECOND),
         invalid_at=None,
         created_at=10.0,
         expired_at=None,
@@ -248,9 +250,13 @@ def test_graph_candidates_participate_in_inference_and_timeout_fallback(
             Entity(_SPACE.id, name) for name in ("起点", "桥", "末端")
         )
         seed = replace(
-            _edge("seed", origin, bridge, "releasecode"), valid_at=100.0 - 90 * 86_400
+            _edge("seed", origin, bridge, "releasecode"),
+            valid_at=TemporalValue(100.0 - 90 * 86_400, TimePrecision.SECOND),
         )
-        follow = replace(_edge("follow", bridge, tip), valid_at=100.0)
+        follow = replace(
+            _edge("follow", bridge, tip),
+            valid_at=TemporalValue(100.0, TimePrecision.SECOND),
+        )
         await _seed(
             storage,
             (origin, bridge, tip),

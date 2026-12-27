@@ -65,15 +65,20 @@ type AnswerStreamEvent = AnswerDeltaEvent | AnswerDoneEvent
 
 
 def _format_evidence_line(index: int, item: RecallEvidence) -> str:
-    valid_at = optional_utc_datetime(item.valid_at)
-    invalid_at = optional_utc_datetime(item.invalid_at)
-    parts: list[str] = []
-    if valid_at is not None:
-        parts.append(f"valid_at={valid_at.isoformat()}")
-    if invalid_at is not None:
-        parts.append(f"invalid_at={invalid_at.isoformat()}")
-    suffix = f" ({', '.join(parts)})" if parts else ""
-    return f"[{index}] {item.text}{suffix}"
+    parts = [f"kind={item.kind.value}"]
+    times = {"valid_at": item.valid_at, "invalid_at": item.invalid_at}
+    if item.schedule:
+        times.update(
+            start=item.schedule.start,
+            end=item.schedule.end,
+            deadline=item.schedule.deadline,
+        )
+    for field, value in times.items():
+        if value is not None:
+            parts.append(
+                f"{field}={utc_datetime(value.value).isoformat()} ({value.precision.value})"
+            )
+    return f"[{index}] {item.text} ({', '.join(parts)})"
 
 
 def _build_answer_prompt(query: RecallQuery, recall: RecallResult) -> str:

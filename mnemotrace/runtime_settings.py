@@ -3,12 +3,12 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, tzinfo
 from typing import Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
+
+from .domain.space import validate_timezone
 
 _POSTGRES_DSN = "MNEMOTRACE_POSTGRES_DSN"
 _POOL_TIMEOUT_ENV = "MNEMOTRACE_DB_POOL_TIMEOUT_SECONDS"
@@ -90,28 +90,32 @@ def _seconds(env: Mapping[str, str], name: str, default: int) -> int:
         raise ValueError(f"{name} 须为正整数秒数") from None
 
 
+def read_default_space_timezone(env: Mapping[str, str]) -> str:
+    """仅供创建空间时确定默认时区。"""
+    try:
+        return validate_timezone(env.get("MNEMOTRACE_EXTRACTION_TIMEZONE", "UTC"))
+    except ValueError:
+        raise ValueError(
+            "MNEMOTRACE_EXTRACTION_TIMEZONE 须为有效的 IANA 时区名称"
+        ) from None
+
+
 @dataclass(frozen=True)
 class RuntimeSettings:
-    """提供数据库连接串、推理环境和抽取时区。"""
+    """提供数据库连接串、推理环境和新空间的默认时区。"""
 
     postgres_dsn: str = field(repr=False)
     inference_env: Mapping[str, str] = field(default_factory=dict, repr=False)
     database_timeouts: DatabaseTimeouts = field(default_factory=DatabaseTimeouts)
-    extraction_timezone: tzinfo = UTC
+    default_space_timezone: str = "UTC"
 
     def __post_init__(self) -> None:
         _validate_postgres_dsn(self.postgres_dsn)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
-        """解析两个进程共用的数据库、推理和抽取配置。"""
-        timezone = env.get("MNEMOTRACE_EXTRACTION_TIMEZONE")
-        try:
-            extraction_timezone = UTC if timezone is None else ZoneInfo(timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError(
-                "MNEMOTRACE_EXTRACTION_TIMEZONE 须为有效的 IANA 时区名称"
-            ) from None
+        """解析两个进程共用的数据库、推理和空间配置。"""
+        default_space_timezone = read_default_space_timezone(env)
         inference_env = {
             key: value
             for key, value in env.items()
@@ -129,5 +133,5 @@ class RuntimeSettings:
             env.get(_POSTGRES_DSN, "").strip(),
             inference_env,
             DatabaseTimeouts.from_env(env),
-            extraction_timezone,
+            default_space_timezone,
         )

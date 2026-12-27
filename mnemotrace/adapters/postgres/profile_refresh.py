@@ -35,6 +35,7 @@ from ...domain.entity import Entity
 from ...domain.enums import ProfileGroup
 from ...domain.ids import FactId, SpaceId
 from ...domain.profile import Profile, ProfileEntry
+from ...domain.temporal import FactKind
 from ...ports.runtime import Clock
 from ...ports.storage import SpaceReader, SpaceSession, SpaceUnavailable
 from .profile_schedule import (
@@ -47,6 +48,7 @@ from .profile_schedule import (
     publish_profile_group_revisions,
 )
 from .reader import PostgresReader
+from .rows import schedule_from_row, temporal_from_row
 from .session import PostgresSession
 from .storage import PostgresStorage, _session_transaction
 
@@ -490,16 +492,36 @@ async def _read_group_evidence(
         },
     )
     return tuple(
-        ProfileEvidence(FactId(fact_id), predicate, text, start, end)
-        for fact_id, predicate, text, start, end in await cursor.fetchall()
+        ProfileEvidence(
+            FactId(fact_id),
+            predicate,
+            text,
+            FactKind(kind),
+            schedule_from_row(schedule),
+            temporal_from_row(start, start_precision),
+            temporal_from_row(end, end_precision),
+        )
+        for (
+            fact_id,
+            predicate,
+            text,
+            kind,
+            schedule,
+            start,
+            start_precision,
+            end,
+            end_precision,
+        ) in await cursor.fetchall()
     )
 
 
 def _group_evidence_query(group: ProfileGroup) -> sql.Composed:
     return sql.SQL("""
-        SELECT fact_id, predicate, text, valid_at, invalid_at
+        SELECT fact_id, predicate, text, kind, schedule,
+               valid_at, valid_at_precision, invalid_at, invalid_at_precision
         FROM (
-            SELECT fact_id, predicate, text, valid_at, invalid_at, created_at
+            SELECT fact_id, predicate, text, kind, schedule,
+                   valid_at, valid_at_precision, invalid_at, invalid_at_precision, created_at
             FROM mnemotrace.facts
             WHERE {} AND mnemotrace.epoch_range(valid_at, invalid_at, '[)') @> %(at)s::double precision
             LIMIT %(limit)s

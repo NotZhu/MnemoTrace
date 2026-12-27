@@ -3,10 +3,12 @@
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import tzinfo
 
 from ..domain.entity import Entity, EntityType
 from ..domain.fact import Fact, intervals_disjoint
 from ..domain.ids import EntityId, FactId
+from ..domain.temporal import FactKind, TemporalValue
 from ..domain.values import EntityRef
 from ..ports.storage import CutoffTrigger
 from .fact_decision import FactComparison, Verdict
@@ -30,7 +32,7 @@ class _Cutoff:
     later_id: FactId
     compared_trigger_fact_ids: tuple[FactId, ...]
     earlier_valid_at: float
-    valid_end: float
+    valid_end: TemporalValue
 
 
 def calculate_fact_writes(
@@ -39,6 +41,7 @@ def calculate_fact_writes(
     *,
     existing_facts: Mapping[FactId, Fact],
     changed_at: float,
+    timezone: tzinfo,
 ) -> FactWrites:
     """根据固定裁决和当前事实快照计算待保存的变更。
 
@@ -46,6 +49,7 @@ def calculate_fact_writes(
         prepared: 按输入顺序排列的候选事实。
         comparisons: 按原配对顺序排列的比较结果。
         existing_facts: 构造比较时使用的旧事实快照。
+        timezone: 受权空间的固定日历时区。
         changed_at: 本次审计变更时刻。首次获知截止的时刻另受各事实录入时间约束。
 
     Returns:
@@ -70,6 +74,7 @@ def calculate_fact_writes(
         targets,
         existing_facts,
         suspended,
+        timezone,
         changed_at,
     )
     new_ids.difference_update(uncertain_representatives)
@@ -83,7 +88,7 @@ def calculate_fact_writes(
         if fact.id in new_ids:
             snapshot = closed.pop(fact.id, fact)
             updated[fact.id] = (
-                replace(snapshot, expired_at=max(changed_at, snapshot.created_at))
+                replace(snapshot, expired_at=snapshot.created_at)
                 if snapshot.invalid_at is not None
                 else snapshot
             )
@@ -146,13 +151,10 @@ def _collect_decisions(
         left, right = comparison.pair
         if intervals_disjoint(facts[left], facts[right]):
             continue
-        if comparison.verdict == "duplicate":
+        if comparison.verdict == "duplicate" and facts[left].kind is facts[right].kind:
             duplicates[left].add(right)
             duplicates[right].add(left)
-        elif comparison.verdict == "unknown" or (
-            comparison.verdict == "conflict"
-            and _order_by_start_time(facts[left], facts[right]) is None
-        ):
+        elif comparison.verdict == "unknown":
             suspended.update(incoming.keys() & {left, right})
     return duplicates, suspended
 
@@ -185,22 +187,32 @@ def _select_representatives(
 
 def _covers_interval(fact: Fact, target: Fact) -> bool:
     if target.valid_at is not None and (
-        fact.valid_at is None or fact.valid_at > target.valid_at
+        fact.valid_at is None or fact.valid_at.value > target.valid_at.value
     ):
         return False
     if target.invalid_at is None:
         return fact.invalid_at is None
-    return fact.invalid_at is not None and fact.invalid_at >= target.invalid_at
+    return (
+        fact.invalid_at is not None and fact.invalid_at.value >= target.invalid_at.value
+    )
 
 
-def _order_by_start_time(left: Fact, right: Fact) -> tuple[Fact, Fact] | None:
-    if (
-        left.valid_at is None
-        or right.valid_at is None
-        or left.valid_at == right.valid_at
-    ):
+def _order_by_start_time(
+    left: Fact, right: Fact, timezone: tzinfo
+) -> tuple[Fact, Fact] | None:
+    """只有起点窗口不重叠时才截止，终止事件不能被反向截止。"""
+    if left.valid_at is None or right.valid_at is None:
         return None
-    return (left, right) if left.valid_at < right.valid_at else (right, left)
+    if left.valid_at.value > right.valid_at.value:
+        left, right = right, left
+    if left.kind is FactKind.EVENT:
+        return None
+    if left.kind != right.kind and right.kind is not FactKind.EVENT:
+        return None
+    assert left.valid_at is not None and right.valid_at is not None
+    if not left.valid_at.definitely_precedes(right.valid_at, timezone):
+        return None
+    return left, right
 
 
 def _resolve_cutoffs(
@@ -210,6 +222,7 @@ def _resolve_cutoffs(
     targets: Mapping[FactId, FactId],
     existing: Mapping[FactId, Fact],
     suspended: set[FactId],
+    timezone: tzinfo,
     changed_at: float,
 ) -> tuple[dict[FactId, Fact], dict[FactId, tuple[CutoffTrigger, ...]], set[FactId]]:
     new_ids = {source for source, target in targets.items() if source == target}
@@ -239,6 +252,7 @@ def _resolve_cutoffs(
                 if target not in uncertain_representatives
             },
             suspended,
+            timezone,
         )
         if disputed_representatives:
             uncertain_representatives.update(disputed_representatives)
@@ -265,6 +279,7 @@ def _project_conflicts(
     new_ids: set[FactId],
     projectable_targets: Mapping[FactId, FactId],
     suspended: set[FactId],
+    timezone: tzinfo,
 ) -> tuple[list[_Cutoff], set[FactId]]:
     targets = {fact_id: fact_id for fact_id in existing}
     targets.update(projectable_targets)
@@ -302,9 +317,9 @@ def _project_conflicts(
         if len(verdicts) > 1 or "unknown" in verdicts:
             uncertain.update(new_ids.intersection(pair))
         elif "conflict" in verdicts:
-            ordered = _order_by_start_time(facts[left], facts[right])
+            ordered = _order_by_start_time(facts[left], facts[right], timezone)
             if ordered is None:
-                uncertain.update(new_ids.intersection(pair))
+                # 关系确定但无法证明先后时保留双方，不把时间不确定当成裁决不确定。
                 continue
             earlier, later = ordered
             assert earlier.valid_at is not None and later.valid_at is not None
@@ -313,7 +328,11 @@ def _project_conflicts(
                 for _, (source_left, source_right) in decisions
             )
             cutoff = _Cutoff(
-                earlier.id, later.id, trigger_sources, earlier.valid_at, later.valid_at
+                earlier.id,
+                later.id,
+                trigger_sources,
+                earlier.valid_at.value,
+                later.valid_at,
             )
             cutoffs.append(cutoff)
             if later.id in existing:
@@ -324,7 +343,7 @@ def _project_conflicts(
         min(
             successors,
             key=lambda cutoff: (
-                cutoff.valid_end,
+                cutoff.valid_end.value,
                 existing[cutoff.later_id].created_at,
                 cutoff.later_id.value,
             ),

@@ -35,6 +35,7 @@ from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.__main__ import main as server_main
@@ -444,16 +445,19 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         ("SpaceResponse", "created_at"),
         ("MessageResponse", "created_at"),
         ("FactChangeResponse", "changed_at"),
-        ("CutoffTriggerResponse", "valid_end"),
+        ("TemporalResponse", "value"),
     ):
         properties = schemas[schema]["properties"]
         assert properties[field]["type"] == "string"
         assert properties[field]["format"] == "date-time"
         assert field in schemas[schema]["required"]
-    for schema, field in (
-        ("EvidenceResponse", "valid_at"),
-        ("MessageResponse", "sent_at"),
-    ):
+    assert schemas["CutoffTriggerResponse"]["properties"]["valid_end"]["$ref"].endswith(
+        "/TemporalResponse"
+    )
+    assert {"$ref": "#/components/schemas/TemporalResponse"} in schemas[
+        "EvidenceResponse"
+    ]["properties"]["valid_at"]["anyOf"]
+    for schema, field in (("MessageResponse", "sent_at"),):
         assert {
             item["type"] for item in schemas[schema]["properties"][field]["anyOf"]
         } == {"string", "null"}
@@ -925,6 +929,7 @@ async def test_only_context_endpoints_clip_fact_prefix() -> None:
     subject = Entity(space.id, "用户")
     facts = tuple(
         Fact(
+            kind=FactKind.STATE,
             id=FactId(key * 32),
             space_id=space.id,
             subject=EntityRef(subject.id),
@@ -981,13 +986,14 @@ async def test_graph_query_contract() -> None:
     await storage.create_space(space)
     subject, target = Entity(space.id, "甲"), Entity(space.id, "乙")
     relation = Fact(
+        kind=FactKind.STATE,
         id=FactId("b" * 32),
         space_id=space.id,
         subject=EntityRef(subject.id),
         predicate=Predicate("认识"),
         object=EntityRef(target.id),
         text="甲认识乙",
-        valid_at=10.0,
+        valid_at=TemporalValue(10.0, TimePrecision.SECOND),
         invalid_at=None,
         created_at=10.0,
         expired_at=None,
@@ -1006,7 +1012,7 @@ async def test_graph_query_contract() -> None:
                     relation,
                     id=FactId("c" * 32),
                     valid_at=None,
-                    invalid_at=10.0,
+                    invalid_at=TemporalValue(10.0, TimePrecision.SECOND),
                     expired_at=10.0,
                 ),
             ),
@@ -1055,14 +1061,15 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
     )
     subject = Entity(space.id, "旧档案")
     fact = Fact(
+        kind=FactKind.STATE,
         id=FactId("d" * 32),
         space_id=space.id,
         subject=EntityRef(subject.id),
         predicate=Predicate("使用"),
         object=LiteralValue("旧格式"),
         text="旧档案使用旧格式",
-        valid_at=start.timestamp(),
-        invalid_at=end.timestamp(),
+        valid_at=TemporalValue(start.timestamp(), TimePrecision.SECOND),
+        invalid_at=TemporalValue(end.timestamp(), TimePrecision.SECOND),
         created_at=end.timestamp(),
         expired_at=end.timestamp(),
         provenance=(source.id,),
@@ -1100,9 +1107,12 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
         assert first.json()["evaluated_at"] == "1965-01-02T00:00:00Z"
         item = first.json()["items"][0]
         assert item["fact_id"] == fact.id.value
-        assert item["valid_at"] == "1965-01-01T00:00:00Z"
+        assert item["valid_at"] == {
+            "value": "1965-01-01T00:00:00Z",
+            "precision": "SECOND",
+        }
         assert (
-            item["invalid_at"]
+            item["invalid_at"]["value"]
             == item["created_at"]
             == item["expired_at"]
             == ("1965-01-02T00:00:00Z")
@@ -1199,6 +1209,7 @@ async def test_list_facts_query_filter_validation_and_cursor_scope() -> None:
 
     def make_fact(fact_id: str, obj: str, text: str, created_at: float) -> Fact:
         return Fact(
+            kind=FactKind.STATE,
             id=FactId(fact_id),
             space_id=space.id,
             subject=EntityRef(subject.id),
@@ -1281,14 +1292,19 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
         sensitive: bool = False,
     ) -> Fact:
         return Fact(
+            kind=FactKind.STATE,
             id=FactId(fact_id),
             space_id=space.id,
             subject=EntityRef(subject.id),
             predicate=Predicate("居住地"),
             object=LiteralValue(obj),
             text=text,
-            valid_at=valid_at,
-            invalid_at=invalid_at,
+            valid_at=TemporalValue(valid_at, TimePrecision.SECOND)
+            if valid_at is not None
+            else None,
+            invalid_at=TemporalValue(invalid_at, TimePrecision.SECOND)
+            if invalid_at is not None
+            else None,
             created_at=created_at,
             expired_at=created_at if invalid_at is not None else None,
             source=Source.MANUAL,
@@ -1344,24 +1360,56 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
             changed_at=40.0,
         )
         await writer.save_facts(
-            (replace(old_beijing, invalid_at=2000.0, expired_at=50.0),),
+            (
+                replace(
+                    old_beijing,
+                    invalid_at=TemporalValue(2000.0, TimePrecision.SECOND),
+                    expired_at=50.0,
+                ),
+            ),
             changed_at=50.0,
             cutoff_triggers={
-                old_beijing.id: (CutoffTrigger(mid_hangzhou.id, 2000.0, ()),)
+                old_beijing.id: (
+                    CutoffTrigger(
+                        mid_hangzhou.id, TemporalValue(2000.0, TimePrecision.SECOND), ()
+                    ),
+                )
             },
         )
         await writer.save_facts(
-            (replace(mid_hangzhou, invalid_at=3000.0, expired_at=60.0),),
+            (
+                replace(
+                    mid_hangzhou,
+                    invalid_at=TemporalValue(3000.0, TimePrecision.SECOND),
+                    expired_at=60.0,
+                ),
+            ),
             changed_at=60.0,
             cutoff_triggers={
-                mid_hangzhou.id: (CutoffTrigger(new_shanghai.id, 3000.0, ()),)
+                mid_hangzhou.id: (
+                    CutoffTrigger(
+                        new_shanghai.id, TemporalValue(3000.0, TimePrecision.SECOND), ()
+                    ),
+                )
             },
         )
         await writer.save_facts(
-            (replace(secret_old, invalid_at=2600.0, expired_at=70.0),),
+            (
+                replace(
+                    secret_old,
+                    invalid_at=TemporalValue(2600.0, TimePrecision.SECOND),
+                    expired_at=70.0,
+                ),
+            ),
             changed_at=70.0,
             cutoff_triggers={
-                secret_old.id: (CutoffTrigger(public_after_secret.id, 2600.0, ()),)
+                secret_old.id: (
+                    CutoffTrigger(
+                        public_after_secret.id,
+                        TemporalValue(2600.0, TimePrecision.SECOND),
+                        (),
+                    ),
+                )
             },
         )
 
@@ -1436,7 +1484,8 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         Predicate("事件"),
         LiteralValue("六月"),
         "六月记录",
-        t_june,
+        FactKind.EVENT,
+        TemporalValue(t_june, TimePrecision.SECOND),
         None,
         t_june,
         None,
@@ -1452,7 +1501,8 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         Predicate("事件"),
         LiteralValue("跨月"),
         "跨月记录",
-        t_boundary,
+        FactKind.EVENT,
+        TemporalValue(t_boundary, TimePrecision.SECOND),
         None,
         t_boundary,
         None,
@@ -1468,7 +1518,8 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         Predicate("事件"),
         LiteralValue("十一月"),
         "十一月记录",
-        t_nov,
+        FactKind.EVENT,
+        TemporalValue(t_nov, TimePrecision.SECOND),
         None,
         t_nov,
         None,
@@ -1484,7 +1535,8 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         Predicate("事件"),
         LiteralValue("敏感"),
         "敏感记录",
-        t_secret,
+        FactKind.EVENT,
+        TemporalValue(t_secret, TimePrecision.SECOND),
         None,
         t_secret,
         None,
