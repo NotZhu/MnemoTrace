@@ -38,6 +38,17 @@ def fact() -> Fact:
     )
 
 
+def test_system_timestamps_preserve_fractional_seconds(fact: Fact) -> None:
+    closed = replace(
+        fact,
+        created_at=10.125,
+        invalid_at=TemporalValue(11, TimePrecision.SECOND),
+        expired_at=11.875,
+    )
+    assert closed.created_at == 10.125
+    assert closed.expired_at == 11.875
+
+
 def test_fact_preserves_text_and_normalizes_provenance_and_labels(fact: Fact) -> None:
     assert fact.text == "　Ａｌｉｃｅ\tlikes\ntea "
     assert fact.provenance == (MessageId("m2"), MessageId("m1"))

@@ -65,14 +65,17 @@ _DURATION = {
 
 @dataclass(frozen=True)
 class TemporalValue:
-    """保留原始精度的 UTC 起点。"""
+    """保留证据精度的 UTC 起点，最细到整秒。"""
 
     value: float
     precision: TimePrecision
 
     def __post_init__(self) -> None:
         require_type(self.precision, TimePrecision, "precision", InvalidFact)
-        object.__setattr__(self, "value", timestamp(self.value, "value", InvalidFact))
+        seconds = timestamp(self.value, "value", InvalidFact)
+        if not seconds.is_integer():
+            raise InvalidFact("事实业务时间必须为整秒")
+        object.__setattr__(self, "value", seconds)
 
     @classmethod
     def from_iso_week(cls, year: int, week: int, zone: tzinfo) -> "TemporalValue":
@@ -86,7 +89,7 @@ class TemporalValue:
         cls, at: datetime, precision: TimePrecision, zone: tzinfo
     ) -> "TemporalValue":
         """按证据粒度取单位起点，具体时刻的显式偏移优先。"""
-        local = at.replace(tzinfo=None)
+        local = at.replace(tzinfo=None, microsecond=0)
         if precision is TimePrecision.YEAR:
             local = local.replace(month=1, day=1)
         elif precision is TimePrecision.MONTH:
@@ -94,11 +97,11 @@ class TemporalValue:
         elif precision is TimePrecision.WEEK:
             local -= timedelta(days=local.weekday())
         if precision not in _DURATION:
-            local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+            local = local.replace(hour=0, minute=0, second=0)
         elif precision is TimePrecision.HOUR:
-            local = local.replace(minute=0, second=0, microsecond=0)
+            local = local.replace(minute=0, second=0)
         elif precision is TimePrecision.MINUTE:
-            local = local.replace(second=0, microsecond=0)
+            local = local.replace(second=0)
         return cls(
             local_timestamp(
                 local, (at.tzinfo or zone) if precision in _DURATION else zone

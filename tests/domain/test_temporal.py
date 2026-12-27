@@ -62,6 +62,25 @@ def test_precision_order() -> None:
     assert not month.window(zone).overlaps(next_month.window(zone))
 
 
+@pytest.mark.parametrize("precision", list(TimePrecision))
+def test_business_time_rejects_fractional_seconds(precision: TimePrecision) -> None:
+    with pytest.raises(InvalidFact, match="整秒"):
+        TemporalValue(1.25, precision)
+
+
+def test_second_windows_align_across_epoch() -> None:
+    earlier, same, later = (
+        TemporalValue.from_calendar(
+            datetime.fromtimestamp(t, UTC), TimePrecision.SECOND, UTC
+        )
+        for t in (-0.2, -0.1, 0.2)
+    )
+    assert earlier.value == -1 and later.value == 0
+    assert earlier == same
+    assert not earlier.definitely_precedes(same, UTC)
+    assert earlier.definitely_precedes(later, UTC)
+
+
 def test_schedule() -> None:
     t = TemporalValue(20, TimePrecision.SECOND)
     assert Schedule(deadline=t).start is None

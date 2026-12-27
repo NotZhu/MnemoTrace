@@ -637,7 +637,7 @@ def test_extraction_rejects_invalid_calendar_time(value: str) -> None:
         ("2026-11-23T09:00:30", datetime(2026, 11, 23, 9, 0, 30, tzinfo=_ZONE)),
         (
             "2026-11-23T09:00:30.123456+08:00",
-            datetime(2026, 11, 23, 9, 0, 30, 123456, tzinfo=_ZONE),
+            datetime(2026, 11, 23, 9, 0, 30, tzinfo=_ZONE),
         ),
         ("2028-02-29", datetime(2028, 2, 29, tzinfo=_ZONE)),
         ("2027-01-01", datetime(2027, 1, 1, tzinfo=_ZONE)),
@@ -1436,7 +1436,11 @@ def test_temporal_extraction_preserves_calendar_and_schedule_precision() -> None
         _fact(
             kind="PLAN",
             valid_at=None,
-            schedule={"start": None, "end": None, "deadline": "2026-01-03T13:15"},
+            schedule={
+                "start": "2026-01-03T12:00:00.999Z",
+                "end": "2026-01-03T12:00:01.001Z",
+                "deadline": "2026-01-03T13:15",
+            },
         ),
         _fact(kind="EVENT", valid_at="2026-01-03T13:15:00.123Z"),
     ]
@@ -1471,16 +1475,23 @@ def test_temporal_extraction_preserves_calendar_and_schedule_precision() -> None
         )
         assert due.valid_at is None
         assert due.schedule == Schedule(
+            start=TemporalValue(
+                datetime(2026, 1, 3, 12, tzinfo=UTC).timestamp(), TimePrecision.SECOND
+            ),
+            end=TemporalValue(
+                datetime(2026, 1, 3, 12, 0, 1, tzinfo=UTC).timestamp(),
+                TimePrecision.SECOND,
+            ),
             deadline=TemporalValue(
                 datetime(2026, 1, 3, 13, 15, tzinfo=_NEW_YORK).timestamp(),
                 TimePrecision.MINUTE,
-            )
+            ),
         )
         assert event.kind is FactKind.EVENT
         assert event.invalid_at is None
         assert event.schedule is None
         assert event.valid_at == TemporalValue(
-            datetime(2026, 1, 3, 13, 15, 0, 123000, tzinfo=UTC).timestamp(),
+            datetime(2026, 1, 3, 13, 15, tzinfo=UTC).timestamp(),
             TimePrecision.SECOND,
         )
 
