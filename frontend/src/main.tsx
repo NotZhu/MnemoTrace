@@ -14,10 +14,14 @@ type QueryIdentity = Pick<Query, 'queryKey' | 'queryHash'>
 const queryEpochs = new WeakMap<QueryIdentity, number>()
 
 function isCurrentQuery(query: QueryIdentity) {
-  const { consoleSessionId, spaceId, epoch } = currentSession()
-  return consoleSessionId !== null && (query.queryKey[0] === 'spaces' || query.queryKey[1] === spaceId)
-    && queryEpochs.get(query) === epoch
-    && queryClient.getQueryCache().get(query.queryHash) === query
+  const { consoleSessionId, ownerId, spaceId, epoch } = currentSession()
+  if (consoleSessionId === null || queryClient.getQueryCache().get(query.queryHash) !== query) {
+    return false
+  }
+  if (query.queryKey[0] === 'spaces') {
+    return query.queryKey[1] === ownerId && query.queryKey[2] === consoleSessionId
+  }
+  return query.queryKey[1] === spaceId && queryEpochs.get(query) === epoch
 }
 
 const queryClient = new QueryClient({
@@ -46,10 +50,29 @@ queryClient.getQueryCache().subscribe((event) => {
 
 useAuth.subscribe((state, previous) => {
   if (state.epoch === previous.epoch) return
-  // 会话或空间变化时移除旧周期的查询、缓存与重试入口。
-  const privateQueries = { predicate: (query: Query) => query.queryKey[0] !== 'health' }
-  void queryClient.cancelQueries(privateQueries)
-  queryClient.removeQueries(privateQueries)
+  const sameSession = state.status === 'authenticated'
+    && previous.status === 'authenticated'
+    && state.ownerId !== null
+    && state.ownerId === previous.ownerId
+    && state.consoleSessionId !== null
+    && state.consoleSessionId === previous.consoleSessionId
+  // 会话变化时清除全部私有缓存；同一会话内仅切换空间时保留账号级 spaces 列表缓存，避免切空间闪白加载。
+  const staleQueries = {
+    predicate: (query: Query) => {
+      if (query.queryKey[0] === 'health') return false
+      if (
+        sameSession
+        && query.queryKey[0] === 'spaces'
+        && query.queryKey[1] === state.ownerId
+        && query.queryKey[2] === state.consoleSessionId
+      ) {
+        return false
+      }
+      return true
+    },
+  }
+  void queryClient.cancelQueries(staleQueries)
+  queryClient.removeQueries(staleQueries)
   useQueryErrors.getState().clear()
 })
 

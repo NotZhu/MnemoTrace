@@ -1,7 +1,8 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 
-import { api } from '../lib/api'
+import { qk } from '../hooks/queries'
+import { api, type Space } from '../lib/api'
 import { copy as t } from '../lib/copy'
 import { currentSession, isCurrentSession } from '../store/auth'
 import { Button } from './ui'
@@ -13,6 +14,7 @@ export function SpaceCreationForm({ onCreated, onBack }: {
   const nameId = useId()
   const [name, setName] = useState('')
   const submitting = useRef(false)
+  const qc = useQueryClient()
   const create = useMutation({ mutationFn: api.createSpace })
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -22,7 +24,7 @@ export function SpaceCreationForm({ onCreated, onBack }: {
 
     const session = currentSession()
     submitting.current = true
-    let space
+    let space: Space
     try {
       space = await create.mutateAsync(trimmedName)
     } catch {
@@ -31,7 +33,16 @@ export function SpaceCreationForm({ onCreated, onBack }: {
     } finally {
       submitting.current = false
     }
-    if (isCurrentSession(session)) onCreated(space.space_id)
+    if (!isCurrentSession(session)) return
+    const queryKey = qk.spaces(session.ownerId, session.consoleSessionId)
+    await qc.cancelQueries({ queryKey, exact: true })
+    if (!isCurrentSession(session)) return
+    qc.setQueryData<Space[]>(queryKey, (previous = []) => [
+      ...previous.filter(item => item.space_id !== space.space_id), space,
+    ])
+    // 切换会中止旧周期的请求，等选择器重新挂载后再核对完整列表。
+    void qc.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
+    onCreated(space.space_id)
   }
 
   return (

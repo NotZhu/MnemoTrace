@@ -569,3 +569,21 @@ test('取消类型不会进入当前查询的全局错误横幅', async () => {
     assert.equal(s.useQueryErrors.getState().failures.length, 0)
   } finally { s.cleanup() }
 })
+
+test('同一会话切换空间保留账号级 spaces 列表缓存，退出登录仍清除', async () => {
+  const s = setup()
+  try {
+    s.login(spaceA)
+    const { ownerId, consoleSessionId } = s.useAuth.getState()
+    const spacesKey = ['spaces', ownerId, consoleSessionId]
+    s.queryClient.setQueryData(spacesKey, [{ space_id: spaceA, name: 'default' }, { space_id: spaceB, name: 'second' }])
+    s.queryClient.setQueryData(keyFor(spaceA), { user: spaceA })
+
+    s.useAuth.getState().selectSpace(spaceB)
+    assert.equal(s.queryClient.getQueryData(keyFor(spaceA)), undefined, '旧空间查询应被清除')
+    assert.equal(s.queryClient.getQueryData(spacesKey)?.length, 2, '同一会话切空间应保留账号级空间列表缓存')
+
+    s.useAuth.getState().clearSession('anonymous')
+    assert.equal(s.queryClient.getQueryData(spacesKey), undefined, '退出登录必须清除 spaces 缓存')
+  } finally { s.cleanup() }
+})

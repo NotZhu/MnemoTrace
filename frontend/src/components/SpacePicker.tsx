@@ -161,7 +161,6 @@ export function SpacePicker({ currentName }: { currentName?: string } = {}) {
           <SpaceCreationForm
             onCreated={(createdId) => {
               setShowCreate(false)
-              void spaces.refetch?.()
               selectSpace(createdId)
             }}
             onBack={() => setShowCreate(false)}

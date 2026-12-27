@@ -4,6 +4,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const esbuild = require('esbuild')
 const React = require('react')
+const { QueryClient, isCancelledError } = require('@tanstack/react-query')
 
 const source = esbuild.buildSync({
   stdin: {
@@ -12,7 +13,7 @@ const source = esbuild.buildSync({
       "export { SpacePicker } from './components/SpacePicker'",
       "export { default as Layout } from './components/Layout'",
       "export { SpaceCreationForm } from './components/SpaceCreationForm'",
-      "export { useSpaces } from './hooks/queries'",
+      "export { useSpaces, qk } from './hooks/queries'",
     ].join('\n'),
     resolveDir: path.resolve(__dirname, '../src'),
   },
@@ -44,6 +45,7 @@ const account = {
 }
 
 function setup(state = 'ready') {
+  const queryClient = new QueryClient()
   const pageStates = { Login: [], SpacePicker: [], Layout: [], SpaceCreationForm: [] }
   const logins = [], requests = [], selected = []
   let cursor = 0, states
@@ -51,7 +53,7 @@ function setup(state = 'ready') {
   let spaces = { isPending: true, isFetching: true }
   let creation = {}
   const loginField = { value: '', focus() {} }
-  const currentSession = () => ({ consoleSessionId, spaceId, epoch })
+  const currentSession = () => ({ consoleSessionId, ownerId: account.owner_id, spaceId, epoch })
   const isCurrentSession = (session) => session.epoch === epoch
   const useAuth = (selector = (auth) => auth) => selector({
     setSession(session) {
@@ -62,7 +64,7 @@ function setup(state = 'ready') {
     },
     clearSession() { consoleSessionId = null; spaceId = null; epoch++ },
     selectSpace(id) { selected.push(id); spaceId = id; epoch++ },
-    spaceId, epoch,
+    ...currentSession(),
   })
   useAuth.subscribe = () => {}
   useAuth.getState = () => useAuth()
@@ -100,9 +102,13 @@ function setup(state = 'ready') {
         },
       }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
-      if (name === '../hooks/queries') return { useHealth: () => health, useSpaces: moduleData.exports.useSpaces }
+      if (name === '../hooks/queries') return {
+        useHealth: () => health, useSpaces: moduleData.exports.useSpaces,
+        get qk() { return moduleData.exports.qk },
+      }
       if (name === 'react-router-dom') return { Outlet, useLocation: () => ({ pathname: '/' }), useMatch: () => null }
       if (name === '@tanstack/react-query') return {
+        useQueryClient: () => queryClient,
         useQuery(options) { spaceQuery = options; return spaces },
         useMutation: ({ mutationFn }) => ({
           ...creation,
@@ -140,7 +146,7 @@ function setup(state = 'ready') {
     return tree
   }
   const find = predicate => nodes(render()).find(predicate)
-  return { logins, requests, selected, Outlet, render, currentSession,
+  return { logins, requests, selected, Outlet, render, currentSession, queryClient,
     creationForm() {
       const form = nodes(render('SpacePicker')).find(node => node.type === moduleData.exports.SpaceCreationForm)
       return form ? render('SpaceCreationForm', form.props) : null
@@ -324,7 +330,10 @@ test('空间新建表单在菜单点击新建后打开，失败保留名称，�
   const s = setup()
   s.fillKey('synthetic-key')
   await s.submit()
-  s.setSpaces({ data: [{ space_id: DEFAULT_SPACE_ID, name: 'default' }] })
+  const key = ['spaces', account.owner_id, account.console_session_id]
+  const original = [{ space_id: DEFAULT_SPACE_ID, name: 'default' }]
+  s.queryClient.setQueryData(key, original)
+  s.setSpaces({ data: original })
   s.picker().props.onClick()
   action(s.render('SpacePicker'), '新建空间').props.onClick()
   assert.equal(nodes(s.render('SpacePicker')).some(node => node.type === 'dialog'), false)
@@ -341,9 +350,21 @@ test('空间新建表单在菜单点击新建后打开，失败保留名称，�
   assert.deepEqual(s.selected, [])
 
   const spaceId = 'a'.repeat(32)
-  s.respond(async () => Response.json({ space_id: spaceId, name: '另一个空间' }, { status: 201 }))
+  const created = {
+    space_id: spaceId, name: '另一个空间', created_at: '2026-06-01T09:00:00Z',
+    memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
+  }
+  let finishOldList
+  const pending = s.queryClient.fetchQuery({
+    queryKey: key, queryFn: () => new Promise(resolve => { finishOldList = resolve }),
+  }).catch(error => { if (!isCancelledError(error)) throw error })
+  s.respond(async () => Response.json(created, { status: 201 }))
   await s.creationForm().props.onSubmit({ preventDefault() {} })
   assert.deepEqual(s.selected, [spaceId])
+  finishOldList(original)
+  await pending
+  assert.deepEqual(Array.from(s.queryClient.getQueryData(key)), [...original, created])
+  assert.equal(s.queryClient.getQueryState(key).isInvalidated, true)
   const request = s.requests.at(-1)
   assert.equal(request.url, '/v1/spaces')
   assert.equal(request.method, 'POST')

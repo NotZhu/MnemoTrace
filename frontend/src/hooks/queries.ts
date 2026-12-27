@@ -34,6 +34,7 @@ import { currentSession, isCurrentSession, useAuth, type AuthSession } from '../
 // 查询按空间标识隔离，认证周期变化时清除旧缓存。
 const ns = () => useAuth.getState().spaceId ?? 'unselected'
 export const qk = {
+  spaces: (ownerId: string | null, consoleSessionId: string | null) => ['spaces', ownerId, consoleSessionId] as const,
   space: () => ['space', ns()] as const,
   spaceStats: () => ['space-stats', ns()] as const,
   factsRoot: () => ['facts', ns()] as const,
@@ -303,7 +304,7 @@ export function useSpaces() {
   const ownerId = useAuth(state => state.ownerId)
   const consoleSessionId = useAuth(state => state.consoleSessionId)
   return useQuery({
-    queryKey: ['spaces', ownerId, consoleSessionId],
+    queryKey: qk.spaces(ownerId, consoleSessionId),
     queryFn: ({ signal }) => api.spaces(signal),
     enabled: Boolean(ownerId && consoleSessionId),
     staleTime: 30_000,
@@ -558,7 +559,7 @@ export function useCurrentSpace() {
   const ownerId = useAuth((s) => s.ownerId)
   const consoleSessionId = useAuth((s) => s.consoleSessionId)
   const cached = spaceId && ownerId && consoleSessionId
-    ? qc.getQueryData<Space[]>(['spaces', ownerId, consoleSessionId])?.find((item) => item.space_id === spaceId)
+    ? qc.getQueryData<Space[]>(qk.spaces(ownerId, consoleSessionId))?.find((item) => item.space_id === spaceId)
     : undefined
   return useQuery<Space>({
     queryKey: qk.space(),

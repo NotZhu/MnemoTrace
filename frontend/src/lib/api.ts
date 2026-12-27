@@ -471,7 +471,7 @@ export const api = {
   },
   async createSpace(name: string): Promise<Space> {
     const space = await request<Space>('/v1/spaces', { method: 'POST', body: json({ name }) })
-    if (!isSpaceOption(space)) throw new ApiError(502, t.errors.invalidResponse)
+    if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
     return space
   },
   async space(signal?: AbortSignal): Promise<Space> {
