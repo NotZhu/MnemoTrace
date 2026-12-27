@@ -159,6 +159,10 @@ class FakeSpaceSession:
         self._vectors: dict[str, dict[FactId, _CosineVector]] = {}
         self._embedding_dims: dict[str, int] = {}
 
+    @property
+    def space_timezone(self) -> str:
+        return self._space.timezone
+
     async def get_space(self) -> Space:
         """读取会话的空间元数据。
 

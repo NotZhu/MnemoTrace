@@ -111,11 +111,15 @@ class TemporalValue:
 
     def definitely_precedes(self, other: "TemporalValue", zone: tzinfo) -> bool:
         """只有当前精度窗口完全结束于对方起点或之前，才能确定先后。"""
+        window = self.try_window(zone)
+        return window is not None and window.end <= other.value
+
+    def try_window(self, zone: tzinfo) -> TimeWindow | None:
+        """下一日历边界超出可表示范围或当地午夜不唯一时返回空值。"""
         try:
-            return self.window(zone).end <= other.value
+            return self.window(zone)
         except (OverflowError, ValueError):
-            # 下一日历边界超出可表示范围，或当地午夜不唯一。
-            return False
+            return None
 
     def window(self, zone: tzinfo) -> TimeWindow:
         """日及以上按当地日历推进，避免把自然日固定为 24 小时。"""

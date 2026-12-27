@@ -2,27 +2,70 @@
 
 from dataclasses import replace
 from math import inf, nan, nextafter
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.errors import DivisionByZero
 from psycopg.rows import TupleRow
 
 from mnemotrace.adapters.postgres import PostgresStorage
 from mnemotrace.adapters.postgres import search as postgres_search
 from mnemotrace.adapters.postgres.fact_filters import fact_conditions
+from mnemotrace.application.recall import Recall, RecallQuery
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SpaceId
 from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import ComparisonHits, ComparisonQuery
+from tests.ports.fakes import FakeClock, FakeEmbedder
 
 from .conftest import PgDatabase
 from .sample import fact, message, pool, run, space
 
 pytestmark = pytest.mark.postgres
+
+
+def test_recall_reuses_authorized_timezone(database: PgDatabase) -> None:
+    """在线读取一次衰减配置，回放仅执行原有两次空间授权。"""
+
+    async def exercise() -> None:
+        scope = replace(space(), timezone="Asia/Shanghai")
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            clock = FakeClock(125.5)
+            recall = Recall(
+                space_id=scope.id, storage=storage, embedder=FakeEmbedder(), clock=clock
+            )
+            for reference, expected_reads in [(None, 3), (0.0, 2)]:
+                with (
+                    patch.object(
+                        AsyncCursor,
+                        "execute",
+                        autospec=True,
+                        side_effect=AsyncCursor.execute,
+                    ) as execute,
+                    patch.object(clock, "now", wraps=clock.now) as now,
+                ):
+                    result = await recall.recall(
+                        RecallQuery("上周", reference_time=reference)
+                    )
+                assert result.space_timezone == scope.timezone
+                assert result.reference_time == (
+                    125.5 if reference is None else reference
+                )
+                assert now.call_count == int(reference is None)
+                assert (
+                    sum(
+                        "FROM mnemotrace.spaces" in str(call.args[1])
+                        for call in execute.call_args_list
+                    )
+                    == expected_reads
+                )
+
+    run(exercise())
 
 
 def test_comparison_search_matches_individual_queries(

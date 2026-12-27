@@ -5,9 +5,11 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from ..domain.ids import SpaceId
-from ..domain.time import optional_utc_datetime, utc_datetime
+from ..domain.temporal import TemporalValue, TimePrecision
+from ..domain.time import local_datetime, utc_datetime
 from ..ports.inference import (
     LLM,
     CompletionRefused,
@@ -40,8 +42,12 @@ _SYSTEM_PROMPT = (
     "Do not fabricate, speculate, or fill gaps with outside knowledge.\n"
     "3. Honest Abstention: If the question is unrelated to the provided evidence or the evidence is insufficient to answer, "
     "clearly state that there is no relevant record in memory. Never force-fit unrelated evidence.\n"
-    "4. Temporal Resolution: When evidence includes validity or invalidation timestamps, use the query time (if given) "
-    "to distinguish current state from historical facts, prioritizing the latest currently valid record.\n"
+    "4. Temporal Resolution: Use the query time and space calendar. Respect the stated precision. "
+    "For STATE use the validity interval, for EVENT the occurrence or duration. "
+    "For PLAN distinguish validity from scheduled start, end and deadline. "
+    "Never infer completion from a plan or cancellation from an end alone. "
+    "Prioritize currently valid states for current questions. "
+    "Treat missing times as unknown and use historical records for historical questions.\n"
     "5. Natural Response: Respond concisely and directly in the same language as the user's question. "
     "Do not expose raw metadata field names such as valid_at or invalid_at."
 )
@@ -64,7 +70,32 @@ class AnswerDoneEvent:
 type AnswerStreamEvent = AnswerDeltaEvent | AnswerDoneEvent
 
 
-def _format_evidence_line(index: int, item: RecallEvidence) -> str:
+def _format_time(value: TemporalValue, zone: ZoneInfo) -> str | None:
+    local = local_datetime(value.value, timezone=zone)
+    if local is None:
+        return None
+    match value.precision:
+        case TimePrecision.YEAR:
+            return f"{local.year:04d}"
+        case TimePrecision.MONTH:
+            return f"{local.year:04d}-{local.month:02d}"
+        case TimePrecision.WEEK:
+            year, week, _ = local.isocalendar()
+            return f"{year:04d}-W{week:02d}"
+        case TimePrecision.DAY:
+            return local.date().isoformat()
+        case TimePrecision.HOUR | TimePrecision.MINUTE | TimePrecision.SECOND:
+            # 换算后的窗口起点可能不在当地整点，精度由独立标签表达。
+            if value.precision is TimePrecision.HOUR and not (
+                local.minute or local.second
+            ):
+                return local.isoformat(timespec="hours")
+            if value.precision is not TimePrecision.SECOND and not local.second:
+                return local.isoformat(timespec="minutes")
+            return local.isoformat(timespec="seconds")
+
+
+def _format_evidence_line(index: int, item: RecallEvidence, zone: ZoneInfo) -> str:
     parts = [f"kind={item.kind.value}"]
     times = {"valid_at": item.valid_at, "invalid_at": item.invalid_at}
     if item.schedule:
@@ -74,36 +105,39 @@ def _format_evidence_line(index: int, item: RecallEvidence) -> str:
             deadline=item.schedule.deadline,
         )
     for field, value in times.items():
-        if value is not None:
-            parts.append(
-                f"{field}={utc_datetime(value.value).isoformat()} ({value.precision.value})"
-            )
+        if value is not None and (formatted := _format_time(value, zone)) is not None:
+            parts.append(f"{field}={formatted} ({value.precision.value})")
     return f"[{index}] {item.text} ({', '.join(parts)})"
 
 
 def _build_answer_prompt(query: RecallQuery, recall: RecallResult) -> str:
-    lines: list[str] = []
-    reference_time = optional_utc_datetime(
+    zone = ZoneInfo(recall.space_timezone)
+    reference = (
         recall.reference_time
         if recall.reference_time is not None
         else query.reference_time
     )
-    if reference_time is not None:
-        lines.append(f"Query time (UTC): {reference_time.isoformat()}")
+    lines: list[str] = []
+    if reference is not None:
+        local = local_datetime(reference, timezone=zone)
+        label = zone.key if local is not None else "UTC"
+        instant = local or utc_datetime(reference)
+        lines.append(f"Query time ({label}): {instant.isoformat()}")
     lines.append("<memory_evidence>")
     messages = recall.source_messages or ()
     refs = {m.id: f"M{i}" for i, m in enumerate(messages, 1)}
     if messages:
         lines.append("[Retrieved Facts]")
     for index, item in enumerate(recall.evidence, start=1):
-        lines.append(_format_evidence_line(index, item))
+        lines.append(_format_evidence_line(index, item, zone))
         sources = [refs[mid] for mid in item.source_message_ids if mid in refs]
         if sources:
             lines.append("Sources: " + ", ".join(sources))
     if messages:
         lines.append("[Original Messages]")
         for m in messages:
-            time = utc_datetime(m.sent_at if m.sent_at is not None else m.created_at)
+            seconds = m.sent_at if m.sent_at is not None else m.created_at
+            time = local_datetime(seconds, timezone=zone) or utc_datetime(seconds)
             lines.append(f"{refs[m.id]} | {m.role.value} | {time.isoformat()}")
             lines.append(m.content)
     lines.append("</memory_evidence>")

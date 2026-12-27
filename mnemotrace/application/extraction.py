@@ -16,7 +16,7 @@ from ..domain.errors import DomainError
 from ..domain.ids import MessageId
 from ..domain.message import Message
 from ..domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
-from ..domain.time import optional_utc_datetime
+from ..domain.time import local_datetime
 from ..domain.values import KNOWN_LABELS, Label, LiteralValue, Predicate
 from ..ports.inference import (
     LLM,
@@ -410,7 +410,7 @@ async def extract_facts(
 
     def source(message: Message) -> _SourceMessage:
         return _SourceMessage(
-            message, message_reference_time(message.sent_at, timezone=timezone)
+            message, local_datetime(message.sent_at, timezone=timezone)
         )
 
     initial_context = tuple(map(source, context_messages[-RECENT_MESSAGE_WINDOW:]))
@@ -591,27 +591,6 @@ def _extraction_prompt(
     if summary is not None:
         context["session_summary"] = summary
     return json.dumps(context, ensure_ascii=False)
-
-
-def message_reference_time(
-    seconds: float | None, *, timezone: tzinfo
-) -> datetime | None:
-    """将消息时间转换为抽取使用的本地日历时刻。
-
-    Args:
-        seconds: 消息的 UTC epoch 秒数或未知时刻。
-        timezone: 用于解释相对日期的时区。
-
-    Returns:
-        本地时刻。时间缺失或配置时区无法表示该时刻时为 None。
-    """
-    instant = optional_utc_datetime(seconds)
-    if instant is None:
-        return None
-    try:
-        return instant.astimezone(timezone)
-    except OverflowError:
-        return None
 
 
 def _parse_fact(

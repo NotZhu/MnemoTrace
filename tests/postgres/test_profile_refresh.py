@@ -1601,7 +1601,7 @@ def test_scheduled_expiry_preserves_the_last_profile_until_the_fact_expires(
                     {"text": "有独立支撑", "fact_ids": ["regular"]},
                 ],
             }
-            cutoff = clock.at + 120
+            cutoff = int(clock.at) + 120
             async with storage.session(scope.id, write=True) as writer:
                 await writer.save_facts(
                     (
@@ -2113,7 +2113,7 @@ def test_reenabled_auto_profile_can_claim_a_missed_transition(
             pool(database.runtime) as connections,
         ):
             storage = PostgresStorage(connections, owner_id=scope.owner)
-            starts = _database_now(database).timestamp() + 120
+            starts = _database_now(database).replace(microsecond=0).timestamp() + 120
             await scope.set_auto_refresh(True)
             await _write_fact(scope, storage, "future", valid_at=starts)
             await scope.set_auto_refresh(False)
@@ -2141,7 +2141,7 @@ def test_cancelled_profile_transition_is_removed_without_spurious_refresh(
         ):
             storage = PostgresStorage(connections, owner_id=scope.owner)
             await scope.set_auto_refresh(True)
-            starts = _database_now(database).timestamp() + 120
+            starts = _database_now(database).replace(microsecond=0).timestamp() + 120
             future = await _write_fact(scope, storage, "future", valid_at=starts)
             async with storage.session(scope.id, write=True) as writer:
                 await writer.delete_facts((future.id,))
@@ -2227,7 +2227,7 @@ def test_due_refresh_skips_a_space_with_a_busy_writer(database: PgDatabase) -> N
             second_storage = PostgresStorage(connections, owner_id=second.owner)
             await first.set_auto_refresh(True)
             await second.set_auto_refresh(True)
-            now = _database_now(database).timestamp()
+            now = _database_now(database).replace(microsecond=0).timestamp()
             await _write_fact(first, first_storage, "first", valid_at=now + 120)
             await _write_fact(second, second_storage, "second", valid_at=now + 240)
             queue = PostgresProfileRefresh(connections)

@@ -10,6 +10,7 @@ from ..domain.enums import Role
 from ..domain.errors import InvalidMessage
 from ..domain.ids import MessageId, SessionId, SpaceId
 from ..domain.message import Message
+from ..domain.time import local_datetime
 from ..ports.inference import LLM, DecisionModel, Embedder
 from ..ports.runtime import Clock, IdGenerator
 from ..ports.storage import (
@@ -20,7 +21,7 @@ from ..ports.storage import (
     Storage,
 )
 from .adjudication import compare_facts, resolve_known_comparisons
-from .extraction import extract_facts, message_reference_time
+from .extraction import extract_facts
 from .fact_decision import FactComparison
 from .fact_lifecycle import calculate_fact_writes
 from .fact_matching import (
@@ -57,10 +58,7 @@ def validate_message_timestamps(
 ) -> None:
     """检查已验证的 UTC 发言时刻能否用抽取时区表示，允许尚未补齐的时刻。"""
     for index, sent_at in enumerate(timestamps):
-        if (
-            sent_at is not None
-            and message_reference_time(sent_at, timezone=timezone) is None
-        ):
+        if sent_at is not None and local_datetime(sent_at, timezone=timezone) is None:
             raise UnrepresentableMessageTime(index)
 
 

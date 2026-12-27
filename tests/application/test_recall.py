@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,6 +17,7 @@ from mnemotrace import (
     RecallResult,
     SourceOptions,
 )
+from mnemotrace.adapters.dates import Text2DateParser
 from mnemotrace.application.recall import (
     Recall,
     RecallPurpose,
@@ -26,6 +28,7 @@ from mnemotrace.application.recall import (
     _rerank_candidate_limit,
     _score_with_boosts,
 )
+from mnemotrace.application.temporal_query import resolve_temporal_query
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.enums import Role, Source
 from mnemotrace.domain.fact import Fact
@@ -33,7 +36,8 @@ from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
+from mnemotrace.domain.temporal_match import temporal_match
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.inference import InferenceError
 from mnemotrace.ports.storage import SpaceSession
@@ -77,6 +81,30 @@ def _fact(identifier: str, text: str) -> Fact:
         labels=(),
         sensitive=False,
         source=Source.MANUAL,
+    )
+
+
+@pytest.mark.anyio
+async def test_date_to_fact_score() -> None:
+    zone = ZoneInfo("Asia/Shanghai")
+    now = 1780243200.125
+    parser = Text2DateParser()
+    try:
+        query = await resolve_temporal_query("今年还有什么安排", now, zone.key, parser)
+    finally:
+        await parser.aclose()
+    plan = replace(
+        _fact("plan", "计划出差"),
+        kind=FactKind.PLAN,
+        valid_at=TemporalValue(1780243100, TimePrecision.SECOND),
+        schedule=Schedule(deadline=TemporalValue(1780243300, TimePrecision.SECOND)),
+    )
+    assert temporal_match(plan, query, now, zone) == 1
+    assert (
+        temporal_match(
+            replace(plan, schedule=Schedule(deadline=plan.valid_at)), query, now, zone
+        )
+        == 0
     )
 
 

@@ -48,6 +48,18 @@ async def _storage(scope: Space, database: PgDatabase | None) -> AsyncIterator[S
         yield postgres
 
 
+def test_authorized_space_timezone(storage_database: PgDatabase | None) -> None:
+    async def exercise() -> None:
+        scope = replace(space(), timezone="Asia/Shanghai")
+        async with (
+            _storage(scope, storage_database) as storage,
+            storage.session(scope.id) as reader,
+        ):
+            assert reader.space_timezone == scope.timezone
+
+    run(exercise())
+
+
 def test_entity_lifecycle(storage_database: PgDatabase | None) -> None:
     """建空间即有用户，普通实体保留首次具体分类和创建时间。"""
 

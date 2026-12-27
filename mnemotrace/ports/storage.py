@@ -245,6 +245,11 @@ class SpaceReader(Protocol):
         """
         ...
 
+    @property
+    def space_timezone(self) -> str:
+        """已授权空间的固定 IANA 时区，无需另行查询。"""
+        ...
+
     async def get_space(self) -> Space:
         """读取绑定空间的元数据。
 

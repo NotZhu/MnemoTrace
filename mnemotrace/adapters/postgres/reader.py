@@ -211,10 +211,12 @@ class PostgresReader:
         space_id: SpaceId,
         *,
         session_summary_enabled: bool,
+        space_timezone: str,
     ) -> None:
         self._connection: AsyncConnection[TupleRow] | None = conn
         self._space_id = space_id
         self._session_summary_enabled = session_summary_enabled
+        self._space_timezone = space_timezone
         self._embedding_dims: dict[str, int] = {}
 
     @property
@@ -225,6 +227,10 @@ class PostgresReader:
             与会话绑定的空间标识。
         """
         return self._space_id
+
+    @property
+    def space_timezone(self) -> str:
+        return self._space_timezone
 
     @property
     def _conn(self) -> AsyncConnection[TupleRow]:

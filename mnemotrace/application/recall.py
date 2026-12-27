@@ -212,6 +212,7 @@ class RecallResult:
     source_messages: tuple[Message, ...] | None = None
     source_messages_truncated: bool = False
     reference_time: float | None = None
+    space_timezone: str = "UTC"
 
 
 @dataclass(frozen=True)
@@ -323,8 +324,8 @@ class Recall:
         top_k = query.top_k
 
         # 进入会话已经完成授权。先退出事务，再把查询发给嵌入端点。
-        async with self._storage.session(self._space_id):
-            pass
+        async with self._storage.session(self._space_id) as authorized:
+            space_timezone = authorized.space_timezone
         query_vector: Sequence[float] | None
         embedding_degraded_reason: RecallDegradedReason | None = None
         try:
@@ -356,6 +357,7 @@ class Recall:
                     embedding_degraded_reason,
                     source_messages=() if query.sources is not None else None,
                     reference_time=reference_time,
+                    space_timezone=space_timezone,
                 ), None
             rrf_scores_by_id = dict(rrf_ranking)
             candidate_fact_ids = tuple(rrf_scores_by_id)
@@ -424,6 +426,7 @@ class Recall:
             messages,
             sources_truncated,
             reference_time=reference_time,
+            space_timezone=space_timezone,
         ), usage
 
     async def _source_messages(
