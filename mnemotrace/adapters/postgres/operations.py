@@ -147,7 +147,7 @@ class PostgresOperations:
                 return _operation(existing[1:])
             validate_message_timestamps(
                 (item.sent_at for item in messages),
-                timezone=ZoneInfo((await writer.get_space()).timezone),
+                timezone=ZoneInfo(writer.space_timezone),
             )
             if not settings.configured:
                 raise WriteModelsUnavailable

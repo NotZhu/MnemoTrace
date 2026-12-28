@@ -139,7 +139,7 @@ MCP 的 `get_session` 在同一读取事务内查询会话登记和可选的原�
 
 ### 时间意图与独立评分
 
-[意图识别](../../mnemotrace/application/temporal_query.py)和[时间匹配](../../mnemotrace/domain/temporal_match.py)可独立调用。当前线上召回仍按上面的融合与排序规则工作，不启动日期解析进程，也不按时间分过滤候选。
+线上召回通过[意图识别](../../mnemotrace/application/temporal_query.py)为每次查询选择一种时间意图，再按该意图计算各候选事实的[时间匹配分](../../mnemotrace/domain/temporal_match.py)。时间匹配分只参与排序，得分为 0 的候选仍可返回。
 
 日期解析器在事务外复用本地 text2date 子进程，调用方在退出时调用 `aclose()`。每次解析使用查询副本，最细到天。以空间当地次日零点作为结束日的排他边界。只采用有界范围，忽略无法解释的日期。解析失败时仍可使用明确的独立意图信号。库若把多个日期合并成一个范围，识别器按该范围处理。
 

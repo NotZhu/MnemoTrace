@@ -399,7 +399,7 @@ async def _prepare_remember_context(
         for item in inputs
     )
     async with storage.session(space_id) as reader:
-        timezone = ZoneInfo((await reader.get_space()).timezone)
+        timezone = ZoneInfo(reader.space_timezone)
         validate_message_timestamps(
             (message.sent_at for message in prepared), timezone=timezone
         )
