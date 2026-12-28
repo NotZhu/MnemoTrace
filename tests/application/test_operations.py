@@ -1,6 +1,7 @@
 """通过真实写入流程验证任务故障处理。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -322,5 +323,54 @@ def test_inference_failure_logs_sanitized_diagnostics(
         assert "inference_status=400" in caplog.text
         assert "inference_attempt_id=attempt-1" in caplog.text
         assert private_content not in caplog.text
+
+    asyncio.run(exercise())
+
+
+def test_remember_reuses_authorized_session_timezone() -> None:
+    """写入准备阶段复用授权会话的空间时区，不再额外读取空间记录。"""
+    seen_timezones: list[str] = []
+
+    class _RecordingModel(FakeLLM):
+        async def _structured_response(
+            self, *, system: str, prompt: str, schema: Mapping[str, object]
+        ) -> Mapping[str, object]:
+            seen_timezones.append(json.loads(prompt)["timezone"])
+            return {"facts": []}
+
+    class _NoExtraSpaceReadStorage(FakeStorage):
+        @asynccontextmanager
+        async def session(
+            self, space_id: SpaceId, *, write: bool = False
+        ) -> AsyncIterator[SpaceSession]:
+            async with super().session(space_id, write=write) as session:
+                with patch.object(
+                    session,
+                    "get_space",
+                    side_effect=AssertionError("写入准备不应重复查询空间记录"),
+                ):
+                    yield session
+
+    async def exercise() -> None:
+        shanghai_space = replace(_SPACE, timezone="Asia/Shanghai")
+        storage = _NoExtraSpaceReadStorage()
+        await storage.create_space(shanghai_space)
+        async with storage.session(shanghai_space.id, write=True) as writer:
+            await writer.register_session(_JOB.session_id)
+
+        remember = Remember(
+            space_id=shanghai_space.id,
+            storage=storage,
+            llm=_RecordingModel(),
+            decision=FakeDecision(),
+            embedder=FakeEmbedder(),
+            clock=FakeClock(20.0),
+            ids=FakeIdGenerator(),
+        )
+        await remember.remember(
+            (MessageInput("user", "合成消息", sent_at=20.0),),
+            session_id=_JOB.session_id,
+        )
+        assert seen_timezones == ["Asia/Shanghai"]
 
     asyncio.run(exercise())

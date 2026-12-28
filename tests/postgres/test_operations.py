@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import TracebackType
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,7 @@ import httpx
 import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from psycopg import AsyncConnection, AsyncTransaction
+from psycopg import AsyncConnection, AsyncCursor, AsyncTransaction
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 
@@ -31,6 +31,7 @@ from mnemotrace.adapters.postgres.operations import (
     PostgresOperations,
     SubmissionSettings,
 )
+from mnemotrace.adapters.postgres.reader import PostgresReader
 from mnemotrace.adapters.postgres.storage import PostgresStorage
 from mnemotrace.adapters.runtime import SystemClock, UuidGenerator
 from mnemotrace.application import remember as remember_app
@@ -1600,5 +1601,54 @@ def test_reschedule_and_cancel_keep_independent_event_and_original_schedule(
             }
             assert cancelled["kind"] == "EVENT"
             assert cancelled["schedule"] is cancelled["invalid_at"] is None
+
+    run(exercise())
+
+
+def test_write_paths_reuse_authorized_space_timezone(
+    database: PgDatabase,
+) -> None:
+    """入队与写入准备复用授权会话的时区，不额外调用 get_space。"""
+
+    async def exercise() -> None:
+        async with _scope(database, default_space_timezone="Asia/Shanghai") as scope:
+            session = await scope.new_session()
+            session_id = SessionId(session.rsplit("/", 1)[-1])
+            operations = PostgresOperations(
+                scope.connections, SubmissionSettings(10, True)
+            )
+            with (
+                patch.object(
+                    PostgresReader,
+                    "get_space",
+                    side_effect=AssertionError("入队与写入准备不应额外调用 get_space"),
+                ),
+                patch.object(
+                    AsyncCursor,
+                    "execute",
+                    autospec=True,
+                    side_effect=AsyncCursor.execute,
+                ) as execute,
+            ):
+                await operations.submit(
+                    owner_id=scope.owner,
+                    space_id=scope.space_id,
+                    command=SubmitCommand(
+                        session_id=session_id,
+                        idempotency_key="reuse-tz-submit",
+                        messages=(MessageInput("user", "普通消息", 1_700_000_000.0),),
+                    ),
+                )
+                assert (
+                    sum(
+                        "FROM mnemotrace.spaces" in str(call.args[1])
+                        for call in execute.call_args_list
+                    )
+                    == 1
+                )
+
+                model = _Model()
+                assert await scope.runner(model).run_once()
+                assert model.prompts[0]["timezone"] == "Asia/Shanghai"
 
     run(exercise())
