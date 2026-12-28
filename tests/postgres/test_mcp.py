@@ -480,6 +480,7 @@ def test_session_detail_reads_one_snapshot_during_erasure(database: PgDatabase) 
                 operations=MagicMock(),
                 tools=frozenset({"get_session"}),
                 instructions=None,
+                timezone="UTC",
             )
             query = SessionDetailInput(session_id=SESSION.value)
             with patch.object(

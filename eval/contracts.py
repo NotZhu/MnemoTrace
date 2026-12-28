@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt
 
 from .mnemotrace_contract import ResourceId
 
-PROTOCOL_VERSION = "mnemotrace-eval-1"
+PROTOCOL_VERSION = "mnemotrace-eval-3"
 EVIDENCE_SEPARATOR = "\n\n"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]
@@ -163,6 +163,7 @@ class Answer(Record):
     context: str
     prompt: str
     context_tokens: int = Field(ge=0)
+    used_candidate_ranks: tuple[StrictInt, ...]
     used_source_ids: tuple[ResourceId, ...] = ()
     source_tokens: int = Field(default=0, ge=0)
     sources_truncated: StrictBool = False
@@ -170,11 +171,10 @@ class Answer(Record):
 
 
 class ContextEvidence(Record):
-    """记录回答上下文完整或部分保留的金标会话来源。"""
+    """记录回答上下文完整保留的金标会话来源。"""
 
     gold_session_count: int = Field(ge=1)
     covered_session_ids: tuple[str, ...]
-    partial_session_ids: tuple[str, ...]
 
 
 class Score(Record):

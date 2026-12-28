@@ -230,9 +230,11 @@ async def test_stream_answer_uses_explicit_reference_time_in_prompt() -> None:
 
 @pytest.mark.anyio
 async def test_answer_preserves_local_month_and_replay_time() -> None:
+    zone = ZoneInfo("Asia/Shanghai")
+    june = TemporalValue.from_calendar(datetime(2026, 6, 1), TimePrecision.MONTH, zone)
     storage, space_id, clock = await _prepare_space(
-        timezone="Asia/Shanghai",
-        valid_at=TemporalValue(1780243200, TimePrecision.MONTH),
+        timezone=zone.key,
+        valid_at=june,
     )
     llm = _StreamLLM(["上海"])
     service = Answer(
@@ -243,7 +245,7 @@ async def test_answer_preserves_local_month_and_replay_time() -> None:
         clock=clock,
         llm=llm,
     )
-    query = RecallQuery("在哪工作？", reference_time=1780243200.125)
+    query = RecallQuery("在哪工作？", reference_time=june.value + 0.125)
     recall, _ = await service.recall_for_answer(query)
     assert [event async for event in service.stream_answer(query, recall)]
     prompt = llm.calls[0][1]
@@ -482,9 +484,10 @@ async def test_sources_use_one_read_and_share_the_stream_snapshot(
     assert [event async for event in service.stream_answer(query, result)]
     assert calls == [ids[:128]]
     system, prompt = llm.calls[0]
+    assert "received_at marks ingestion only" in system
     assert "speaker" in system and "Sources: M1" in prompt
     assert (
-        "M1 | assistant | 2023-11-15T06:13:20+08:00" in prompt
+        "M1 | assistant | received_at=2023-11-15T06:13:20+08:00" in prompt
         and "短" in prompt
         and "长原文" not in prompt
     )
@@ -518,4 +521,4 @@ async def test_answer_keeps_evidence_when_local_date_overflows() -> None:
     prompt = llm.calls[0][1]
     assert "Query time (UTC): 9999-12-31T23:59:59+00:00" in prompt
     assert "用户目前在上海工作" in prompt and "valid_at=" not in prompt
-    assert "M1 | assistant | 9999-12-31T23:59:59+00:00" in prompt
+    assert "M1 | assistant | sent_at=9999-12-31T23:59:59+00:00" in prompt

@@ -5,7 +5,9 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -98,7 +100,22 @@ def _fact(identifier: str, text: str = "合成偏好") -> ProfileEvidence:
 def _generate(
     llm: _ProfileLLM, evidence: Mapping[ProfileGroup, Sequence[ProfileEvidence]]
 ) -> dict[ProfileGroup, tuple[ProfileEntry, ...]]:
-    return asyncio.run(generate_profile(llm, evidence))
+    return asyncio.run(generate_profile(llm, evidence, timezone="UTC"))
+
+
+def test_profile_uses_space_month_across_utc_boundary() -> None:
+    llm = _ProfileLLM({_BASIC: []})
+    fact = replace(
+        _fact("month"),
+        valid_at=TemporalValue.from_calendar(
+            datetime(2026, 6, 1), TimePrecision.MONTH, ZoneInfo("Asia/Shanghai")
+        ),
+    )
+    asyncio.run(generate_profile(llm, {_BASIC: (fact,)}, timezone="Asia/Shanghai"))
+    [(_, prompt, _)] = llm.calls
+    [row] = json.loads(prompt)["facts"]
+    assert row["valid_at"] == {"value": "2026-06", "precision": "MONTH"}
+    assert row["invalid_at"] is None
 
 
 def test_profile_sends_shared_evidence_once_and_preserves_group_references() -> None:
@@ -130,6 +147,10 @@ def test_profile_sends_shared_evidence_once_and_preserves_group_references() -> 
     }
     rows = payload["facts"]
     assert [row["text"] for row in rows] == [default.text, exception.text]
+    assert rows[0]["valid_at"] == {
+        "value": "1970-01-01T00:01:20+00:00",
+        "precision": "SECOND",
+    }
     assert rows[1]["profile_groups"] == [_COMMUNICATION, _CONSTRAINT]
 
 
@@ -194,6 +215,7 @@ async def test_profile_collects_all_cross_group_issues_and_succeeds_after_correc
                 _CONSTRAINT: (constraint,),
                 ProfileGroup.PREFERENCES: (pref_one, pref_two),
             },
+            timezone="UTC",
         )
     assert len(prompts) == 2
     feedback = prompts[1][-1]["content"]
@@ -245,6 +267,7 @@ async def test_profile_failure_diagnostics(
         secret,
         100.0,
         {},
+        timezone="UTC",
     )
     calls = 0
 
@@ -356,7 +379,7 @@ async def test_long_profile_preserves_text_and_logs_published_groups(
     )
     queue.has_active_lease.return_value = True
     queue.snapshot.return_value = ProfileSnapshot(
-        {}, {group: facts, _CONSTRAINT: facts[:1]}, "token", 100.0, {}
+        {}, {group: facts, _CONSTRAINT: facts[:1]}, "token", 100.0, {}, timezone="UTC"
     )
     first = "茶A🍵" * 100 + "。"
     second = "合成B" * 233
@@ -429,7 +452,7 @@ async def test_combined_evidence_checked_before_inference() -> None:
 
     async with configured_chat(unexpected) as llm:
         with pytest.raises(ProfileInputTooLarge, match="上下文"):
-            await generate_profile(llm, facts)
+            await generate_profile(llm, facts, timezone="UTC")
 
 
 @pytest.mark.parametrize("oversized", [False, True])
@@ -447,11 +470,11 @@ def test_profile_uses_configured_model_budget(oversized: bool) -> None:
         async with configured_chat(respond, env) as llm:
             if oversized:
                 with pytest.raises(ProfileInputTooLarge, match="上下文"):
-                    await generate_profile(llm, {_BASIC: (evidence,)})
+                    await generate_profile(llm, {_BASIC: (evidence,)}, timezone="UTC")
             else:
-                assert await generate_profile(llm, {_BASIC: (evidence,)}) == {
-                    _BASIC: (ProfileEntry("称呼阿宁。", (evidence.id,)),)
-                }
+                assert await generate_profile(
+                    llm, {_BASIC: (evidence,)}, timezone="UTC"
+                ) == {_BASIC: (ProfileEntry("称呼阿宁。", (evidence.id,)),)}
         assert calls == int(not oversized)
 
     asyncio.run(exercise())

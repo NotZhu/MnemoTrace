@@ -1,3 +1,4 @@
+import { calendarDate, localParts } from '../lib/temporal'
 import {
   memo,
   useCallback,
@@ -235,6 +236,7 @@ export function buildActivityHeatmap(
 }
 
 interface ActivityHeatmapProps {
+  zone: string
   dailyCounts?: Readonly<Record<string, number>>
 }
 
@@ -414,8 +416,12 @@ const ActivityHeatGrid = memo(function ActivityHeatGrid({
   )
 })
 
-export function ActivityHeatmap({ dailyCounts }: ActivityHeatmapProps) {
-  const availableYears = useMemo(() => getAvailableYears(dailyCounts), [dailyCounts])
+export function ActivityHeatmap({ dailyCounts, zone }: ActivityHeatmapProps) {
+  const localToday = calendarDate(localParts(Date.now(), zone)).getTime()
+  const availableYears = useMemo(
+    () => getAvailableYears(dailyCounts, localToday),
+    [dailyCounts, localToday],
+  )
   const [selectedYear, setSelectedYear] = useState<number | null>(null)
   const [viewMode, setViewMode] = useState<ActivityViewMode>('heat')
   const [activeDate, setActiveDate] = useState<string | null>(null)

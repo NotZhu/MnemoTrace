@@ -9,7 +9,7 @@ const { renderToStaticMarkup } = require('react-dom/server')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/pages/Profile.tsx')],
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-  external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/Toast', '../hooks/queries', '../lib/api'],
+  external: ['react-router-dom', 'react', 'react/jsx-runtime', 'lucide-react', '../components/Toast', '../hooks/queries', '../lib/api'],
 }).outputFiles[0].text
 const moduleData = { exports: {} }
 vm.runInNewContext(source, {

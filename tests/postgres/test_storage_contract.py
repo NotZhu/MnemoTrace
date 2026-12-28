@@ -3,9 +3,11 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime
 from itertools import pairwise
 from math import inf, nan
 from typing import cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -14,7 +16,7 @@ from mnemotrace.domain.entity import Entity, EntityType
 from mnemotrace.domain.enums import ProfileGroup
 from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.temporal import TemporalValue, TimePrecision
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
 from mnemotrace.ports.queries import FactFilter, FactQuery, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SpaceUnavailable, Storage
@@ -46,6 +48,104 @@ async def _storage(scope: Space, database: PgDatabase | None) -> AsyncIterator[S
         postgres = PostgresStorage(connections, owner_id=scope.owner_id)
         await postgres.create_space(scope)
         yield postgres
+
+
+def test_calendar_limits_roots_before_pagination(
+    storage_database: PgDatabase | None,
+) -> None:
+    async def exercise() -> None:
+        scope = replace(space(), timezone="Asia/Shanghai")
+        subject = Entity(scope.id, "地点")
+        zone = ZoneInfo(scope.timezone)
+        # 粗粒度排在前面，若分页后才过滤，第一页将不足四条。
+        expected = {
+            TimePrecision.DAY,
+            TimePrecision.HOUR,
+            TimePrecision.MINUTE,
+            TimePrecision.SECOND,
+        }
+        facts = tuple(
+            replace(
+                fact(subject, precision.value),
+                valid_at=TemporalValue.from_calendar(
+                    datetime(2025, 12, 1)
+                    if precision in expected
+                    else datetime(2026, 2, 2),
+                    precision,
+                    zone,
+                ),
+            )
+            for precision in TimePrecision
+        )
+        async with _storage(scope, storage_database) as storage:
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts(
+                    facts, changed_at=datetime(2026, 2, 3, tzinfo=zone).timestamp()
+                )
+            async with storage.session(scope.id) as reader:
+                assert len(await reader.query_timeline(TimelineQuery())) == 7
+                rows = await reader.query_timeline(
+                    TimelineQuery(calendar_only=True, limit=4)
+                )
+                assert {row.fact.id for row in rows} == {
+                    f.id
+                    for f in facts
+                    if f.valid_at and f.valid_at.precision in expected
+                }
+                assert list(
+                    await reader.query_timeline_months(
+                        calendar_only=True, timezone=scope.timezone
+                    )
+                ) == ["2025-12"]
+
+    run(exercise())
+
+
+def test_plan_calendar_uses_decision_not_execution(
+    storage_database: PgDatabase | None,
+) -> None:
+    """上海 6 月成立、7 月执行，月份或未知起点不借用执行日。"""
+
+    async def exercise() -> None:
+        scope = replace(space(), timezone="Asia/Shanghai")
+        subject = Entity(scope.id, "行程")
+        zone = ZoneInfo(scope.timezone)
+        june = TemporalValue.from_calendar(
+            datetime(2026, 6, 1), TimePrecision.DAY, zone
+        )
+        july = TemporalValue.from_calendar(
+            datetime(2026, 7, 20), TimePrecision.DAY, zone
+        )
+        plan = replace(
+            fact(subject, "day"),
+            kind=FactKind.PLAN,
+            valid_at=june,
+            schedule=Schedule(start=july),
+        )
+        coarse = replace(
+            plan,
+            id=FactId("month"),
+            valid_at=replace(june, precision=TimePrecision.MONTH),
+        )
+        unknown = replace(plan, id=FactId("unknown"), valid_at=None)
+        async with _storage(scope, storage_database) as storage:
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((plan, coarse, unknown), changed_at=june.value)
+            async with storage.session(scope.id) as reader:
+                assert {
+                    row.fact.id for row in await reader.query_timeline(TimelineQuery())
+                } == {plan.id, coarse.id}
+                (row,) = await reader.query_timeline(TimelineQuery(calendar_only=True))
+                assert row.fact == plan
+                assert list(
+                    await reader.query_timeline_months(
+                        calendar_only=True, timezone=scope.timezone
+                    )
+                ) == ["2026-06"]
+
+    run(exercise())
 
 
 def test_authorized_space_timezone(storage_database: PgDatabase | None) -> None:
@@ -499,6 +599,14 @@ def test_timeline_uses_current_cutoff_attribution(
                 await writer.delete_facts((current.id,))
             async with storage.session(scope.id) as reader:
                 assert await reader.query_timeline(TimelineQuery()) == visible
+                survivor = await reader.get_fact(old.id)
+                assert survivor and survivor.invalid_at == corrected.invalid_at
+                assert survivor.expired_at == closed.expired_at
+                assert all(
+                    current.id != trigger.fact_id
+                    for change in await reader.list_fact_changes(old.id)
+                    for trigger in change.cutoff_triggers
+                )
                 history = await reader.list_fact_changes(old.id)
                 assert (first_trigger,) in [
                     change.cutoff_triggers for change in history

@@ -304,7 +304,7 @@ class PostgresReader:
                 sql.SQL("""
                     SELECT to_char(
                                to_timestamp(f.created_at)
-                                   AT TIME ZONE 'UTC',
+                                   AT TIME ZONE %(space_zone)s,
                                'YYYY-MM-DD'
                            ) AS day,
                            count(*) AS cnt
@@ -313,7 +313,7 @@ class PostgresReader:
                     GROUP BY 1
                     ORDER BY 1
                     """).format(visible=visible.where()),
-                visible.params,
+                {**visible.params, "space_zone": self.space_timezone},
             )
             daily_fact_counts = {
                 str(day): int(cnt) for day, cnt in await cursor.fetchall()
@@ -668,6 +668,10 @@ class PostgresReader:
     def _timeline_conditions(self, spec: TimelineQuery) -> FactConditions:
         conditions = FactConditions(self.space_id)
         conditions.add("f.valid_at IS NOT NULL")
+        if spec.calendar_only:
+            conditions.add(
+                "f.valid_at_precision IN ('DAY', 'HOUR', 'MINUTE', 'SECOND')"
+            )
         if spec.exclude_sensitive:
             conditions.add("NOT f.sensitive")
         conditions.add(
@@ -771,12 +775,15 @@ class PostgresReader:
         self,
         *,
         exclude_sensitive: bool = True,
+        calendar_only: bool = False,
         timezone: str = "UTC",
     ) -> Sequence[str]:
         """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
         ZoneInfo(timezone)
         conditions = self._timeline_conditions(
-            TimelineQuery(exclude_sensitive=exclude_sensitive)
+            TimelineQuery(
+                exclude_sensitive=exclude_sensitive, calendar_only=calendar_only
+            )
         )
         conditions.params["timezone"] = timezone
         async with self._conn.cursor() as cursor:

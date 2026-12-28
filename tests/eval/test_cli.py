@@ -532,7 +532,7 @@ def test_cli_cleanup_invalidates_report_before_deleting_renamed_space(
         pytest.param(
             {"protocol_version": "unsupported-protocol"},
             set(),
-            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1",
+            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-3",
             id="old-protocol",
         ),
         pytest.param({}, {"keep_spaces"}, "keep_spaces", id="missing-keep-spaces"),

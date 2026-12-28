@@ -109,7 +109,7 @@ const consoleAccount = {
 }
 
 const selectedSpace = {
-  space_id: 'c'.repeat(32), name: '合成空间', created_at: '2026-12-05T03:12:00Z',
+  timezone: 'UTC', space_id: 'c'.repeat(32), name: '合成空间', created_at: '2026-12-05T03:12:00Z',
   memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
 }
 
@@ -416,6 +416,7 @@ test('图谱转换端点、状态和空查询，拒绝悬空边及无效画像',
   const graph = {
     nodes: [{entity_id:a, name:'用户', entity_type:'User', created_at:'2026-01-01T00:00:00Z'}, {entity_id:b, name:'茶', entity_type:'Entity', created_at:'2026-01-01T00:00:00Z'}],
     edges: [{fact_id:'c'.repeat(32), subject_entity_id:a, object_entity_id:b, predicate:'喜欢', text:'喜欢茶',
+      kind: 'STATE', schedule: null,
       valid_at:{ value: '2030-01-01T00:00:00Z', precision: 'SECOND' }, invalid_at:null, status:'future'}],
     has_more:false, evaluated_at:'2026-01-01T00:00:00Z',
   }

@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -35,7 +36,7 @@ from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.dates import DateParserUnavailable
 from mnemotrace.runtime_settings import RuntimeSettings
@@ -51,7 +52,7 @@ from mnemotrace.server.dependencies import (
 from mnemotrace.server.health import readiness_check
 from mnemotrace.server.mcp.access import AuthorizedMcpRequest
 from mnemotrace.server.mcp.settings import MCP_TOOLS
-from mnemotrace.server.mcp.tools import RecallInput, _recall
+from mnemotrace.server.mcp.tools import FactInput, RecallInput, _get_fact, _recall
 from mnemotrace.server.settings import Settings
 from mnemotrace.server.v1.memories import _AnswerStreamingResponse
 from tests.ports.fakes import FakeClock, FakeDateParser, FakeEmbedder, FakeStorage
@@ -934,23 +935,43 @@ async def test_answer_stream_closes_when_client_disconnects_during_send() -> Non
 
 @pytest.fixture
 async def recall_app() -> tuple[FastAPI, FakeStorage, Space]:
+    return await _create_recall_app(with_plan=False)
+
+
+async def _create_recall_app(*, with_plan: bool) -> tuple[FastAPI, FakeStorage, Space]:
     storage = FakeStorage()
-    space = Space(SpaceId("a" * 32), "owner", "合成空间", 10.0, memory_decay=True)
+    space = Space(
+        SpaceId("a" * 32),
+        "owner",
+        "合成空间",
+        10.0,
+        memory_decay=True,
+        timezone="Asia/Shanghai",
+    )
     await storage.create_space(space)
     subject = Entity(space.id, "用户")
+
+    def day(n: int) -> TemporalValue:
+        return TemporalValue.from_calendar(
+            datetime(2026, 6, n), TimePrecision.DAY, ZoneInfo(space.timezone)
+        )
+
     facts = tuple(
         Fact(
-            kind=FactKind.STATE,
+            kind=FactKind.PLAN if with_plan else FactKind.STATE,
+            schedule=Schedule(start=day(20), end=day(22), deadline=day(25))
+            if with_plan
+            else None,
             id=FactId(key * 32),
             space_id=space.id,
             subject=EntityRef(subject.id),
             predicate=Predicate("偏好"),
             object=LiteralValue(key),
             text="合成档案".ljust(6000, key),
-            valid_at=None,
-            invalid_at=None,
+            valid_at=day(1) if with_plan else None,
+            invalid_at=day(26) if with_plan else None,
             created_at=10.0,
-            expired_at=None,
+            expired_at=10.0 if with_plan else None,
             source=Source.MANUAL,
             provenance=(),
             labels=(),
@@ -1050,6 +1071,21 @@ async def test_usage_requires_sent_evidence(
             assert b"model_failed" in bodies[1]
 
 
+def _recall_call(
+    app: FastAPI, storage: FakeStorage, space: Space
+) -> AuthorizedMcpRequest:
+    return AuthorizedMcpRequest(
+        request=Request({"type": "http", "app": app}),
+        owner_id="owner",
+        space_id=space.id,
+        storage=MagicMock(wraps=storage),
+        operations=MagicMock(),
+        tools=frozenset({"recall", "get_fact"}),
+        instructions=None,
+        timezone=space.timezone,
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("degraded", [False, True])
 async def test_only_context_endpoints_clip_fact_prefix(
@@ -1073,18 +1109,59 @@ async def test_only_context_endpoints_clip_fact_prefix(
     assert len(all_facts["evidence"]) == 3 and not all_facts["truncated"]
     expected = all_facts | {"evidence": all_facts["evidence"][:2], "truncated": True}
     assert json.loads(answer.text.splitlines()[1].removeprefix("data: ")) == expected
-    call = AuthorizedMcpRequest(
-        request=Request({"type": "http", "app": app}),
-        owner_id="owner",
-        space_id=space.id,
-        storage=MagicMock(wraps=storage),
-        operations=MagicMock(),
-        tools=frozenset({"recall"}),
-        instructions=None,
-    )
+    call = _recall_call(app, storage, space)
     mcp = await _recall(call, RecallInput.model_validate(query))
     assert mcp.model_dump(mode="json") == expected
     assert app.state.recall_usage.submit.await_count == (0 if degraded else 2)
+
+
+@pytest.mark.anyio
+async def test_recall_temporal_serialization_across_endpoints() -> None:
+    """HTTP 和 SSE 保留 UTC，MCP 召回及详情按空间时区展示同一计划。"""
+    app, storage, space = await _create_recall_app(with_plan=True)
+    path = f"/v1/spaces/{space.id.value}"
+    query = {"query": "合成档案", "include_source_messages": True}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        all_facts = (await client.post(f"{path}/recall", json=query)).json()
+        answer = await client.post(f"{path}/answer", json=query)
+    assert "space_timezone" not in all_facts
+    evidence = all_facts["evidence"][:2]
+    assert len(evidence) == 2
+    streamed = json.loads(answer.text.splitlines()[1].removeprefix("data: "))
+    assert streamed["evidence"] == evidence
+
+    call = _recall_call(app, storage, space)
+    mcp = await _recall(call, RecallInput.model_validate(query))
+    for item, local in zip(
+        evidence, mcp.model_dump(mode="json")["evidence"], strict=True
+    ):
+        assert local["fact_id"] == item["fact_id"]
+        detail = (await _get_fact(call, FactInput(fact_id=item["fact_id"]))).model_dump(
+            mode="json"
+        )
+        for field, n in (
+            ("valid_at", 1),
+            ("invalid_at", 26),
+            ("start", 20),
+            ("end", 22),
+            ("deadline", 25),
+        ):
+            scheduled = field in {"start", "end", "deadline"}
+            utc = datetime(2026, 6, n, tzinfo=UTC) - timedelta(hours=8)
+            assert (item["schedule"] if scheduled else item)[field] == {
+                "value": utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "precision": "DAY",
+            }
+            expected = {
+                "value": f"2026-06-{n:02d}T00:00:00+08:00",
+                "precision": "DAY",
+            }
+            for response in (local, detail):
+                assert (response["schedule"] if scheduled else response)[
+                    field
+                ] == expected
 
 
 @pytest.mark.anyio
@@ -1698,6 +1775,10 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         assert first["prev_cursor"] is None
         token = first["next_cursor"]
         assert token
+        changed = await client.get(
+            url, params={**bounds, "cursor": token, "calendar_only": "true"}
+        )
+        _assert_problem(changed, 422, "invalid_cursor")
         last = (await client.get(url, params={**bounds, "cursor": token})).json()
         assert last["items"][0]["fact"]["fact_id"] == tied.id.value
         assert last["next_cursor"] is None

@@ -61,6 +61,12 @@ how that works; a fourth covers deletion.
 
 **“What did they say last month?”**
 
+Each space has a fixed IANA time zone. The console uses it for calendar dates.
+HTTP and the TypeScript SDK return business timestamps in UTC with an explicit
+precision. MCP returns the same instants with the space’s local offsets.
+A plan appears on the timeline when it was made. Its execution dates belong
+to its separate `schedule`.
+
 Facts store business validity (`valid_at` / `invalid_at`) separately from
 record time (`created_at` / `expired_at`). In the example above, the November
 correction does not rewrite the October 31 record; the old fact keeps its ID

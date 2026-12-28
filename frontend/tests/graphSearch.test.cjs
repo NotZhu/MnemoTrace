@@ -8,7 +8,7 @@ const React = require('react')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/pages/GraphPage.tsx')],
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-  external: ['react', 'react/jsx-runtime', 'lucide-react', '../components/ui', '../components/ForceGraph', '../hooks/queries', '../store/preferences'],
+  external: ['react-router-dom', 'react', 'react/jsx-runtime', 'lucide-react', '../components/ui', '../components/ForceGraph', '../hooks/queries', '../store/preferences'],
 }).outputFiles[0].text
 
 function findNode(node, predicate) {
@@ -62,6 +62,7 @@ function setup() {
       clearTimeout(id) {timers.delete(id)},
     },
     require(name) {
+      if (name === 'react-router-dom') return { useOutletContext: () => 'UTC' }
       if (name === 'react') return hookReact
       if (name === '../store/preferences') return {
         usePreferences,

@@ -1,3 +1,4 @@
+import { useOutletContext } from 'react-router-dom'
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react'
 
@@ -8,7 +9,7 @@ import { useGraph } from '../hooks/queries'
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch'
 import { usePreferences } from '../store/preferences'
 import { copy as t } from '../lib/copy'
-import { formatDate, splitStamp } from '../lib/format'
+import { formatDate, formatTemporal } from '../lib/format'
 import type { QuartzGraphSettings } from '../vendor/quartz/types'
 import type { EntityType, GraphData } from '../types'
 
@@ -36,6 +37,7 @@ function localSubgraph(data: GraphData, centerId: string): GraphData {
 }
 
 export default function GraphPage() {
+  const zone = useOutletContext<string>()
   const [entityTypes, setEntityTypes] = useState<EntityType[]>([])
   const [q, setQ] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
@@ -491,7 +493,7 @@ export default function GraphPage() {
                     {t.graph.entityTypes[selected.type]} · {t.graph.edgeCount(related.length)}
                   </span>
                   <span>
-                    {t.graph.createdAt} {formatDate(selected.createdAt)}
+                    {t.graph.createdAt} {formatDate(selected.createdAt, zone)}
                   </span>
                 </div>
               </div>
@@ -549,9 +551,9 @@ export default function GraphPage() {
                           </div>
                         )}
                         <div className="mt-1.5 text-right text-[11px] tabular-nums text-ghost/75">
-                          {splitStamp(e.valid_at_h).date}
+                          {formatTemporal(e.valid_at ?? null, zone)}
                           {e.status === 'future' && ` · ${t.graph.legendFuture}`}
-                          {e.status === 'history' && ` · ${t.graph.legendOld}${e.invalid_at_h ? ` ${splitStamp(e.invalid_at_h).date}` : ''}`}
+                          {e.status === 'history' && ` · ${t.graph.legendOld}${e.invalid_at ? ` ${formatTemporal(e.invalid_at, zone)}` : ''}`}
                         </div>
                       </li>
                     )

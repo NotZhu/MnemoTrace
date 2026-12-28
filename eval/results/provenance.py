@@ -8,7 +8,14 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 
 _ROOT = Path(__file__).resolve().parents[2]
-_BUILD_INPUTS = (".python-version", "pyproject.toml", "uv.lock")
+_BUILD_INPUTS = (
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "mnemotrace/application/temporal_text.py",
+    "mnemotrace/domain/temporal.py",
+    "mnemotrace/domain/time.py",
+)
 _COMMIT = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
 

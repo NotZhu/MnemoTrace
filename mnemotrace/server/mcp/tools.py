@@ -149,14 +149,14 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> RecallRespon
         exclude_sensitive=True,
         reranker=dependencies.reranker,
     ).recall(query)
-    return RecallResponse.from_result(result)
+    return RecallResponse.from_result(result, timezone=result.space_timezone)
 
 
 async def _get_fact(call: AuthorizedMcpRequest, body: FactInput) -> FactResponse:
     fact = await get_fact(
         call.storage, call.space_id, FactId(body.fact_id), exclude_sensitive=True
     )
-    return FactResponse.from_fact(fact)
+    return FactResponse.from_fact(fact, timezone=call.timezone)
 
 
 async def _list_sessions(call: AuthorizedMcpRequest, body: PageQuery) -> SessionPage:
@@ -265,7 +265,7 @@ TOOLS = {
         ),
         _tool(
             "recall",
-            "Retrieve facts valid at the requested time. Request original messages only when needed. Set include_source_messages=true before specifying source_top_k.",
+            "Retrieve across the full timeline. Reference time guides ranking, not filtering. Dates use the space offset and stated precision. Request original messages only when needed. Set include_source_messages=true before specifying source_top_k.",
             RecallInput,
             RecallResponse,
             _recall,

@@ -1,7 +1,7 @@
 import { isSessionId } from './sessionId'
 import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
-import { formatDateTime } from './format'
+import { isTimeZone } from './temporal'
 import { isValidApiKey } from './apiKey'
 import { readSseEvents } from './sse'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
@@ -213,7 +213,7 @@ function isValidCursor(cursor: unknown): cursor is string | null {
 }
 
 function isSpaceOption(space: Space): boolean {
-  return isValidResourceId(space?.space_id)
+  return isValidResourceId(space?.space_id) && isTimeZone(space.timezone)
     && typeof space.name === 'string' && space.name.trim().length > 0
 }
 
@@ -242,15 +242,27 @@ function isOptionalDateTime(value: string | null | undefined): boolean {
 const TIME_PRECISIONS = new Set(['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'])
 
 function isTemporal(time: FactItem['valid_at']): boolean {
-  return time === null || (typeof time?.value === 'string' && isOptionalDateTime(time.value)
+  return time === null || (typeof time?.value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time.value)
+    && Number.isFinite(Date.parse(time.value)) && new Date(time.value).toISOString() === time.value.replace('Z', '.000Z')
     && TIME_PRECISIONS.has(time.precision))
+}
+
+function hasFactTime(item: Pick<FactItem, 'kind' | 'schedule' | 'valid_at' | 'invalid_at'>): boolean {
+  if (!isTemporal(item.valid_at) || !isTemporal(item.invalid_at)) return false
+  if (item.valid_at && item.invalid_at && item.valid_at.value >= item.invalid_at.value) return false
+  const { kind, schedule } = item
+  if (!['STATE', 'EVENT', 'PLAN'].includes(kind)) return false
+  if (schedule === null) return true
+  if (kind !== 'PLAN' || !schedule) return false
+  const { start, end, deadline } = schedule
+  return [start, end, deadline].every(isTemporal) && Boolean(start || deadline)
+    && (!end || Boolean(start && start.value < end.value))
 }
 
 function isFactItem(item: FactItem): boolean {
   return isValidResourceId(item?.fact_id)
     && typeof item.text === 'string'
-    && isTemporal(item.valid_at)
-    && isTemporal(item.invalid_at)
+    && hasFactTime(item)
     && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
     && isOptionalDateTime(item.expired_at)
     && typeof item.sensitive === 'boolean'
@@ -283,8 +295,7 @@ function isRelationItem(value: RecallEvidence['relation']): boolean {
 function isEvidenceItem(item: RecallEvidence): boolean {
   return isValidResourceId(item?.fact_id)
     && typeof item.text === 'string'
-    && isTemporal(item.valid_at)
-    && isTemporal(item.invalid_at)
+    && hasFactTime(item)
     && Array.isArray(item.source_message_ids) && item.source_message_ids.every(id => isValidResourceId(id))
     && isRelationItem(item.relation)
 }
@@ -318,6 +329,7 @@ export interface FactsQuery {
 }
 
 export interface TimelineQuery {
+  calendar_only?: boolean
   include_sensitive?: boolean
   cursor?: string | null
   prev_cursor?: string | null
@@ -340,7 +352,7 @@ function graphView(data: GraphResponse): GraphView {
   if (ids.size !== data.nodes.length || data.edges.some(edge => !isValidResourceId(edge?.fact_id)
     || !ids.has(edge.subject_entity_id) || !ids.has(edge.object_entity_id)
     || typeof edge.predicate !== 'string' || !edge.predicate.trim() || typeof edge.text !== 'string'
-    || !isTemporal(edge.valid_at) || !isTemporal(edge.invalid_at)
+    || !hasFactTime(edge)
     || !['current', 'history', 'future'].includes(edge.status))) {
     throw new ApiError(502, t.errors.invalidResponse)
   }
@@ -350,8 +362,8 @@ function graphView(data: GraphResponse): GraphView {
     edges: data.edges.map(edge => ({
       source: edge.subject_entity_id, target: edge.object_entity_id, predicate: edge.predicate,
       fact_id: edge.fact_id, fact_text: edge.text, status: edge.status, live: edge.status === 'current',
-      valid_at_h: edge.valid_at ? formatDateTime(edge.valid_at.value) : undefined,
-      invalid_at_h: edge.invalid_at ? formatDateTime(edge.invalid_at.value) : null,
+      valid_at: edge.valid_at,
+      invalid_at: edge.invalid_at,
     })),
   }
 }
@@ -476,8 +488,8 @@ export const api = {
     } while (cursor !== null)
     return spaces
   },
-  async createSpace(name: string): Promise<Space> {
-    const space = await request<Space>('/v1/spaces', { method: 'POST', body: json({ name }) })
+  async createSpace(name: string, timezone?: string): Promise<Space> {
+    const space = await request<Space>('/v1/spaces', { method: 'POST', body: json({ name, timezone }) })
     if (!isSpaceDetail(space)) throw new ApiError(502, t.errors.invalidResponse)
     return space
   },
@@ -534,7 +546,7 @@ export const api = {
   async timelineMonths(tz: string, signal?: AbortSignal): Promise<string[]> {
     const spaceId = requireSelectedSpaceId()
     const data = await request<components['schemas']['TimelineMonths']>(
-      `/v1/spaces/${spaceId}/timeline/months${qs({ tz })}`, { signal },
+      `/v1/spaces/${spaceId}/timeline/months${qs({ tz, calendar_only: true })}`, { signal },
     )
     if (!Array.isArray(data?.months) || data.months.some(
       month => typeof month !== 'string' || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month),

@@ -604,3 +604,22 @@ test('rejects missing, scalar and unknown recall degradation reasons', async () 
       error => error instanceof MnemoTraceError && error.code === 'invalid_response')
   }
 })
+
+test('空间时区与计划日程独立返回，拒绝损坏的日程与日期', async () => {
+  const space = { space_id: SPACE_ID, timezone: 'Asia/Shanghai', name: '合成空间' }
+  const start = { value: '2026-06-19T16:00:00Z', precision: 'DAY' }
+  const plan = { kind: 'PLAN', valid_at: { value: '2026-05-31T16:00:00Z', precision: 'DAY' },
+    invalid_at: null, schedule: { start, end: null, deadline: null },
+    fact_id: FACT_ID, text: '出差', source_message_ids: [], relation: null }
+  const sdk = client(async url => new URL(url).pathname === '/proxy' + SPACE
+    ? json(space) : json({ items: [plan], next_cursor: null, evaluated_at: TIME }))
+  assert.deepEqual(await sdk.getSpace(SPACE_ID), space)
+  assert.deepEqual((await sdk.listFacts(SPACE_ID)).items, [plan])
+  for (const change of [{ kind: 'STATE' }, { schedule: { ...plan.schedule, end: start } },
+    { valid_at: { ...start, value: '2026-02-30T00:00:00Z' } }, { schedule: undefined }]) {
+    const broken = client(async () => json({ items: [{ ...plan, ...change }] }))
+    await assert.rejects(broken.listFacts(SPACE_ID), MnemoTraceError)
+  }
+  space.timezone = 'Invalid/Zone'
+  await assert.rejects(sdk.getSpace(SPACE_ID), MnemoTraceError)
+})

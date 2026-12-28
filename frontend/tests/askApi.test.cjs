@@ -84,6 +84,7 @@ test('api.recall 与 api.answerStream 遵循 /v1/spaces/{space_id} 契约并校�
     evidence: [{
       fact_id: factId,
       text: '喜欢喝美式咖啡',
+      kind: 'STATE', schedule: null,
       valid_at: { value: iso, precision: 'SECOND' },
       invalid_at: null,
       source_message_ids: [messageId],

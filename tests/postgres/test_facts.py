@@ -526,6 +526,7 @@ def test_space_calendar_and_schedule_round_trip(database: PgDatabase) -> None:
                     expired_at=10,
                 )
             )
+            values.append(replace(fact(subject, "midnight"), created_at=57600.0))
             state = fact(subject, "state")
             end = at(TimePrecision.MONTH)
             closed = replace(state, invalid_at=end, expired_at=100)
@@ -536,6 +537,8 @@ def test_space_calendar_and_schedule_round_trip(database: PgDatabase) -> None:
                 await writer.save_facts(
                     (closed,), changed_at=100, cutoff_triggers={state.id: (trigger,)}
                 )
+            stats = await storage.get_space_stats(scope.id, reference_time=86400.0)
+            assert stats.daily_fact_counts["1970-01-02"] == 1
             async with storage.session(scope.id) as reader:
                 assert await reader.get_space() == scope
                 expected = {item.id: item for item in (*values, plan, closed)}

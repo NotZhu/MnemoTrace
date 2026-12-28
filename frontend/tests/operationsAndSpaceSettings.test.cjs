@@ -107,7 +107,7 @@ test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求
     const method = init.method ?? 'GET'
     if (method === 'GET' && url === `/v1/spaces/${s.spaceId}`) {
       return Response.json({
-        space_id: s.spaceId,
+        timezone: 'UTC', space_id: s.spaceId,
         name: '合成空间',
         memory_decay: false,
         profile_auto_refresh: true,
@@ -117,7 +117,7 @@ test('空间与任务接口遵循 /v1/spaces/{space_id} 契约且空正文请求
     }
     if (method === 'PATCH' && url === `/v1/spaces/${s.spaceId}`) {
       return Response.json({
-        space_id: s.spaceId,
+        timezone: 'UTC', space_id: s.spaceId,
         name: '新空间名',
         memory_decay: true,
         profile_auto_refresh: true,
@@ -190,7 +190,7 @@ function setupPage(pageName) {
   const results = {
     useCurrentSpace: {
       data: {
-        space_id: spaceId,
+        timezone: 'UTC', space_id: spaceId,
         name: '测试空间',
         memory_decay: false,
         profile_auto_refresh: false,
@@ -444,7 +444,7 @@ test('空间设置页面支持行内重命名、策略即时保存、清空重�
   const savedSpace = s.results.useCurrentSpace
   s.results.useCurrentSpace = { data: undefined, isLoading: true, isFetching: true, isError: false }
   assert.ok(s.find((n) => n.type === 'Spinner'))
-  s.results.useCurrentSpace = { ...savedSpace, data: { ...savedSpace.data, space_id: 'f'.repeat(32), name: '默认空间' } }
+  s.results.useCurrentSpace = { ...savedSpace, data: { ...savedSpace.data, timezone: 'UTC', space_id: 'f'.repeat(32), name: '默认空间' } }
   assert.ok(s.find((n) => n.type === 'SpacePicker'))
 })
 
@@ -479,4 +479,24 @@ test('检索设置恢复默认按钮始终保留布局占位，默认时隐藏�
   assert.equal(topK().props.value, 15)
   assert.ok(reset().props.className.split(' ').includes('invisible'))
   assert.equal(reset().props.disabled, true)
+})
+
+test('创建空间可显式选时区或交给部署默认，无法识别的返回时区拒绝展示', async () => {
+  const s = setupApi()
+  let timezone = 'America/New_York'
+  s.respond(async (url, init) => {
+    assert.equal(url, '/v1/spaces')
+    assert.equal(init.method, 'POST')
+    return Response.json({
+      space_id: s.spaceId, name: '出差', timezone, memory_decay: false,
+      profile_auto_refresh: true, session_summary_enabled: false, created_at: '2026-06-01T00:00:00Z',
+    })
+  })
+  assert.equal((await s.api.createSpace('出差')).timezone, timezone)
+  assert.deepEqual(JSON.parse(s.requests.at(-1).body), { name: '出差' })
+  timezone = 'Asia/Shanghai'
+  assert.equal((await s.api.createSpace('出差', timezone)).timezone, timezone)
+  assert.deepEqual(JSON.parse(s.requests.at(-1).body), { name: '出差', timezone })
+  timezone = 'Not/AZone'
+  await assert.rejects(s.api.createSpace('出差'), { status: 502 })
 })

@@ -1,3 +1,4 @@
+import { useOutletContext } from 'react-router-dom'
 import { ActivityHeatmap } from '../components/ActivityHeatmap'
 import { DashboardHighlights } from '../components/DashboardHighlights'
 import { ErrorState, PageHeader, Spinner, StatCard } from '../components/ui'
@@ -5,6 +6,7 @@ import { useFacts, useSpaceStats } from '../hooks/queries'
 import { copy as t } from '../lib/copy'
 
 export default function Dashboard() {
+  const zone = useOutletContext<string>()
   const stats = useSpaceStats()
   const recentFacts = useFacts({ state: 'all', limit: 4 })
   const counts = stats.data
@@ -60,9 +62,10 @@ export default function Dashboard() {
             />
           </div>
 
-          <ActivityHeatmap dailyCounts={counts.daily_fact_counts} />
+          <ActivityHeatmap zone={zone} dailyCounts={counts.daily_fact_counts} />
 
           <DashboardHighlights
+            zone={zone}
             recentFacts={firstFactsPage?.items ?? []}
             recentFactsLoading={recentFacts.isLoading}
             recentFactsError={recentFacts.isError ? recentFacts.error.message : null}

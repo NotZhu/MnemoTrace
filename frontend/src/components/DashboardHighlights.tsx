@@ -1,3 +1,5 @@
+import { dateText } from '../lib/format'
+import { calendarDate, localParts, MS_PER_DAY } from '../lib/temporal'
 import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 
@@ -56,23 +58,17 @@ export function buildCategoryDistribution(
     })
 }
 
-export function formatFactDate(iso: string | null | undefined, nowMs: number = Date.now()): string {
+export function formatFactDate(iso: string | null | undefined, nowMs: number = Date.now(), zone: string = 'UTC'): string {
   if (!iso) return ''
   const parsed = Date.parse(iso)
   if (Number.isNaN(parsed)) return iso.slice(0, 10)
 
-  const d = new Date(parsed)
-  const now = new Date(nowMs)
-  const sameYear = d.getFullYear() === now.getFullYear()
-  const dayDiff = Math.round(
-    (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-      - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000,
-  )
+  const date = localParts(parsed, zone)
+  const today = localParts(nowMs, zone)
+  const dayDiff = (calendarDate(today).getTime() - calendarDate(date).getTime()) / MS_PER_DAY
   if (dayDiff === 0) return '今天'
   if (dayDiff === 1) return '昨天'
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return sameYear ? `${mm}/${dd}` : `${d.getFullYear()}/${mm}/${dd}`
+  return date.year === today.year ? date.month + '/' + date.day : dateText(date)
 }
 
 interface DashboardHighlightsProps {
@@ -82,6 +78,7 @@ interface DashboardHighlightsProps {
   recentFactsRetrying?: boolean
   onRetryRecentFacts?: () => void
   labelCounts?: Readonly<Record<string, number>>
+  zone: string
   serverTime?: string | null
 }
 
@@ -92,6 +89,7 @@ export function DashboardHighlights({
   recentFactsRetrying = false,
   onRetryRecentFacts,
   labelCounts,
+  zone,
   serverTime,
 }: DashboardHighlightsProps) {
   const navigate = useNavigate()
@@ -168,7 +166,7 @@ export function DashboardHighlights({
             )}
             {visibleFacts.map((fact) => {
               const validity = factValidity(fact, evaluatedAt)
-              const dateText = formatFactDate(fact.created_at)
+              const dateText = formatFactDate(fact.created_at, Date.now(), zone)
               return (
                 <div
                   key={fact.fact_id}

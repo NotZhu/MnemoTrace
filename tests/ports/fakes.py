@@ -34,7 +34,7 @@ from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.temporal import TimeWindow
+from mnemotrace.domain.temporal import TimePrecision, TimeWindow
 from mnemotrace.domain.time import utc_datetime
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.domain.vector import scale_by_max_abs
@@ -128,6 +128,14 @@ class _CosineVector(NamedTuple):
         # 先乘平方范数再开方，避免分别归一化时的舍入使边界得分偏低。
         score = dot / sqrt(self.squared_norm * candidate.squared_norm)
         return min(1.0, max(-1.0, score))
+
+
+_CALENDAR_PRECISIONS = {
+    TimePrecision.DAY,
+    TimePrecision.HOUR,
+    TimePrecision.MINUTE,
+    TimePrecision.SECOND,
+}
 
 
 class FakeSpaceSession:
@@ -630,6 +638,10 @@ class FakeSpaceSession:
                 for fact in visible.values()
                 if fact.valid_at is not None
                 and fact.id not in superseded
+                and (
+                    not spec.calendar_only
+                    or fact.valid_at.precision in _CALENDAR_PRECISIONS
+                )
                 and (spec.since is None or fact.valid_at.value >= spec.since)
                 and (spec.before is None or fact.valid_at.value < spec.before)
             ),
@@ -686,6 +698,7 @@ class FakeSpaceSession:
         self,
         *,
         exclude_sensitive: bool = True,
+        calendar_only: bool = False,
         timezone: str = "UTC",
     ) -> Sequence[str]:
         """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
@@ -703,7 +716,9 @@ class FakeSpaceSession:
         months = {
             datetime.fromtimestamp(fact.valid_at.value, tz=tz).strftime("%Y-%m")
             for fact in visible.values()
-            if fact.valid_at is not None and fact.id not in superseded
+            if fact.valid_at is not None
+            and fact.id not in superseded
+            and (not calendar_only or fact.valid_at.precision in _CALENDAR_PRECISIONS)
         }
         return tuple(sorted(months, reverse=True))
 

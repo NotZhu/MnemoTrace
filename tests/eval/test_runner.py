@@ -175,32 +175,44 @@ def test_reject_degraded_empty_recall(config: Config, reasons: list[str]) -> Non
 
 
 def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None:
-    """召回证据按 valid_at 与 invalid_at 组合添加时间前缀。"""
+    """召回证据保留事实类型、有效期、日程和原始精度。"""
     assert config.mnemotrace is not None
     mid = "a" * 32
     sid = "b" * 32
     payload = {
         "evidence": [
             {
-                "text": "Visited museum.",
+                "text": "Visit museum.",
+                "kind": "PLAN",
+                "schedule": {
+                    "start": None,
+                    "end": None,
+                    "deadline": {"value": "2023-01-20T00:00:00Z", "precision": "DAY"},
+                },
                 "valid_at": {"value": "2023-01-08T12:49:00Z", "precision": "SECOND"},
                 "invalid_at": None,
                 "source_message_ids": [mid],
             },
             {
                 "text": "Lived in Seattle.",
+                "kind": "STATE",
+                "schedule": None,
                 "valid_at": {"value": "2022-01-01T00:00:00Z", "precision": "SECOND"},
                 "invalid_at": {"value": "2023-01-01T00:00:00Z", "precision": "SECOND"},
                 "source_message_ids": [mid],
             },
             {
                 "text": "Old membership.",
+                "kind": "STATE",
+                "schedule": None,
                 "valid_at": None,
                 "invalid_at": {"value": "2023-03-01T00:00:00Z", "precision": "SECOND"},
                 "source_message_ids": [mid],
             },
             {
                 "text": "Prefers concise replies.",
+                "kind": "STATE",
+                "schedule": None,
                 "valid_at": None,
                 "invalid_at": None,
                 "source_message_ids": [mid],
@@ -236,15 +248,15 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
     ]
 
     assert [item.text for item in retrieved.evidence] == [
-        "[2023-01-08T12:49:00Z] Visited museum.",
-        "[2022-01-01T00:00:00Z to 2023-01-01T00:00:00Z] Lived in Seattle.",
-        "[until 2023-03-01T00:00:00Z] Old membership.",
-        "Prefers concise replies.",
+        "Visit museum. (kind=PLAN, valid_at=2023-01-08T12:49:00+00:00 (SECOND), deadline=2023-01-20 (DAY))",
+        "Lived in Seattle. (kind=STATE, valid_at=2022-01-01T00:00:00+00:00 (SECOND), invalid_at=2023-01-01T00:00:00+00:00 (SECOND))",
+        "Old membership. (kind=STATE, invalid_at=2023-03-01T00:00:00+00:00 (SECOND))",
+        "Prefers concise replies. (kind=STATE)",
     ]
 
 
 @pytest.mark.parametrize(
-    "total,source,expected", [(4096, 1536, True), (60, 1536, False), (4096, 10, False)]
+    "total,source,expected", [(4096, 1536, True), (40, 1536, False), (4096, 10, False)]
 )
 def test_pack_whole_sources_with_two_budgets(
     config: Config, total: int, source: int, expected: bool
@@ -275,10 +287,27 @@ def test_pack_whole_sources_with_two_budgets(
         source_messages=messages,
     )
     context = reader.pack(retrieval, full=False)
-    assert context.truncated and reader.token_count(context.text) <= total
+    assert context.sources_truncated and reader.token_count(context.text) <= total
     assert context.source_tokens <= source
-    assert context.ids == (("b" * 32,) if expected else ())
+    assert context.source_ids == (("b" * 32,) if expected else ())
     assert ("详情" in context.text) is expected
+    assert "2026-01-01" not in context.text
+    skipped = retrieval.model_copy(
+        update={"evidence": (Evidence(text="x" * (total + 1)), *retrieval.evidence)}
+    )
+    packed_skip = reader.pack(skipped, full=False)
+    assert (
+        packed_skip.candidate_ranks == (2,)
+        and not packed_skip.source_ids
+        and packed_skip.sources_truncated
+    )
+    if expected:
+        assert "[M1 | assistant] 详情" in context.text
+        dated = messages[1].model_copy(update={"sent_at": "2020-01-01T10:00:00Z"})
+        packed = reader.pack(
+            retrieval.model_copy(update={"source_messages": (dated,)}), full=False
+        )
+        assert "[M1 | assistant | sent_at=2020-01-01T10:00:00Z]" in packed.text
     assert "长" not in context.text and context.text.startswith("事实" * 5)
 
 
@@ -289,7 +318,16 @@ def test_sources_follow_response_not_server_internal_limits(config: Config) -> N
     mids = [f"{i:032x}" for i in range(129)]
     mapping = {mid: ("s", mid) for mid in mids}
     raw = {
-        "evidence": [{"text": "合成事实", "source_message_ids": mids}],
+        "evidence": [
+            {
+                "kind": "STATE",
+                "schedule": None,
+                "valid_at": None,
+                "invalid_at": None,
+                "text": "合成事实",
+                "source_message_ids": mids,
+            }
+        ],
         "source_messages": [
             {
                 "message_id": mids[-1],
@@ -342,7 +380,14 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
             200,
             json={
                 "evidence": [
-                    {"text": "合成事实", "source_message_ids": [mid]}
+                    {
+                        "kind": "STATE",
+                        "schedule": None,
+                        "valid_at": None,
+                        "invalid_at": None,
+                        "text": "合成事实",
+                        "source_message_ids": [mid],
+                    }
                     for mid in (first, second)
                 ],
                 "source_messages": [message] * (2 if invalid == "duplicate" else 1),
@@ -362,3 +407,23 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
         )
         with pytest.raises(EvaluationError, match="原文来源"):
             backend.retrieve(PreparedSpace("d" * 32, mapping, []), Query("问题"), 2)
+
+
+def test_pack_skips_whole_candidates_without_changing_ranks(config: Config) -> None:
+    """超长计划不会留下正文或残缺日程，分隔符也计入预算。"""
+    plan = Evidence(
+        text="Trip (kind=PLAN, invalid_at=2026-06-05 (DAY), start=2026-06-20 (DAY))"
+    )
+    short = Evidence(text="ok")
+    reader = reader_for(config.model_copy(update={"evidence_tokens": 6}))
+    items = (plan, short, plan, short)
+    assert reader.select_candidates(items, full=False) == ("ok\n\nok", (2, 4))
+    assert reader.select_candidates((plan,), full=False) == ("", ())
+    assert reader.select_candidates(items, full=True) == (
+        "\n\n".join(e.text for e in items),
+        (1, 2, 3, 4),
+    )
+    assert reader.select_candidates((short, Evidence(text="abc")), full=False) == (
+        "ok",
+        (1,),
+    )

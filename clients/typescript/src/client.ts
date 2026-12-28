@@ -27,6 +27,7 @@ import type {
   RememberOptions,
   RememberSubmission,
   SessionResponse,
+  SpaceResponse,
   TerminalOperation,
   TimelineMonths,
   TimelineMonthsQuery,
@@ -160,16 +161,32 @@ function isEvidenceTime(value: unknown): value is RecallEvidence['valid_at'] {
   if (value === null) return true
   if (typeof value !== 'object' || !('value' in value) || !('precision' in value)) return false
   return typeof value.value === 'string'
-    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(value.value)
+    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value.value)
     && Number.isFinite(Date.parse(value.value))
+    && new Date(value.value).toISOString() === value.value.replace('Z', '.000Z')
     && typeof value.precision === 'string'
     && ['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'].includes(value.precision)
 }
 
-// UTC 响应最多保留六位小数。Date.parse 会截断微秒，比较前统一补齐。
-function utcOrderKey(value: string): string {
-  const [seconds, fraction = ''] = value.slice(0, -1).split('.')
-  return seconds + fraction.padEnd(6, '0')
+function hasFactTime(value: unknown): boolean {
+  const item = value as Partial<RecallEvidence> | null
+  if (!item) return false
+  if (item.kind !== 'STATE' && item.kind !== 'PLAN' && item.kind !== 'EVENT') return false
+  if (item.schedule !== null) {
+    if (item.kind !== 'PLAN' || !item.schedule || typeof item.schedule !== 'object') return false
+    const { start, end, deadline } = item.schedule
+    if (![start, end, deadline].every(isEvidenceTime) || (!start && !deadline)
+      || (end && (!start || start.value >= end.value))) return false
+  }
+  return isEvidenceTime(item.valid_at) && isEvidenceTime(item.invalid_at)
+    && (!item.valid_at || !item.invalid_at || item.valid_at.value < item.invalid_at.value)
+}
+
+function isChangePage(page: FactChangePage): boolean {
+  return Array.isArray(page?.items) && page.items.every(change =>
+    change && (change.before === null || hasFactTime(change.before)) && hasFactTime(change.after)
+    && Array.isArray(change.cutoff_triggers) && change.cutoff_triggers.every(trigger =>
+      trigger?.valid_end && isEvidenceTime(trigger.valid_end)))
 }
 
 function isRecallEvidence(value: unknown): value is RecallEvidence {
@@ -179,14 +196,7 @@ function isRecallEvidence(value: unknown): value is RecallEvidence {
     return false
   }
   const relation = item.relation
-  if (item.kind !== 'STATE' && item.kind !== 'PLAN' && item.kind !== 'EVENT') return false
-  if (item.schedule !== null) {
-    if (item.kind !== 'PLAN' || !item.schedule || typeof item.schedule !== 'object') return false
-    const { start, end, deadline } = item.schedule
-    if (![start, end, deadline].every(isEvidenceTime) || (!start && !deadline)
-      || (end && (!start || utcOrderKey(start.value) >= utcOrderKey(end.value)))) return false
-  }
-  return isEvidenceTime(item.valid_at) && isEvidenceTime(item.invalid_at)
+  return hasFactTime(item)
     && (relation === null || (typeof relation === 'object'
       && typeof relation.subject_entity_id === 'string'
       && typeof relation.predicate === 'string'
@@ -235,6 +245,18 @@ export class MnemoTraceClient {
 
   async getCurrentAccount(): Promise<AccountResponse> {
     return this.#requestAccount()
+  }
+
+  async getSpace(spaceId: string): Promise<SpaceResponse> {
+    const { data, response } = await this.#request<SpaceResponse>(spacePath(spaceId))
+    if (!data || data.space_id !== spaceId || typeof data.timezone !== 'string'
+      || !data.timezone.trim() || typeof data.name !== 'string') throw invalidResponse(response)
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: data.timezone })
+    } catch {
+      throw invalidResponse(response)
+    }
+    return data
   }
 
   async setDefaultSpace(spaceId: string): Promise<AccountResponse> {
@@ -339,7 +361,8 @@ export class MnemoTraceClient {
     options: FactChangeListQuery = {},
   ): Promise<OperationFactChangePage> {
     const path = withQuery(`${operationPath(handle)}/fact-changes`, options)
-    const { data } = await this.#request<OperationFactChangePage>(path)
+    const { data, response } = await this.#request<OperationFactChangePage>(path)
+    if (!isChangePage(data)) throw invalidResponse(response)
     return data
   }
 
@@ -518,19 +541,22 @@ export class MnemoTraceClient {
     spaceId: string, factId: string, options: FactChangeListQuery = {},
   ): Promise<FactChangePage> {
     const path = withQuery(`${spacePath(spaceId)}/facts/${requireResourceId(factId)}/changes`, options)
-    const { data } = await this.#request<FactChangePage>(path)
+    const { data, response } = await this.#request<FactChangePage>(path)
+    if (!isChangePage(data)) throw invalidResponse(response)
     return data
   }
 
   async getGraph(spaceId: string, options: GraphQuery = {}): Promise<GraphResponse> {
     const path = withQuery(`${spacePath(spaceId)}/graph`, options)
-    const { data } = await this.#request<GraphResponse>(path)
+    const { data, response } = await this.#request<GraphResponse>(path)
+    if (!Array.isArray(data?.edges) || !data.edges.every(hasFactTime)) throw invalidResponse(response)
     return data
   }
 
   async listFacts(spaceId: string, options: FactListQuery = {}): Promise<FactPage> {
     const path = withQuery(`${spacePath(spaceId)}/facts`, options)
-    const { data } = await this.#request<FactPage>(path)
+    const { data, response } = await this.#request<FactPage>(path)
+    if (!Array.isArray(data?.items) || !data.items.every(isRecallEvidence)) throw invalidResponse(response)
     return data
   }
 
@@ -542,7 +568,10 @@ export class MnemoTraceClient {
 
   async listTimeline(spaceId: string, options: TimelineQuery = {}): Promise<TimelinePage> {
     const path = withQuery(`${spacePath(spaceId)}/timeline`, options)
-    const { data } = await this.#request<TimelinePage>(path)
+    const { data, response } = await this.#request<TimelinePage>(path)
+    if (!Array.isArray(data?.items) || !data.items.every(row =>
+      isRecallEvidence(row?.fact) && row.fact.valid_at && Array.isArray(row.superseded)
+      && row.superseded.every(isRecallEvidence))) throw invalidResponse(response)
     return data
   }
 

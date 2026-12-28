@@ -8,7 +8,7 @@ const React = require('react')
 const source = esbuild.buildSync({
   entryPoints: [path.resolve(__dirname, '../src/pages/Facts.tsx')],
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-  external: ['../store/auth', './SpacePicker', 'react', 'react/jsx-runtime', '../components/ui', '../components/Modal', '../components/Toast', '../hooks/queries'],
+  external: ['react-router-dom', '../store/auth', './SpacePicker', 'react', 'react/jsx-runtime', '../components/ui', '../components/Modal', '../components/Toast', '../hooks/queries'],
 }).outputFiles[0].text
 function nodes(tree) {
   if (!tree || typeof tree !== 'object') return []
@@ -24,6 +24,7 @@ function setup({ empty = false } = {}) {
   const sampleFact = {
     fact_id: 'a'.repeat(32),
     text: 'Synthetic fact',
+    kind: 'STATE', schedule: null,
     valid_at: { value: '2026-12-05T08:00:00Z', precision: 'SECOND' },
     invalid_at: null,
     created_at: '2026-12-05T08:00:00Z',
@@ -40,6 +41,7 @@ function setup({ empty = false } = {}) {
       clearTimeout: () => {},
     },
     require(name) {
+      if (name === 'react-router-dom') return { useOutletContext: () => 'UTC' }
       if (name === 'react') return { ...React, useRef: () => ({ current: null }),
         useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }] },
         useEffect(callback, deps) { const index = effectCursor++; if (!effects[index] || deps.some((value, i) => !Object.is(value, effects[index][i]))) { effects[index] = deps; pending.push(callback) } },
@@ -118,10 +120,10 @@ test('全部状态用服务端参考时间区分尚未生效、生效时刻和�
   const evaluated_at = '2026-12-05T08:00:00.000500Z'
   s.select('事实状态').props.onChange('all')
   const items = [
-    s.fact({ fact_id: 'a'.repeat(32), valid_at: { value: '2026-12-05T08:00:00.000501Z', precision: 'SECOND' } }),
-    s.fact({ fact_id: 'b'.repeat(32), valid_at: { value: evaluated_at, precision: 'SECOND' } }),
-    s.fact({ fact_id: 'c'.repeat(32), invalid_at: { value: evaluated_at, precision: 'SECOND' } }),
-    s.fact({ fact_id: 'd'.repeat(32), invalid_at: { value: '2026-12-05T08:00:00.000501Z', precision: 'SECOND' } }),
+    s.fact({ fact_id: 'a'.repeat(32), valid_at: { value: '2026-12-05T08:00:01Z', precision: 'SECOND' } }),
+    s.fact({ fact_id: 'b'.repeat(32), valid_at: { value: '2026-12-05T08:00:00Z', precision: 'SECOND' } }),
+    s.fact({ fact_id: 'c'.repeat(32), valid_at: null, invalid_at: { value: '2026-12-05T08:00:00Z', precision: 'SECOND' } }),
+    s.fact({ fact_id: 'd'.repeat(32), invalid_at: { value: '2026-12-05T08:00:01Z', precision: 'SECOND' } }),
   ]
   s.setResult({ data: { pages: [{ items, evaluated_at, next_cursor: null }] } })
   const spans = nodes(s.render()).filter(node => node.type === 'li').map(row =>
@@ -160,11 +162,12 @@ test('问答页保留全局错误提示，其他页面使用局部错误反馈',
   const layout = esbuild.buildSync({
     entryPoints: [path.resolve(__dirname, '../src/components/Layout.tsx')],
     bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
-    external: ['react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', '../store/queryErrors', '../store/auth'],
+    external: ['../hooks/queries', 'react', 'react/jsx-runtime', 'react-router-dom', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', '../store/queryErrors', '../store/auth'],
   }).outputFiles[0].text
   for (const route of ['/dashboard', '/facts', '/timeline', '/ask', '/profile', '/graph', '/settings']) {
     const moduleData = { exports: {} }, Outlet = () => null, GlobalErrorBanner = () => null
     vm.runInNewContext(layout, { module: moduleData, exports: moduleData.exports, require(name) {
+      if (name === '../hooks/queries') return { useCurrentSpace: () => ({data: {timezone: 'UTC'}}) }
       if (name === 'react') return { ...React, useEffect() {}, useState: () => [false, () => {}], useRef: current => ({ current }) }
       if (name === 'react-router-dom') return { Outlet, useLocation: () => ({ pathname: route }), useMatch: pattern => route === pattern }
       if (name === './GlobalErrorBanner') return { GlobalErrorBanner }

@@ -1,9 +1,10 @@
 import { type ReactNode, useMemo, useState } from 'react'
 
-import type { FactItem, TimelineEntry } from '../lib/api'
+import type { TimelineEntry } from '../lib/api'
 import { copy as t } from '../lib/copy'
 import type { FactValidity } from '../lib/factValidity'
-import { formatDateTime, splitStamp } from '../lib/format'
+import { formatTemporal, temporalStamp, timelineText } from '../lib/format'
+import { calendarDate, monthKeyOf } from '../lib/temporal'
 import { cx } from './ui'
 
 export interface TimelineItem {
@@ -11,81 +12,49 @@ export interface TimelineItem {
   validity: FactValidity
 }
 
-interface ParsedStamp {
-  full: string
-  date: string
-  year: string | null
-  month: number | null
-  day: string | null
-  weekday: string | null
-  hm: string
-}
-
 interface TimelineDayGroup {
   key: string
-  date: string
+  dateLabel: string
   day: string | null
   weekday: string | null
-  items: Array<TimelineItem & { stamp: ParsedStamp }>
+  items: Array<TimelineItem & { stamp: ReturnType<typeof temporalStamp> }>
 }
 
 interface TimelineMonthGroup {
+  renderKey: string
   key: string
   year: string | null
   month: number | null
   days: TimelineDayGroup[]
 }
 
-function factDateOnly(fact: FactItem): string {
-  return splitStamp(formatDateTime(fact.valid_at?.value ?? fact.created_at)).date
-}
-
-function parseStamp(iso: string | null | undefined): ParsedStamp {
-  const full = formatDateTime(iso)
-  const { date, time } = splitStamp(full)
-  const match = /^(\d{4})[/-](\d{2})[/-](\d{2})$/.exec(date)
-  const hm = /^\d{2}:\d{2}:\d{2}$/.test(time)
-    ? (time === '00:00:00' ? '' : time.slice(0, 5))
-    : time
-  if (!match) {
-    return { full, date, year: null, month: null, day: null, weekday: null, hm }
-  }
-  const year = match[1]
-  const month = Number(match[2])
-  const day = match[3]
-  const weekday = t.timeline.weekdays[new Date(Number(year), month - 1, Number(day)).getDay()] ?? null
-  return { full, date, year, month, day, weekday, hm }
-}
-
-function monthKeyFromParts(year: string, month: number): string {
-  return `${year}-${String(month).padStart(2, '0')}`
-}
-
-function groupByMonthAndDay(items: TimelineItem[]): TimelineMonthGroup[] {
+function groupByMonthAndDay(items: TimelineItem[], zone: string): TimelineMonthGroup[] {
   const groups: TimelineMonthGroup[] = []
 
   for (const item of items) {
-    const stamp = parseStamp(item.entry.fact.valid_at?.value ?? item.entry.fact.created_at)
-    const monthKey = stamp.year && stamp.month ? monthKeyFromParts(stamp.year, stamp.month) : 'other'
+    const stamp = temporalStamp(item.entry.fact.valid_at, zone)
+    const parts = stamp.calendar
+    const monthKey = parts ? monthKeyOf(parts.year, parts.month) : stamp.full
     let monthGroup = groups[groups.length - 1]
     if (!monthGroup || monthGroup.key !== monthKey) {
       monthGroup = {
         key: monthKey,
-        year: stamp.year,
-        month: stamp.month,
+        renderKey: item.entry.fact.fact_id,
+        year: parts?.year ?? null,
+        month: parts ? Number(parts.month) : null,
         days: [],
       }
       groups.push(monthGroup)
     }
 
-    const dayKey = stamp.date || item.entry.fact.fact_id
+    const dayKey = parts ? monthKey + '-' + parts.day : stamp.full || item.entry.fact.fact_id
     let dayGroup = monthGroup.days[monthGroup.days.length - 1]
     if (!dayGroup || dayGroup.key !== dayKey) {
       dayGroup = {
         key: dayKey,
-        date: stamp.date,
-        day: stamp.day,
-        weekday: stamp.weekday,
+        dateLabel: stamp.full,
+        day: parts?.day ?? null,
+        weekday: parts ? t.timeline.weekdays[calendarDate(parts).getUTCDay()] : null,
         items: [],
       }
       monthGroup.days.push(dayGroup)
@@ -97,14 +66,16 @@ function groupByMonthAndDay(items: TimelineItem[]): TimelineMonthGroup[] {
 }
 
 export function Timeline({
+  zone,
   items,
   bottomAction,
 }: {
+  zone: string
   items: TimelineItem[]
   bottomAction?: ReactNode
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const groups = useMemo(() => groupByMonthAndDay(items), [items])
+  const groups = useMemo(() => groupByMonthAndDay(items, zone), [items, zone])
 
   const toggle = (factId: string) => {
     setExpanded((previous) => {
@@ -119,7 +90,7 @@ export function Timeline({
     <div className="timeline-l2-wrap">
       {groups.map((group) => (
         <section
-          key={group.key}
+          key={group.renderKey}
           className="timeline-l2-month-sec"
           aria-label={group.year && group.month ? `${group.year} 年 ${group.month} 月` : undefined}
         >
@@ -139,14 +110,14 @@ export function Timeline({
                     {dayGroup.weekday && <span className="timeline-l2-day-wd">{dayGroup.weekday}</span>}
                   </>
                 ) : (
-                  <span className="timeline-l2-day-wd">{dayGroup.date}</span>
+                  <span className="timeline-l2-day-wd">{dayGroup.dateLabel}</span>
                 )}
               </div>
 
               <ul className="timeline-l2-list">
                 {dayGroup.items.map(({ entry, validity, stamp }) => {
                   const { fact, superseded } = entry
-                  const invalidAt = formatDateTime(fact.invalid_at?.value)
+                  const invalidAt = formatTemporal(fact.invalid_at, zone)
                   const validityLabel = t.facts.validity[validity]
                   const isExpired = validity === 'expired'
                   const isUpcoming = validity === 'upcoming'
@@ -173,7 +144,7 @@ export function Timeline({
                             )}
                             data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                           >
-                            {fact.text}
+                            {timelineText(fact, zone)}
                           </span>
                           {hasHistory && (
                             <button
@@ -194,26 +165,26 @@ export function Timeline({
                             {[...superseded].reverse().map((old) => (
                               <div key={old.fact_id} className="timeline-diff-del flex items-baseline gap-2.5 px-3 py-1.5">
                                 <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-rose">−</span>
-                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(old)}</span>
-                                <span className="min-w-0 break-words">{old.text}</span>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(old.valid_at, zone)}</span>
+                                <span className="min-w-0 break-words">{timelineText(old, zone)}</span>
                               </div>
                             ))}
                             <div className="timeline-diff-add flex items-baseline gap-2.5 px-3 py-1.5">
                               <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-mint">+</span>
-                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(fact)}</span>
-                              <span className="min-w-0 break-words">{fact.text}</span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(fact.valid_at, zone)}</span>
+                              <span className="min-w-0 break-words">{timelineText(fact, zone)}</span>
                             </div>
                           </div>
                         )}
                       </div>
 
                       <time
-                        dateTime={fact.valid_at?.value ?? fact.created_at ?? undefined}
+                        dateTime={fact.valid_at?.value}
                         data-tooltip={stamp.full || undefined}
                         data-tooltip-align="right"
                         className="mt-0.5 shrink-0 text-[11.5px] tabular-nums text-ghost/75"
                       >
-                        {stamp.hm}
+                        {stamp.timeText}
                       </time>
                     </li>
                   )

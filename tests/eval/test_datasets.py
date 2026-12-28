@@ -177,7 +177,7 @@ def test_longmemeval_full_context_requires_mappable_sources() -> None:
         is_ranked=False,
         sources_mappable=False,
     )
-    assert longmemeval.context_evidence(case, retrieved, "park", full=True) is None
+    assert longmemeval.context_evidence(case, retrieved) is None
 
 
 def test_locomo_keeps_dialog_order_and_adversarial_rows(
@@ -242,6 +242,7 @@ def test_locomo_keeps_dialog_order_and_adversarial_rows(
     assert all(session.turns[0].sent_at == session.event_time for session in sessions)
     assert sessions[0].turns[0].text == "photo\n[Image caption: park]"
     assert sessions[1].turns[0].role == "assistant"
+    assert all(case.query.event_time == sessions[-1].event_time for case in cases)
     assert cases[0].reference.category == "single-hop" and cases[2].reference.abstention
     assert cases[0].reference.evidence == ("D1:1", "D2:1")
     assert cases[1].reference.unmapped_evidence == ("D1:1; D2:9",)
@@ -326,3 +327,26 @@ def test_personamem_public_csv_shapes(
                 revision="fixture", question_count=1, files={"../outside": ""}
             ),
         )
+
+
+def test_locomo_proxy_uses_session_number(tmp_path: Path) -> None:
+    path = tmp_path / "sample.json"
+    conversation: dict[str, object] = {"speaker_a": "A", "speaker_b": "B"}
+    rows = [
+        {
+            "sample_id": "dialogue",
+            "conversation": conversation,
+            "qa": [{"question": "When?", "category": 5, "evidence": []}],
+        }
+    ]
+    _put(path, rows)
+    with pytest.raises(ValueError, match="缺少会话"):
+        locomo.parse(path)
+    for number, day in ((10, 8), (9, 9)):
+        conversation[f"session_{number}"] = [
+            {"speaker": "A", "dia_id": f"D{number}:1", "text": "ok"}
+        ]
+        conversation[f"session_{number}_date_time"] = f"12:15 pm on {day} May, 2023"
+    _put(path, rows)
+    cases, _ = locomo.parse(path)
+    assert cases[0].query.event_time == "2023-05-08T12:15:00+00:00"

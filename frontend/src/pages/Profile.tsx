@@ -1,3 +1,4 @@
+import { useOutletContext } from 'react-router-dom'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AlertCircle, Check, Loader2, RotateCw, User, X } from 'lucide-react'
 
@@ -6,7 +7,7 @@ import { ErrorBanner, ErrorState, PageHeader, Spinner } from '../components/ui'
 import { useProfile, useProfileFacts, useRefreshProfile } from '../hooks/queries'
 import { ApiError } from '../lib/api'
 import { copy as t } from '../lib/copy'
-import { formatDate } from '../lib/format'
+import { formatShortDateTime, formatTemporal } from '../lib/format'
 import type { ProfileEntry, ProfileSection } from '../types'
 
 const LABELS: Record<ProfileSection, string> = t.profile.sections
@@ -27,16 +28,6 @@ function errorMessage(error: unknown): string {
 function formatRefreshError(code: string | undefined, hasPrevious: boolean): string {
   const reason = (code && REFRESH_ERROR_REASONS[code]) ?? '本次整理未完成'
   return hasPrevious ? `${reason}，已保留上次画像` : `${reason}，请稍后重试`
-}
-
-function formatShortTime(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  const hour = String(date.getHours()).padStart(2, '0')
-  const minute = String(date.getMinutes()).padStart(2, '0')
-  return `${month}/${day} ${hour}:${minute}`
 }
 
 export function ProfileTag({ entry }: { entry: ProfileEntry }) {
@@ -68,6 +59,7 @@ function ProfileEvidencePopover({
   listMaxHeight: number
   onClose: () => void
 }) {
+  const zone = useOutletContext<string>()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const uniqueCount = new Set(entry.fact_ids).size
   const factsQuery = useProfileFacts(entry.fact_ids, true)
@@ -133,7 +125,7 @@ function ProfileEvidencePopover({
             <li key={fact.fact_id} className="rounded-xl border border-line/60 bg-ink/80 px-3 py-2.5">
               <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{fact.text}</p>
               <div className="mt-1.5 text-[11px] tabular-nums text-ghost">
-                {formatDate(fact.valid_at?.value ?? fact.created_at)}
+                {formatTemporal(fact.valid_at, zone)}
               </div>
             </li>
           ))}
@@ -166,6 +158,7 @@ function ProfileEvidencePopover({
 }
 
 export default function Profile() {
+  const zone = useOutletContext<string>()
   const profile = useProfile()
   const refresh = useRefreshProfile()
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -313,7 +306,7 @@ export default function Profile() {
   if (empty) {
     const emptyTitle = running
       ? (state === 'queued' && data.next_retry_at
-        ? `将于 ${formatShortTime(data.next_retry_at)} 自动重试`
+        ? `将于 ${formatShortDateTime(data.next_retry_at, zone)} 自动重试`
         : (neverGenerated ? '正在生成画像…' : '正在刷新画像…'))
       : failed && neverGenerated
       ? '未能生成画像'
@@ -343,9 +336,9 @@ export default function Profile() {
     )
   }
 
-  const timeStatusText = data.updated_at !== null ? `更新于 ${formatShortTime(data.updated_at)}` : ''
+  const timeStatusText = data.updated_at !== null ? `更新于 ${formatShortDateTime(data.updated_at, zone)}` : ''
   const retryStatusText = running && state === 'queued' && data.next_retry_at
-    ? `将于 ${formatShortTime(data.next_retry_at)} 自动重试`
+    ? `将于 ${formatShortDateTime(data.next_retry_at, zone)} 自动重试`
     : ''
 
   let pillOrder = 0

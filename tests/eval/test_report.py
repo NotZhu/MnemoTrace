@@ -83,7 +83,7 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                 persisted["backends"]["mnemotrace"]["retrieval"]["recall_all@5"] == 1.0
             )
             assert persisted["backends"]["bm25"]["retrieval"]["recall_all@5"] == 1.0
-            assert persisted["protocol_version"] == "mnemotrace-eval-1"
+            assert persisted["protocol_version"] == "mnemotrace-eval-3"
             rows = (
                 (directory / "results.jsonl").read_text(encoding="utf-8").splitlines()
             )
@@ -230,7 +230,7 @@ def test_context_evidence_reports_cutoff_from_actual_input(
         evidence=(
             Evidence(text="full item", session_ids=("first",)),
             Evidence(text="cut inside candidate", session_ids=("second",)),
-            Evidence(text="out of budget", session_ids=("third",)),
+            Evidence(text="fits", session_ids=("third",)),
         ),
         is_ranked=True,
         sources_mappable=True,
@@ -253,10 +253,12 @@ def test_context_evidence_reports_cutoff_from_actual_input(
             "mapped_questions": 1,
             "any_complete_rate": 1.0,
             "all_complete_rate": 0.0,
-            "mean_gold_session_coverage": 1 / 3,
-            "partially_covered_questions": 1,
+            "mean_gold_session_coverage": 2 / 3,
         }
-        assert "Evidence:\nfull item\n\ncut \n\nQuestion:" in api.reader_prompts[0]
+        assert "Evidence:\nfull item\n\nfits\n\nQuestion:" in api.reader_prompts[0]
+        answer = store.get("bm25", "q1", "answer")
+        assert answer and isinstance(answer.payload, dict)
+        assert answer.payload["used_candidate_ranks"] == [1, 3]
         saved = store.get("bm25", "q1", "score")
         assert saved is not None
         assert Score.model_validate(saved.payload).model_dump().keys() == {
@@ -401,7 +403,7 @@ def test_longmemeval_report_requires_three_groups_and_macro_average(
             f"q{index}",
             "history",
             dataset.cases[0].query,
-            Reference(category, "SECRET-GOLD", ("s1",)),
+            Reference(category, f"SECRET-GOLD-{category}", ("s1",)),
         )
         for index, category in enumerate((*categories, categories[0]))
     )
@@ -418,18 +420,17 @@ def test_longmemeval_report_requires_three_groups_and_macro_average(
     publishable = all_backends and source_status == "verified"
 
     api = FakeEvalApi(fail_recall=False)
-    judge_calls = 0
+    # 并发裁判的请求顺序不固定，按题型标记匹配两道正确答案。
+    correct = f"SECRET-GOLD-{categories[0]}".encode()
 
     def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal judge_calls
         response = api.handle(request)
         if request.url.port != 8002:
             return response
         body = response.json()
         body["choices"][0]["message"]["content"] = (
-            "yes" if judge_calls % len(cases) in {0, len(cases) - 1} else "no"
+            "yes" if correct in request.content else "no"
         )
-        judge_calls += 1
         return httpx.Response(200, json=body)
 
     reader = reader_for(config)

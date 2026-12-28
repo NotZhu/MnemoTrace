@@ -6709,6 +6709,7 @@ export interface operations {
         parameters: {
             query?: {
                 include_sensitive?: boolean;
+                calendar_only?: boolean;
                 tz?: string;
             };
             header?: never;
@@ -6968,6 +6969,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 cursor?: string | null;
+                calendar_only?: boolean;
                 include_sensitive?: boolean;
                 prev_cursor?: string | null;
                 since?: string | null;

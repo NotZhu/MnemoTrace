@@ -5,9 +5,12 @@ import { GlobalErrorBanner } from './GlobalErrorBanner'
 import { readSidebarCollapsed, Sidebar, writeSidebarCollapsed } from './Sidebar'
 import { Topbar } from './Topbar'
 import { Toaster } from './Toast'
+import { useCurrentSpace } from '../hooks/queries'
+import { ErrorState, Spinner } from './ui'
 import { useAuth } from '../store/auth'
 
 export default function Layout() {
+  const space = useCurrentSpace()
   const epoch = useAuth((s) => s.epoch)
   const { pathname } = useLocation()
   const [navOpen, setNavOpen] = useState(false)
@@ -59,7 +62,9 @@ export default function Layout() {
             : `mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-6 sm:px-6 sm:py-8 lg:px-8 ${isViewportLocked ? 'min-h-0' : ''}`}>
             {showGlobalError && <GlobalErrorBanner />}
             {/* 保留页面的独立错误与草稿；顶部提示不替代卡片内的失败反馈。 */}
-            <Outlet key={epoch} />
+            {space.data ? <Outlet key={epoch} context={space.data.timezone} />
+              : space.error ? <ErrorState message={space.error.message} onRetry={() => void space.refetch()} />
+              : <Spinner fullArea />}
           </main>
         </div>
       </div>

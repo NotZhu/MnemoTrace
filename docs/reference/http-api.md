@@ -275,7 +275,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `historical_fact_count` | 截至请求时点已结束有效期的事实，沿用 `state=history`。 |
 | `session_count` | 已登记的会话，包括尚无原文的会话。 |
 | `message_count` | 已保存的会话原文条数。 |
-| `daily_fact_counts` | 按写入时间 `created_at` 的 UTC 自然日统计事实数量，键为 `YYYY-MM-DD`，省略没有记录的日期。 |
+| `daily_fact_counts` | 按写入时间 `created_at` 的空间当地自然日统计事实数量，键为 `YYYY-MM-DD`，省略没有记录的日期。 |
 | `label_counts` | 按标签名统计事实数量。多标签事实分别计入每个标签，计数之和可能超过事实总数。 |
 
 事实计数沿用事实列表的默认可见范围，排除敏感事实。按日和按标签统计使用 `state=all`，包含尚未生效的事实。删除事实后，相应计数随之减少。空间不存在或不可访问时返回 `404 space_not_found`。
@@ -362,9 +362,11 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 开启后，`source_messages` 按事实排名和引用顺序返回去重的完整消息，字段与单条原文接口一致。放不下的消息跳过，后续较短消息仍可返回。超出数量或字符上限、来源已缺失时 `source_messages_truncated` 为真。关闭时分别为 `null` 和 `false`，开启但无可用原文时返回空数组。
 
+在线问答向模型提供原文时，按空间时区标注发言时间 `sent_at`。缺少发言时间时，将系统收录时间标为 `received_at`，并提示模型不能依据它推断原文中相对日期的含义。该标签只用于模型输入，HTTP 原文仍返回 `sent_at` 和 `created_at`。
+
 **原文可见性**　原文按当前账号和空间权限读取。`include_sensitive` 只筛选事实，整条消息可能还包含已过期的信息或敏感内容。仅在允许接收原文时开启，调用问答前还应确认允许向配置的回答模型发送原文。
 
-事实、召回证据和审计中的业务时间与日程子字段使用 `{"value":"2026-10-01T00:00:00Z","precision":"MONTH"}` 或 `null`。精度为 YEAR、MONTH、WEEK、DAY、HOUR、MINUTE 或 SECOND。按空间时区解释单位起点，展示时保留精度。业务截止与执行结束均不含终点。
+HTTP（含 SSE）统一用 UTC 整秒表示业务时间，系统时间保留亚秒精度。事实、召回证据和审计中的业务时间与日程子字段使用 `{"value":"2026-10-01T00:00:00Z","precision":"MONTH"}` 或 `null`。精度为 YEAR、MONTH、WEEK、DAY、HOUR、MINUTE 或 SECOND。按空间时区解释单位起点，展示时保留精度。业务截止与执行结束均不含终点。
 
 召回证据字段
 
@@ -431,9 +433,11 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 
 `GET /v1/spaces/{space_id}/timeline` 的主轴只包含有明确发生时间（`valid_at`）且没有可见当前截止归因的事实，按 `valid_at` 倒序稳定分页。每条记录的 `superseded` 包含沿当前截止归因追溯的全部可见旧事实。`include_sensitive` 默认为 `false`，此时替换链在敏感节点处断开，有发生时间的可见旧事实可回到主轴。
 
+`/timeline` 和 `/timeline/months` 均接受 `calendar_only`（默认 `false`）。传 `true` 时在分页与月份聚合前仅保留日、小时、分钟或秒精度的主事实，替换链仍可含年、月、周精度。计划按成立时间 `valid_at` 定位，执行区间与期限只作补充。控制台按空间时区传入 `tz` 并换算月界。
+
 可选的 RFC 3339 参数 `since`（含）和 `before`（不含）限制主事实的发生时间，不裁剪替换链。同时提供时须满足 `since < before`。例如按上海时间读取 2026 年 12 月，可传 `since=2026-11-30T16:00:00Z` 和 `before=2026-12-31T16:00:00Z`。
 
-将响应的 `next_cursor` 作为 `cursor` 加载更早页，将 `prev_cursor` 作为 `prev_cursor` 加载更新页。两者互斥，无对应方向记录时该游标为 `null`。续页须保留原 `since`、`before` 和 `include_sensitive`，可调整 `limit`。筛选条件绑定到游标，避免翻页越界，参见 [AIP-158](https://google.aip.dev/158)。
+将响应的 `next_cursor` 作为 `cursor` 加载更早页，将 `prev_cursor` 作为 `prev_cursor` 加载更新页。两者互斥，无对应方向记录时该游标为 `null`。续页须保留原 `since`、`before`、`calendar_only` 和 `include_sensitive`，可调整 `limit`。筛选条件绑定到游标，避免翻页越界，参见 [AIP-158](https://google.aip.dev/158)。
 
 `GET /v1/spaces/{space_id}/timeline/months` 接受 `include_sensitive`（默认 `false`）和 `tz`（IANA 时区名，默认 `UTC`），返回倒序去重的自然月，例如 `{"months":["2026-12","2026-10"]}`。月份索引单独读取，避免每次续页都对整个空间做月份聚合。
 

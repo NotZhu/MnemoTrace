@@ -176,7 +176,7 @@ def test_validate_exported_copy(
     )
     assert "mnemotrace_owner_id" not in manifest
     assert "data_dir" not in manifest["config"]
-    assert manifest["protocol_version"] == "mnemotrace-eval-1"
+    assert manifest["protocol_version"] == "mnemotrace-eval-3"
     assert manifest["config"]["history_concurrency"] == 1
     assert manifest["config"]["answer_score_concurrency"] == 2
     assert manifest["config"]["answer_score_queue_capacity"] == 10
@@ -220,7 +220,7 @@ def test_validate_rejects_invalid_bundle_files(
         manifest["config"]["mnemotrace"]["max_source_chars"] = 8000
         path.write_text(json.dumps(manifest), encoding="utf-8")
         _refresh_digest(published_bundle, "manifest.json", records=1)
-        message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1"
+        message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-3"
     else:
         path = published_bundle / "report.json"
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -241,6 +241,8 @@ def test_validate_rejects_invalid_bundle_files(
         ("out_of_order", "逐题记录重复或顺序错误"),
         ("altered_source", "阶段记录无效"),
         ("wrong_sources", "原文或回答上下文"),
+        ("invalid_rank", "装入候选的排名越界或顺序错误"),
+        ("missing_rank", "回答上下文与装入候选不一致"),
         ("wrong_verdict", "评分与原始输出不一致"),
     ],
 )
@@ -257,6 +259,11 @@ def test_validate_checks_results_even_with_valid_digest(
     elif change == "altered_source":
         row = next(row for row in rows if row["backend"] == "mnemotrace")
         row["retrieve"]["payload"]["source_messages"][0]["content"] = "tampered"
+    elif change in {"invalid_rank", "missing_rank"}:
+        row = next(row for row in rows if row["backend"] == "bm25")
+        row["answer"]["payload"]["used_candidate_ranks"] = (
+            [0] if change == "invalid_rank" else []
+        )
     elif change == "wrong_sources":
         row = next(row for row in rows if row["backend"] == "mnemotrace")
         row["answer"]["payload"]["used_source_ids"] = []

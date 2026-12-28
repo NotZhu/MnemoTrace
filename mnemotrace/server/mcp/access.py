@@ -34,6 +34,7 @@ class AuthorizedMcpRequest:
     operations: OperationAccess
     tools: frozenset[str]
     instructions: str | None
+    timezone: str
 
 
 class McpAccess:
@@ -121,4 +122,5 @@ class McpAccess:
             await operation_access(request),
             allowed,
             space.mcp_instructions,
+            space.timezone,
         )

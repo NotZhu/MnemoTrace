@@ -2,8 +2,9 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import Enum
+from zoneinfo import ZoneInfo
 
 from ..domain.entity import Entity
 from ..domain.enums import ProfileGroup
@@ -18,6 +19,7 @@ from ..ports.inference import (
 )
 from ..ports.storage import SpaceReader
 from .profile_evidence import is_profile_evidence
+from .temporal_text import format_time
 
 MAX_PROFILE_EVIDENCE_PER_GROUP = 512
 _SYSTEM = """Build a concise, accurate, and durable profile from long-term facts
@@ -169,7 +171,10 @@ async def read_visible_profile(
 
 
 async def generate_profile(
-    llm: LLM, evidence: Mapping[ProfileGroup, Sequence[ProfileEvidence]]
+    llm: LLM,
+    evidence: Mapping[ProfileGroup, Sequence[ProfileEvidence]],
+    *,
+    timezone: str,
 ) -> dict[ProfileGroup, tuple[ProfileEntry, ...]]:
     """使用本次完整证据生成对应分组，按组验证事实引用。"""
     for group, facts in evidence.items():
@@ -190,6 +195,13 @@ async def generate_profile(
                 group_list.append(group)
     numbered = tuple(facts_by_id.values())
     number_by_id = {fact.id: number for number, fact in enumerate(numbered, start=1)}
+    zone = ZoneInfo(timezone)
+
+    def timestamp(value: TemporalValue | None) -> dict[str, str] | None:
+        if value is None or (local := format_time(value, zone)) is None:
+            return None
+        return {"value": local, "precision": value.precision.value}
+
     prompt = json.dumps(
         {
             "allowed_fact_numbers": {
@@ -205,9 +217,15 @@ async def generate_profile(
                     "predicate": fact.predicate,
                     "text": fact.text,
                     "kind": fact.kind.value,
-                    "schedule": asdict(fact.schedule) if fact.schedule else None,
-                    "valid_at": asdict(fact.valid_at) if fact.valid_at else None,
-                    "invalid_at": asdict(fact.invalid_at) if fact.invalid_at else None,
+                    "schedule": {
+                        "start": timestamp(fact.schedule.start),
+                        "end": timestamp(fact.schedule.end),
+                        "deadline": timestamp(fact.schedule.deadline),
+                    }
+                    if fact.schedule
+                    else None,
+                    "valid_at": timestamp(fact.valid_at),
+                    "invalid_at": timestamp(fact.invalid_at),
                 }
                 for number, fact in enumerate(numbered, start=1)
             ],

@@ -248,6 +248,7 @@ class PostgresProfileRefresh:
                 conn, reader.space_id, group, reference_time
             )
         return ProfileSnapshot(
+            timezone=reader.space_timezone,
             revisions=pending,
             evidence=evidence,
             erasure_token=await reader.get_erasure_token(),

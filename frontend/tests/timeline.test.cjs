@@ -16,7 +16,7 @@ const apiSource = esbuild.buildSync({
   platform: 'node',
   format: 'cjs',
   write: false,
-  external: ['react', '@tanstack/react-query'],
+  external: ['react-router-dom', 'react', '@tanstack/react-query'],
   define: { 'import.meta.env.VITE_API_BASE': '""' },
 }).outputFiles[0].text
 
@@ -27,7 +27,7 @@ const pageSource = esbuild.buildSync({
   format: 'cjs',
   write: false,
   jsx: 'automatic',
-  external: ['react', 'react/jsx-runtime', '../components/ui', '../components/PageEmptyState', '../hooks/queries', '../store/auth', '../store/timelineView'],
+  external: ['react-router-dom', 'react', 'react/jsx-runtime', '../components/ui', '../components/PageEmptyState', '../hooks/queries', '../store/auth', '../store/timelineView'],
 }).outputFiles[0].text
 
 function makeFact(id, text, overrides = {}) {
@@ -43,6 +43,7 @@ function makeFact(id, text, overrides = {}) {
     relation: null,
     labels: [],
     ...overrides,
+    kind: 'STATE', schedule: null,
     valid_at: overrides.valid_at === null ? null : { value: overrides.valid_at ?? '2026-11-15T10:30:00Z', precision: 'SECOND' },
     invalid_at: overrides.invalid_at ? { value: overrides.invalid_at, precision: 'SECOND' } : null,
   }
@@ -59,6 +60,7 @@ function setupApi() {
     module: mod,
     exports: mod.exports,
     require(name) {
+      if (name === 'react-router-dom') return { useOutletContext: () => 'UTC' }
       if (name === 'react') {
         return {
           ...React,
@@ -208,6 +210,7 @@ function setupPage(listState, viewport = {}, options = {}) {
     ...viewport,
     window: baseWindow,
     require(name) {
+      if (name === 'react-router-dom') return { useOutletContext: () => 'UTC' }
       if (name === 'react') return react
       if (name === '../store/auth') {
         return { useAuth: (selector) => selector({ spaceId: currentSpaceId }) }
@@ -284,7 +287,7 @@ test('时间线接口遵循 /v1/spaces/{space_id}/timeline 契约并拒绝无发
   assert.equal(page.items[0].superseded[0].fact_id, old.fact_id)
   s.respond(async () => Response.json({ months: ['2026-11'] }))
   assert.deepEqual([...await s.api.timelineMonths('Asia/Shanghai')], ['2026-11'])
-  assert.equal(s.requests[1].url, `/v1/spaces/${s.spaceId}/timeline/months?tz=Asia%2FShanghai`)
+  assert.equal(s.requests[1].url, `/v1/spaces/${s.spaceId}/timeline/months?tz=Asia%2FShanghai&calendar_only=true`)
   s.respond(async () => Response.json({ months: ['2026-13'] }))
   await assert.rejects(s.api.timelineMonths('UTC'), { status: 502 })
 
@@ -300,13 +303,14 @@ test('时间线接口遵循 /v1/spaces/{space_id}/timeline 契约并拒绝无发
 test('月查询读取超过 1000 条，所有续页保留本地月份边界，循环游标和取消均中止', async () => {
   const s = setupApi()
   const controller = new AbortController()
-  const query = s.useTimelineMonth(2026, 12, true)
+  const query = s.useTimelineMonth({ year: 2026, month: 12 }, 'Asia/Shanghai')
   const load = () => query.queryFn({ signal: controller.signal })
   let page = 0
   s.respond(async (url) => {
     const params = new URL(url, 'http://test').searchParams
-    assert.equal(params.get('since'), new Date(2026, 11, 1).toISOString())
-    assert.equal(params.get('before'), new Date(2027, 0, 1).toISOString())
+    assert.equal(params.get('calendar_only'), 'true')
+    assert.equal(params.get('since'), '2026-11-30T16:00:00.000Z')
+    assert.equal(params.get('before'), '2026-12-31T16:00:00.000Z')
     assert.equal(params.get('cursor'), page ? String(page) : null)
     const items = Array.from({ length: page === 10 ? 1 : 100 }, (_, i) => ({
       fact: makeFact(String(page * 100 + i + 1).padStart(32, '0'), '记忆', { valid_at: '2026-12-04T12:00:00Z' }),
@@ -464,11 +468,11 @@ test('时间线列表采用 L2 杂志双栏无框排版且不含右侧导航尺'
         evaluated_at: evalAt,
         next_cursor: null,
         items: [
-          { fact: makeFact('a'.repeat(32), '第一条 14:32', { valid_at: '2026-12-13T14:32:08' }), superseded: [] },
-          { fact: makeFact('b'.repeat(32), '同分钟第二条', { valid_at: '2026-12-13T14:32:45' }), superseded: [] },
-          { fact: makeFact('c'.repeat(32), '同日更早时间', { valid_at: '2026-12-13T09:15:20' }), superseded: [] },
-          { fact: makeFact('d'.repeat(32), '同年上月零点', { valid_at: '2026-11-15T00:00:00' }), superseded: [] },
-          { fact: makeFact('e'.repeat(32), '跨年记录', { valid_at: '2025-10-01T08:00:00' }), superseded: [] },
+          { fact: makeFact('a'.repeat(32), '第一条 14:32', { valid_at: '2026-12-13T14:32:08Z' }), superseded: [] },
+          { fact: makeFact('b'.repeat(32), '同分钟第二条', { valid_at: '2026-12-13T14:32:45Z' }), superseded: [] },
+          { fact: makeFact('c'.repeat(32), '同日更早时间', { valid_at: '2026-12-13T09:15:20Z' }), superseded: [] },
+          { fact: makeFact('d'.repeat(32), '同年上月零点', { valid_at: '2026-11-15T00:00:00Z' }), superseded: [] },
+          { fact: makeFact('e'.repeat(32), '跨年记录', { valid_at: '2025-10-01T08:00:00Z' }), superseded: [] },
         ],
       }],
     },
@@ -490,9 +494,9 @@ test('时间线列表采用 L2 杂志双栏无框排版且不含右侧导航尺'
   const dayLists = tree.filter(n => n.type === 'ul' && n.props?.className === 'timeline-l2-list')
   assert.equal(dayLists.length, 3)
 
-  // 右侧 <time> 展示精简时分（00:00:00 留空），气泡保留完整时间戳。
+  // 右侧 <time> 保留秒精度和午夜，气泡保留完整时间戳。
   const times = tree.filter(n => n.type === 'time')
-  assert.deepEqual(times.map(textContent), ['14:32', '14:32', '09:15', '', '08:00'])
+  assert.deepEqual(times.map(textContent), ['14:32:08', '14:32:45', '09:15:20', '00:00:00', '08:00:00'])
   assert.equal(times[0].props['data-tooltip'], '2026/12/13 14:32:08')
   assert.equal(times[1].props['data-tooltip'], '2026/12/13 14:32:45')
   assert.equal(times[3].props['data-tooltip'], '2026/11/15 00:00:00')
@@ -688,9 +692,9 @@ test('跨月跳转取消或成功返回空月时返回月历，后续加载不�
 test('日历视图支持年份切换至一月、点击进入单日视图（DH1-B）以及右上角切换列表视图', () => {
   const evalAt = '2026-12-24T00:00:00Z'
   const items = [
-    { fact: makeFact('a'.repeat(32), '第一条事实', { valid_at: '2026-12-04T11:05:00' }), superseded: [] },
-    { fact: makeFact('b'.repeat(32), '第二条事实', { valid_at: '2026-12-04T16:30:00' }), superseded: [] },
-    { fact: makeFact('c'.repeat(32), '更早记忆', { valid_at: '2026-12-02T09:40:00' }), superseded: [] },
+    { fact: makeFact('a'.repeat(32), '第一条事实', { valid_at: '2026-12-04T11:05:00Z' }), superseded: [] },
+    { fact: makeFact('b'.repeat(32), '第二条事实', { valid_at: '2026-12-04T16:30:00Z' }), superseded: [] },
+    { fact: makeFact('c'.repeat(32), '更早记忆', { valid_at: '2026-12-02T09:40:00Z' }), superseded: [] },
   ]
   const p = setupPage({
     isLoading: false,
@@ -747,7 +751,7 @@ test('日历视图支持年份切换至一月、点击进入单日视图（DH1-B
 
 test('删除事实或清空空间时会使时间线按月缓存失效', async () => {
   const ctx = setupApi()
-  const monthKey = ctx.qk.timelineMonth(2026, 12)
+  const monthKey = ctx.qk.timelineMonth(2026, 12, 'UTC')
   const listKey = ctx.infiniteOptions().queryKey
 
   ctx.queryClient.setQueryData(monthKey, { items: [], evaluated_at: '2026-12-20T00:00:00Z', months: ['2026-12'] })
@@ -764,4 +768,53 @@ test('删除事实或清空空间时会使时间线按月缓存失效', async ()
   ctx.purgeMutationOptions().onSuccess()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(ctx.queryClient.getQueryState(monthKey)?.isInvalidated, true)
+})
+
+const time = (() => {
+  const module = { exports: {} }
+  const code = esbuild.buildSync({
+    stdin: {
+      contents: "export * from './format'; export { monthStart } from './temporal'",
+      resolveDir: path.resolve(__dirname, '../src/lib'),
+    },
+    bundle: true, platform: 'node', format: 'cjs', write: false,
+  }).outputFiles[0].text
+  vm.runInNewContext(code, { module, exports: module.exports })
+  return module.exports
+})()
+
+test('同一空间按原始精度显示计划成立与执行，跨区不补未知日期', () => {
+  const value = '2026-05-31T16:00:00Z'
+  const zone = 'Asia/Shanghai'
+  const stamp = { value, precision: 'DAY' }
+  const plan = { kind: 'PLAN', text: '出差', valid_at: stamp, invalid_at: null,
+    schedule: { start: { value: '2026-06-19T16:00:00Z', precision: 'DAY' }, end: null, deadline: null } }
+  assert.equal(time.evidenceTime(plan, zone), '计划成立 2026/06/01 · 预定执行 2026/06/20')
+  assert.equal(time.formatTemporal(stamp, 'America/New_York'), '2026/05/31')
+  assert.equal(time.formatTemporal(null, zone), '')
+  assert.match(time.timelineText(plan, zone), /预定执行 2026\/06\/20/)
+  const precisions = ['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND']
+  assert.deepEqual(precisions.map(precision => time.formatTemporal({ value, precision }, zone)), [
+    '2026年', '2026/06', '2026-W23', '2026/06/01', '2026/06/01 00时', '2026/06/01 00:00', '2026/06/01 00:00:00',
+  ])
+  assert.equal(time.formatTemporal({ value: '2021-01-01T00:00:00Z', precision: 'WEEK' }, 'UTC'), '2020-W53')
+})
+
+test('日历只接收精确到日或更细的时间，分组日期取空间当地日期', () => {
+  const zone = 'Asia/Shanghai'
+  const value = '2026-05-31T16:00:00Z'
+  assert.equal(time.temporalStamp(null, zone).calendar, null)
+  for (const precision of ['YEAR', 'MONTH', 'WEEK']) {
+    assert.equal(time.temporalStamp({ value, precision }, zone).calendar, null)
+  }
+  for (const precision of ['DAY', 'HOUR', 'MINUTE', 'SECOND']) {
+    const { year, month, day } = time.temporalStamp({ value, precision }, zone).calendar
+    assert.deepEqual([year, month, day], ['2026', '06', '01'])
+  }
+})
+
+test('月界按空间时区独立换算夏令时偏移与跳过的零点', () => {
+  assert.equal(time.monthStart(2026, 3, 'America/New_York'), '2026-03-01T05:00:00.000Z')
+  assert.equal(time.monthStart(2026, 4, 'America/New_York'), '2026-04-01T04:00:00.000Z')
+  assert.equal(time.monthStart(2017, 10, 'America/Asuncion'), '2017-10-01T04:00:00.000Z')
 })

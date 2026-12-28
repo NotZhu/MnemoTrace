@@ -1,6 +1,7 @@
 import type { components, operations } from './generated/openapi'
 
 type Schemas = components['schemas']
+export type SpaceResponse = Schemas['SpaceResponse']
 
 export type AccountResponse = Schemas['AccountResponse']
 export type SessionResponse = Schemas['SessionResponse']
@@ -62,6 +63,7 @@ export type FactListQuery = PageQuery & {
 }
 
 export type TimelineQuery = PageQuery & {
+  calendar_only?: boolean
   include_sensitive?: boolean
   prev_cursor?: string | null
   since?: string | null
@@ -69,6 +71,7 @@ export type TimelineQuery = PageQuery & {
 }
 
 export type TimelineMonthsQuery = {
+  calendar_only?: boolean
   include_sensitive?: boolean
   tz?: string
 }

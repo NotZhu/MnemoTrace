@@ -70,7 +70,13 @@ class FakeEvalApi:
             self.created.append(space_id)
             self.spaces[space_id] = body["name"]
             return httpx.Response(
-                201, json={"space_id": space_id, "name": body["name"]}
+                201,
+                json={
+                    "timezone": "UTC",
+                    "memory_decay": False,
+                    "space_id": space_id,
+                    "name": body["name"],
+                },
             )
         if path == "/v1/spaces":
             if "cursor" not in request.url.params:
@@ -167,7 +173,14 @@ class FakeEvalApi:
             200,
             json={
                 "evidence": [
-                    {"text": "format XLSX", "source_message_ids": [MESSAGE_ID]}
+                    {
+                        "kind": "STATE",
+                        "schedule": None,
+                        "valid_at": None,
+                        "invalid_at": None,
+                        "text": "format XLSX",
+                        "source_message_ids": [MESSAGE_ID],
+                    }
                 ],
                 "source_messages": sources,
                 "source_messages_truncated": False,

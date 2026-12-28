@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from filelock import FileLock
 from pydantic import (
+    AwareDatetime,
     Field,
     JsonValue,
     StrictBool,
@@ -49,6 +50,7 @@ class PublicManifest(Record):
     """固定一次运行使用的数据、代码和预期对照。"""
 
     id: str
+    started_at: AwareDatetime
     protocol_version: str
     config: PublicConfig
     dataset: Release

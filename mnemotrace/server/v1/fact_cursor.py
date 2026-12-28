@@ -53,6 +53,7 @@ class TimelineListScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     space_id: NonblankText
+    calendar_only: bool
     include_sensitive: bool
     since: UtcDatetime | None
     before: UtcDatetime | None

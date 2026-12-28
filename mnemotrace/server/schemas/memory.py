@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Annotated, Self, TypedDict
+from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -19,7 +20,7 @@ from ...domain.enums import Role, Source
 from ...domain.fact import Fact
 from ...domain.message import Message
 from ...domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
-from ...domain.time import optional_utc_datetime, utc_datetime
+from ...domain.time import local_datetime, optional_utc_datetime, utc_datetime
 from ...domain.values import KNOWN_LABELS, Label
 from .common import SessionKey
 
@@ -70,12 +71,19 @@ class TemporalResponse(BaseModel):
     precision: TimePrecision
 
     @classmethod
-    def from_time(cls, time: TemporalValue) -> Self:
-        return cls(value=utc_datetime(time.value), precision=time.precision)
+    def from_time(cls, time: TemporalValue, zone: ZoneInfo | None = None) -> Self:
+        local = local_datetime(time.value, timezone=zone) if zone else None
+        # RFC 3339 不支持秒级历史偏移，越界或不可表示时保留 UTC 时刻。
+        offset = local.utcoffset() if local else None
+        if offset is not None and offset.total_seconds() % 60:
+            local = None
+        return cls(value=local or utc_datetime(time.value), precision=time.precision)
 
 
-def temporal_response(time: TemporalValue | None) -> TemporalResponse | None:
-    return TemporalResponse.from_time(time) if time is not None else None
+def temporal_response(
+    time: TemporalValue | None, zone: ZoneInfo | None = None
+) -> TemporalResponse | None:
+    return TemporalResponse.from_time(time, zone) if time is not None else None
 
 
 class ScheduleResponse(BaseModel):
@@ -84,13 +92,15 @@ class ScheduleResponse(BaseModel):
     deadline: TemporalResponse | None
 
 
-def schedule_response(schedule: Schedule | None) -> ScheduleResponse | None:
+def schedule_response(
+    schedule: Schedule | None, zone: ZoneInfo | None = None
+) -> ScheduleResponse | None:
     if schedule is None:
         return None
     return ScheduleResponse(
-        start=temporal_response(schedule.start),
-        end=temporal_response(schedule.end),
-        deadline=temporal_response(schedule.deadline),
+        start=temporal_response(schedule.start, zone),
+        end=temporal_response(schedule.end, zone),
+        deadline=temporal_response(schedule.deadline, zone),
     )
 
 
@@ -118,14 +128,16 @@ class _EvidenceFields(TypedDict):
     relation: RelationResponse | None
 
 
-def _evidence_fields(evidence: RecallEvidence) -> _EvidenceFields:
+def _evidence_fields(
+    evidence: RecallEvidence, zone: ZoneInfo | None
+) -> _EvidenceFields:
     return {
         "fact_id": evidence.fact_id.value,
         "text": evidence.text,
         "kind": evidence.kind,
-        "schedule": schedule_response(evidence.schedule),
-        "valid_at": temporal_response(evidence.valid_at),
-        "invalid_at": temporal_response(evidence.invalid_at),
+        "schedule": schedule_response(evidence.schedule, zone),
+        "valid_at": temporal_response(evidence.valid_at, zone),
+        "invalid_at": temporal_response(evidence.invalid_at, zone),
         "source_message_ids": [item.value for item in evidence.source_message_ids],
         "relation": (
             RelationResponse.from_relation(evidence.relation)
@@ -192,11 +204,13 @@ class RecallResponse(BaseModel):
     source_messages_truncated: bool
 
     @classmethod
-    def from_result(cls, result: RecallResult) -> Self:
+    def from_result(cls, result: RecallResult, *, timezone: str | None = None) -> Self:
         """按核心给出的顺序生成 HTTP 证据。"""
+        zone = ZoneInfo(timezone) if timezone else None
         return cls(
             evidence=[
-                EvidenceResponse(**_evidence_fields(item)) for item in result.evidence
+                EvidenceResponse(**_evidence_fields(item, zone))
+                for item in result.evidence
             ],
             degraded_reasons=list(result.degraded_reasons),
             rerank_applied=result.rerank_applied,
@@ -220,10 +234,12 @@ class FactResponse(EvidenceResponse):
     labels: list[str]
 
     @classmethod
-    def from_fact(cls, fact: Fact) -> Self:
+    def from_fact(cls, fact: Fact, *, timezone: str | None = None) -> Self:
         """将存储事实转换为公开详情。"""
         return cls(
-            **_evidence_fields(RecallEvidence.from_fact(fact)),
+            **_evidence_fields(
+                RecallEvidence.from_fact(fact), ZoneInfo(timezone) if timezone else None
+            ),
             created_at=utc_datetime(fact.created_at),
             expired_at=optional_utc_datetime(fact.expired_at),
             sensitive=fact.sensitive,

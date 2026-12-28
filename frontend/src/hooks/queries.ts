@@ -27,6 +27,7 @@ import {
   type SpacePatch,
   type TimelineEntry,
 } from '../lib/api'
+import { monthStart } from '../lib/temporal'
 import type { Category } from '../types'
 import { copy as t } from '../lib/copy'
 import { currentSession, isCurrentSession, useAuth, type AuthSession } from '../store/auth'
@@ -42,7 +43,7 @@ export const qk = {
   factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
   timelineRoot: () => ['timeline', ns()] as const,
   timelineMonths: (tz: string) => ['timeline', ns(), 'months', { tz, include_sensitive: false }] as const,
-  timelineMonth: (year: number, month: number) => ['timeline', ns(), 'month', browserTimeZone(), year, month] as const,
+  timelineMonth: (year: number | undefined, month: number | undefined, tz: string) => ['timeline', ns(), 'month', tz, year, month] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
   profile: () => ['profile', ns()] as const,
@@ -117,14 +118,6 @@ function repeatsTimelineCursor(
   })
 }
 
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    return 'UTC'
-  }
-}
-
 export function useTimeline(enabled = true) {
   const spaceId = useAuth((s) => s.spaceId)
   const query = useInfiniteQuery({
@@ -164,9 +157,8 @@ export function useTimeline(enabled = true) {
   return { ...query, paginationError }
 }
 
-export function useTimelineMonths(enabled: boolean) {
+export function useTimelineMonths(enabled: boolean, tz: string) {
   const spaceId = useAuth((s) => s.spaceId)
-  const tz = browserTimeZone()
   return useQuery({
     queryKey: qk.timelineMonths(tz),
     enabled: enabled && !!spaceId,
@@ -176,24 +168,26 @@ export function useTimelineMonths(enabled: boolean) {
   })
 }
 
-export function useTimelineMonth(year: number, month: number, enabled: boolean) {
+export function useTimelineMonth(active: { year: number; month: number } | null, tz: string) {
   const spaceId = useAuth((s) => s.spaceId)
   return useQuery({
-    queryKey: qk.timelineMonth(year, month),
-    enabled: enabled && !!spaceId,
+    queryKey: qk.timelineMonth(active?.year, active?.month, tz),
+    enabled: !!active && !!spaceId,
     staleTime: 30_000,
     retry: false,
     queryFn: async ({ signal }) => {
+      if (!active) throw new Error('未选择时间线月份')
+      const { year, month } = active
       // 分别取本地月初，跨夏令时的月份也能覆盖完整自然月。
-      const since = new Date(year, month - 1, 1).toISOString()
-      const before = new Date(year, month, 1).toISOString()
+      const since = monthStart(year, month, tz)
+      const before = monthStart(year, month + 1, tz)
       const items: TimelineEntry[] = []
       const seen = new Set<string>()
       let cursor: string | null = null
       let evaluatedAt: string | undefined
       do {
         signal.throwIfAborted()
-        const page = await api.timeline({ since, before, cursor, limit: 100 }, signal)
+        const page = await api.timeline({ calendar_only: true, since, before, cursor, limit: 100 }, signal)
         evaluatedAt ??= page.evaluated_at
         items.push(...page.items)
         cursor = page.next_cursor

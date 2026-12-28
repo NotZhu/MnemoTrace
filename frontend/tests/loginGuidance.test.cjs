@@ -103,7 +103,7 @@ function setup(state = 'ready') {
       }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
       if (name === '../hooks/queries') return {
-        useHealth: () => health, useSpaces: moduleData.exports.useSpaces,
+        useCurrentSpace: () => ({ data: { timezone: 'UTC' } }), useHealth: () => health, useSpaces: moduleData.exports.useSpaces,
         get qk() { return moduleData.exports.qk },
       }
       if (name === 'react-router-dom') return { Outlet, useLocation: () => ({ pathname: '/' }), useMatch: () => null }
@@ -302,9 +302,9 @@ test('空间下拉框从接口分页读取，按名称和创建时间展示并�
   await s.submit()
   const earlier = '2026-01-01T00:00:00Z'
   const later = '2026-01-02T00:00:00Z'
-  const existing = { space_id: DEFAULT_SPACE_ID, name: '北京', created_at: later }
-  const other = { space_id: 'a'.repeat(32), name: '北京', created_at: earlier }
-  const last = { space_id: 'b'.repeat(32), name: '上海', created_at: earlier }
+  const existing = { timezone: 'UTC', space_id: DEFAULT_SPACE_ID, name: '北京', created_at: later }
+  const other = { timezone: 'UTC', space_id: 'a'.repeat(32), name: '北京', created_at: earlier }
+  const last = { timezone: 'UTC', space_id: 'b'.repeat(32), name: '上海', created_at: earlier }
   s.respond(async url => url === '/v1/spaces'
     ? Response.json({ items: [existing, last], next_cursor: 'page_2' })
     : Response.json({ items: [other], next_cursor: null }))
@@ -331,7 +331,7 @@ test('空间新建表单在菜单点击新建后打开，失败保留名称，�
   s.fillKey('synthetic-key')
   await s.submit()
   const key = ['spaces', account.owner_id, account.console_session_id]
-  const original = [{ space_id: DEFAULT_SPACE_ID, name: 'default' }]
+  const original = [{ timezone: 'UTC', space_id: DEFAULT_SPACE_ID, name: 'default' }]
   s.queryClient.setQueryData(key, original)
   s.setSpaces({ data: original })
   s.picker().props.onClick()
@@ -351,7 +351,7 @@ test('空间新建表单在菜单点击新建后打开，失败保留名称，�
 
   const spaceId = 'a'.repeat(32)
   const created = {
-    space_id: spaceId, name: '另一个空间', created_at: '2026-06-01T09:00:00Z',
+    timezone: 'UTC', space_id: spaceId, name: '另一个空间', created_at: '2026-06-01T09:00:00Z',
     memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
   }
   let finishOldList
@@ -382,7 +382,7 @@ test('空间分页返回无效的创建时间时报告错误', async () => {
   s.fillKey('synthetic-key')
   await s.submit()
   s.respond(async () => Response.json({
-    items: [{ space_id: 'a'.repeat(32), name: '测试空间', created_at: 'invalid' }], next_cursor: null,
+    items: [{ timezone: 'UTC', space_id: 'a'.repeat(32), name: '测试空间', created_at: 'invalid' }], next_cursor: null,
   }))
   await assert.rejects(s.loadSpaces(), { status: 502 })
 })

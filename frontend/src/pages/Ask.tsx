@@ -1,3 +1,4 @@
+import { useOutletContext } from 'react-router-dom'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   AlertCircle,
@@ -16,7 +17,7 @@ import type {
   RecallResponse,
 } from '../lib/api'
 import { copy as t } from '../lib/copy'
-import { formatDateTime, formatSourceLoadError } from '../lib/format'
+import { evidenceTime, formatDateTime, formatSourceLoadError } from '../lib/format'
 import { useAuth } from '../store/auth'
 import { useSpacePreference } from '../store/preferences'
 
@@ -33,6 +34,7 @@ interface CompletedTurn {
 const SCROLL_BOTTOM_THRESHOLD_PX = 48
 
 export default function Ask() {
+  const zone = useOutletContext<string>()
   const spaceId = useAuth((s) => s.spaceId)
   const answerStream = useAnswerStream()
 
@@ -277,7 +279,7 @@ export default function Ask() {
                         {t.ask.messageRoles[message.role]}
                       </span>
                       <time className="shrink-0 tabular-nums">
-                        {formatDateTime(message.sent_at ?? message.created_at)}
+                        {!message.sent_at && '接收于 '}{formatDateTime(message.sent_at ?? message.created_at, zone)}
                       </time>
                     </div>
                     <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-foreground">
@@ -321,6 +323,7 @@ function AskTurn({
   onToggleSrc: (next: boolean) => void
   onSelectSource: (item: RecallEvidence) => void
 }) {
+  const zone = useOutletContext<string>()
   const evidenceItems = turn.recallResult?.evidence ?? []
   const sourceMsgItems = turn.recallResult?.source_messages ?? []
   const hasAnswerText = Boolean(turn.answer) || turn.streaming
@@ -422,17 +425,15 @@ function AskTurn({
                 {isRefOpen && (
                   <ol className="ask-ref-list">
                     {evidenceItems.map((item) => {
-                      const validAt = formatDateTime(item.valid_at?.value)
-                      const invalidAt = formatDateTime(item.invalid_at?.value)
+                      const timing = evidenceTime(item, zone)
                       const hasSources = item.source_message_ids.length > 0
                       const rowBody = (
                         <>
                           <div className="min-w-0 flex-1 break-words">
                             <p className="ask-ref-text text-[13px] leading-[1.62]">{item.text}</p>
-                            {(validAt || invalidAt || item.relation?.predicate) && (
+                            {(timing || item.relation?.predicate) && (
                               <div className="ask-ref-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                                {validAt && <time className="tabular-nums">{validAt}</time>}
-                                {invalidAt && <time className="tabular-nums">· {t.ask.invalidAt(invalidAt)}</time>}
+                                {timing && <span className="tabular-nums">{timing}</span>}
                                 {item.relation?.predicate && (
                                   <span className="font-mono text-[11px]">
                                     {item.relation.predicate}
@@ -495,7 +496,7 @@ function AskTurn({
                 {isSrcOpen && (
                   <ol className="flex flex-col gap-2.5 border-t border-line/40 px-[18px] py-3.5">
                     {sourceMsgItems.map((message) => {
-                      const stamp = formatDateTime(message.sent_at ?? message.created_at)
+                      const stamp = formatDateTime(message.sent_at ?? message.created_at, zone)
                       return (
                         <li
                           key={message.message_id}
@@ -503,7 +504,7 @@ function AskTurn({
                         >
                           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-ghost">
                             <span className="font-medium text-foreground">{t.ask.messageRoles[message.role]}</span>
-                            {stamp && <time className="tabular-nums">{stamp}</time>}
+                            {stamp && <time className="tabular-nums">{!message.sent_at && '接收于 '}{stamp}</time>}
                           </div>
                           <p className="ask-ref-text whitespace-pre-wrap break-words">{message.content}</p>
                         </li>

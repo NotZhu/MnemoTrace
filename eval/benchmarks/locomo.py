@@ -99,6 +99,8 @@ def parse(path: Path) -> DatasetContents:
     cases = []
     for row in rows:
         sessions = _locomo_sessions(row)
+        if not sessions:
+            raise ValueError("LoCoMo 缺少会话，无法确定查询时间")
         histories[row.sample_id] = sessions
         turn_ids = {turn.id for session in sessions for turn in session.turns}
         for index, qa in enumerate(row.qa):
@@ -109,7 +111,7 @@ def parse(path: Path) -> DatasetContents:
                 Case(
                     f"{row.sample_id}:{index:04d}",
                     row.sample_id,
-                    Query(qa.question),
+                    Query(qa.question, sessions[-1].event_time),
                     Reference(
                         _CATEGORIES[qa.category],
                         qa.answer or "",

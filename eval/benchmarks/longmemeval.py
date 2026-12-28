@@ -9,10 +9,8 @@ from statistics import fmean
 from pydantic import JsonValue, TypeAdapter
 
 from ..contracts import (
-    EVIDENCE_SEPARATOR,
     Case,
     ContextEvidence,
-    EvaluationError,
     Evidence,
     Query,
     Reference,
@@ -132,38 +130,22 @@ def retrieval_metrics(
     return scores
 
 
-def context_evidence(
-    case: Case, retrieved: Retrieval, context: str, full: bool
-) -> ContextEvidence | None:
+def context_evidence(case: Case, retrieved: Retrieval) -> ContextEvidence | None:
     """核对回答实际使用的文本覆盖了哪些原始会话。"""
     if not (case.reference.has_retrieval_labels and retrieved.sources_mappable):
         return None
     gold = set(case.reference.evidence)
 
-    packed = EVIDENCE_SEPARATOR.join(item.text for item in retrieved.evidence)
-    if not packed.startswith(context) or (full and context != packed):
-        raise EvaluationError("回答上下文与原始候选顺序不一致")
-
-    covered: set[str] = set()
-    partial: set[str] = set()
-    start = 0
-    limit = len(context)
-    for item in retrieved.evidence:
-        if start >= limit:
-            break
-        end = start + len(item.text)
-        if end > limit:
-            # 部分候选可能只保留了会话开头，无法确认与问题相关的内容仍在。
-            if context[start:limit].strip():
-                partial = gold.intersection(item.session_ids)
-            break
-        if item.text.strip():
-            covered.update(gold.intersection(item.session_ids))
-        start = end + len(EVIDENCE_SEPARATOR)
+    covered = {
+        sid
+        for item in retrieved.evidence
+        if item.text.strip()
+        for sid in item.session_ids
+        if sid in gold
+    }
     return ContextEvidence(
         gold_session_count=len(gold),
         covered_session_ids=tuple(sorted(covered)),
-        partial_session_ids=tuple(sorted(partial - covered)),
     )
 
 
@@ -192,11 +174,6 @@ def summarize_context_evidence(
         if complete
         else None,
         "mean_gold_session_coverage": fmean(fractions) if complete else None,
-        "partially_covered_questions": sum(
-            bool(item.partial_session_ids) for item in coverage
-        )
-        if complete
-        else None,
     }
 
 

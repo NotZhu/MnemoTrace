@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import pairwise
 from math import ceil
 from statistics import fmean
 from typing import Protocol
@@ -14,11 +15,13 @@ from ..benchmarks.registry import benchmark_definition
 from ..benchmarks.scoring import score_answer
 from ..config import ALL_BACKENDS, ModelSettings, PublicConfig
 from ..contracts import (
+    EVIDENCE_SEPARATOR,
     Answer,
     Benchmark,
     Case,
     ContextEvidence,
     EvaluationError,
+    Evidence,
     ModelCall,
     Retrieval,
     Score,
@@ -173,6 +176,7 @@ def build_report(source: ReportSource) -> dict[str, object]:
     )
     result: dict[str, object] = {
         "run_id": manifest.id,
+        "started_at": manifest.started_at.isoformat(),
         "benchmark": benchmark,
         "dataset_revision": manifest.dataset.revision,
         "dataset_questions": manifest.dataset.question_count,
@@ -309,6 +313,54 @@ def _recompute_questions(
         errors.append(f"出现 {unexpected} 条未声明的阶段记录")
 
 
+def _rebuild_answer_context(
+    case: Case,
+    retrieved: Retrieval,
+    answer: Answer,
+    reader: Reader | None,
+    config: PublicConfig,
+    *,
+    full_context: bool,
+) -> tuple[Evidence, ...] | str:
+    """按冻结排名重建实际装入的证据，校验失败时返回报告错误描述。"""
+    # 排名只使用原始候选，覆盖率另按实际装入的来源重建。
+    ranks = answer.used_candidate_ranks
+    candidates = retrieved.evidence
+    if any(rank < 1 or rank > len(candidates) for rank in ranks) or any(
+        left >= right for left, right in pairwise(ranks)
+    ):
+        return "装入候选的排名越界或顺序错误"
+    if full_context and len(ranks) != len(candidates):
+        return "全文组缺少候选"
+    selected = tuple(candidates[rank - 1] for rank in ranks)
+    if reader is not None:
+        assert config.mnemotrace is not None
+        verify_sources(retrieved, config.mnemotrace)
+        packed = reader.pack(retrieved, full=False)
+        if (
+            packed.candidate_ranks != ranks
+            or packed.text != answer.context
+            or packed.source_ids != answer.used_source_ids
+            or packed.source_tokens != answer.source_tokens
+            or packed.sources_truncated != answer.sources_truncated
+            or reader.token_count(packed.text) != answer.context_tokens
+            or reader.prompt(case.query, packed.text) != answer.prompt
+        ):
+            return "原文或回答上下文与冻结记录不一致"
+        selected += packed.source_messages
+    elif (
+        retrieved.source_messages
+        or retrieved.source_messages_truncated
+        or answer.used_source_ids
+        or answer.source_tokens
+        or answer.sources_truncated
+    ):
+        return "未启用原文的对照组含有补充原文"
+    if EVIDENCE_SEPARATOR.join(item.text for item in selected) != answer.context:
+        return "回答上下文与装入候选不一致"
+    return selected
+
+
 def _recompute_question(
     benchmark: Benchmark,
     definition: BenchmarkDefinition,
@@ -340,32 +392,16 @@ def _recompute_question(
     group.latency_seconds["query_to_answer"].append(
         retrieval_record.seconds + answer_record.seconds
     )
-    # 排名只使用原始候选，覆盖率另按实际装入的来源重建。
-    context_retrieval = retrieved
-    if reader is not None:
-        assert config.mnemotrace is not None
-        verify_sources(retrieved, config.mnemotrace)
-        packed = reader.pack(retrieved, full=False)
-        if (
-            packed.text != answer.context
-            or packed.ids != answer.used_source_ids
-            or packed.source_tokens != answer.source_tokens
-            or packed.truncated != answer.sources_truncated
-            or reader.token_count(packed.text) != answer.context_tokens
-            or reader.prompt(case.query, packed.text) != answer.prompt
-        ):
-            return "原文或回答上下文与冻结记录不一致"
-        context_retrieval = retrieved.model_copy(
-            update={"evidence": retrieved.evidence + packed.sources}
-        )
-    elif (
-        retrieved.source_messages
-        or retrieved.source_messages_truncated
-        or answer.used_source_ids
-        or answer.source_tokens
-        or answer.sources_truncated
-    ):
-        return "未启用原文的对照组含有补充原文"
+    context_evidence = _rebuild_answer_context(
+        case,
+        retrieved,
+        answer,
+        reader,
+        config,
+        full_context=result.backend == "full-context",
+    )
+    if isinstance(context_evidence, str):
+        return context_evidence
     group.source_tokens.append(answer.source_tokens)
     group.source_messages_used += len(answer.used_source_ids)
     group.sources_truncated += int(answer.sources_truncated)
@@ -383,7 +419,7 @@ def _recompute_question(
     group.categories[reference.category].append(score.correct)
     if definition.context_evidence is not None:
         coverage = definition.context_evidence(
-            case, context_retrieval, answer.context, result.backend == "full-context"
+            case, retrieved.model_copy(update={"evidence": context_evidence})
         )
         if coverage is not None:
             group.context_evidence.append(coverage)

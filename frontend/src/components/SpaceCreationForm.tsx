@@ -11,11 +11,13 @@ export function SpaceCreationForm({ onCreated, onBack }: {
   onCreated: (spaceId: string) => void
   onBack: () => void
 }) {
+  const timezoneId = useId()
+  const [timezone, setTimezone] = useState('')
   const nameId = useId()
   const [name, setName] = useState('')
   const submitting = useRef(false)
   const qc = useQueryClient()
-  const create = useMutation({ mutationFn: api.createSpace })
+  const create = useMutation({ mutationFn: (value: string) => api.createSpace(value, timezone.trim() || undefined) })
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -62,6 +64,12 @@ export function SpaceCreationForm({ onCreated, onBack }: {
           disabled={create.isPending}
           onChange={(event) => setName(event.target.value)}
         />
+      </div>
+      <div className="space-y-1.5">
+        <label className="block text-xs text-ghost" htmlFor={timezoneId}>空间时区（可选，创建后不可更改）</label>
+        <input id={timezoneId} value={timezone} onChange={event => setTimezone(event.target.value)}
+          disabled={create.isPending} placeholder="留空使用部署默认值，如 Asia/Shanghai"
+          className="h-9 w-full rounded-[10px] border border-line/55 bg-ink-700/75 px-3 text-[13px]" />
       </div>
       {create.isError && <p role="alert" className="text-xs text-brand-rose">{create.error.message}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">

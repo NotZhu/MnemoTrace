@@ -112,7 +112,7 @@ test('空间设置在一次提交期间拒绝重复请求，失败后核对持�
       s.login(spaceA)
       const key = ['space', spaceA]
       const original = {
-        space_id: spaceA, name: '合成空间', created_at: '2026-12-05T08:00:00Z',
+        timezone: 'UTC', space_id: spaceA, name: '合成空间', created_at: '2026-12-05T08:00:00Z',
         memory_decay: false, profile_auto_refresh: false, session_summary_enabled: false,
       }
       const persisted = { ...original, memory_decay: committed }
@@ -576,7 +576,7 @@ test('同一会话切换空间保留账号级 spaces 列表缓存，退出登录
     s.login(spaceA)
     const { ownerId, consoleSessionId } = s.useAuth.getState()
     const spacesKey = ['spaces', ownerId, consoleSessionId]
-    s.queryClient.setQueryData(spacesKey, [{ space_id: spaceA, name: 'default' }, { space_id: spaceB, name: 'second' }])
+    s.queryClient.setQueryData(spacesKey, [{ timezone: 'UTC', space_id: spaceA, name: 'default' }, { timezone: 'UTC', space_id: spaceB, name: 'second' }])
     s.queryClient.setQueryData(keyFor(spaceA), { user: spaceA })
 
     s.useAuth.getState().selectSpace(spaceB)

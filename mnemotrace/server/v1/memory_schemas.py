@@ -180,6 +180,7 @@ class FactPage(BaseModel):
 class TimelineQueryParams(PageQuery):
     """按事件发生时间倒序分页读取时间线，支持双向续页与按时间点跳转。"""
 
+    calendar_only: bool = False
     include_sensitive: bool = False
     prev_cursor: NonblankText | None = None
     since: RFC3339 | None = None
@@ -204,6 +205,7 @@ class TimelineMonthsQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     include_sensitive: bool = False
+    calendar_only: bool = False
     tz: IanaTimezone = "UTC"
 
 

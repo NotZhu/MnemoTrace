@@ -37,9 +37,7 @@ class BenchmarkDefinition:
         Callable[[TextTokenizer, tuple[Session, ...]], tuple[Evidence, ...]] | None
     ) = None
     include_abstentions_in_accuracy: bool = True
-    context_evidence: (
-        Callable[[Case, Retrieval, str, bool], ContextEvidence | None] | None
-    ) = None
+    context_evidence: Callable[[Case, Retrieval], ContextEvidence | None] | None = None
     group_details: (
         Callable[[dict[str, list[bool]], list[ContextEvidence], int], dict[str, object]]
         | None

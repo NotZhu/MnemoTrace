@@ -22,8 +22,8 @@ export interface GraphEdge {
   live: boolean
   fact_id?: string
   fact_text?: string
-  valid_at_h?: string
-  invalid_at_h?: string | null
+  valid_at?: components['schemas']['TemporalResponse'] | null
+  invalid_at?: components['schemas']['TemporalResponse'] | null
   status?: components['schemas']['GraphEdge']['status']
 }
 

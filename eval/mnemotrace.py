@@ -1,13 +1,27 @@
 """MnemoTrace 评测使用的 v1 HTTP 请求、写入回执和召回映射。"""
 
 import json
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import monotonic, sleep
 from typing import Literal, Self
+from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, Field, JsonValue, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    JsonValue,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+from mnemotrace.application.temporal_text import format_evidence
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 
 from .config import Config, MemorySettings
 from .contracts import (
@@ -28,6 +42,8 @@ from .mnemotrace_contract import (
     SessionId,
 )
 
+EVAL_TIMEZONE = ZoneInfo("UTC")
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedSpace:
@@ -45,6 +61,11 @@ class _Account(BaseModel):
 class _Space(BaseModel):
     space_id: ResourceId
     name: str
+
+
+class _CreatedSpace(_Space):
+    timezone: str
+    memory_decay: StrictBool
 
 
 class _SpacePage(BaseModel):
@@ -71,28 +92,67 @@ class _Operation(BaseModel):
 
 class _Temporal(BaseModel):
     value: AwareDatetime
-    precision: Literal["YEAR", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"]
+    precision: TimePrecision
 
-    def __str__(self) -> str:
-        stamp = self.value.isoformat().replace("+00:00", "Z")
-        return stamp if self.precision == "SECOND" else f"{stamp} ({self.precision})"
+    @field_validator("value", mode="before")
+    @classmethod
+    def check_stamp(cls, value: object) -> str:
+        if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value
+        ):
+            raise ValueError("业务时间必须使用 UTC 整秒")
+        return value
+
+
+def _to_temporal_value(stamp: _Temporal | None) -> TemporalValue | None:
+    return TemporalValue(stamp.value.timestamp(), stamp.precision) if stamp else None
+
+
+class _Schedule(BaseModel):
+    start: _Temporal | None
+    end: _Temporal | None
+    deadline: _Temporal | None
+
+    def as_schedule(self) -> Schedule:
+        return Schedule(
+            _to_temporal_value(self.start),
+            _to_temporal_value(self.end),
+            _to_temporal_value(self.deadline),
+        )
 
 
 class _Fact(BaseModel):
     text: str
-    valid_at: _Temporal | None = None
-    invalid_at: _Temporal | None = None
+    kind: FactKind
+    valid_at: _Temporal | None
+    invalid_at: _Temporal | None
+    schedule: _Schedule | None
     source_message_ids: list[ResourceId]
+
+    @model_validator(mode="after")
+    def validate_temporal_fields(self) -> Self:
+        if (
+            self.valid_at
+            and self.invalid_at
+            and self.valid_at.value >= self.invalid_at.value
+        ):
+            raise ValueError("业务截止须晚于起点")
+        if self.schedule:
+            if self.kind != FactKind.PLAN:
+                raise ValueError("仅计划可携带日程")
+            self.schedule.as_schedule()
+        return self
 
 
 def _evidence_text(fact: _Fact) -> str:
-    if fact.valid_at and fact.invalid_at:
-        return f"[{fact.valid_at} to {fact.invalid_at}] {fact.text}"
-    if fact.valid_at:
-        return f"[{fact.valid_at}] {fact.text}"
-    if fact.invalid_at:
-        return f"[until {fact.invalid_at}] {fact.text}"
-    return fact.text
+    return format_evidence(
+        fact.text,
+        fact.kind,
+        _to_temporal_value(fact.valid_at),
+        _to_temporal_value(fact.invalid_at),
+        fact.schedule.as_schedule() if fact.schedule else None,
+        EVAL_TIMEZONE,
+    )
 
 
 class _SourceMessage(BaseModel):
@@ -329,17 +389,19 @@ class MnemoTrace:
         """按历史顺序写入，收到停止信号时在会话或批次边界返回 None。"""
         scope = validate_scope(scope)
         space = _response(
-            _Space,
+            _CreatedSpace,
             self._http.request(
                 "POST",
                 "/v1/spaces",
-                body={"name": scope},
+                body={"name": scope, "timezone": EVAL_TIMEZONE.key},
                 expected=(201,),
             ),
         )
         if space.name != scope:
             raise EvaluationError("创建的空间名称与评测范围不一致")
         on_created(space.space_id)
+        if space.timezone != EVAL_TIMEZONE.key or space.memory_decay:
+            raise EvaluationError("评测空间必须使用 UTC 并关闭记忆衰减")
         source_ids: dict[ResourceId, tuple[str, str]] = {}
         receipts: list[JsonValue] = []
         base = f"/v1/spaces/{space.space_id}"

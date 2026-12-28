@@ -32,6 +32,13 @@ def test_source_commit_matches_the_evaluation_inputs(
     (tmp_path / "pyproject.toml").write_bytes(b"[project]\n")
     lock = tmp_path / "uv.lock"
     lock.write_bytes(b"version = 1\n")
+    helper = tmp_path / "mnemotrace/application/temporal_text.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(b"value = 1")
+    domain = tmp_path / "mnemotrace/domain"
+    domain.mkdir()
+    for name in ("temporal.py", "time.py"):
+        (domain / name).write_bytes(b"value = 1")
     git("-c", "core.autocrlf=false", "add", ".")
     git(
         "-c",
@@ -54,6 +61,7 @@ def test_source_commit_matches_the_evaluation_inputs(
     assert provenance.source_commit(provenance.code_fingerprint()) == commit
     for path, content in (
         (package / "new.py", b"value = 2\n"),
+        (helper, b"value = 2"),
         (source, b"value = 2\n"),
         (templates, b'{"revision": "updated"}\n'),
         (lock, b"version = 2\n"),

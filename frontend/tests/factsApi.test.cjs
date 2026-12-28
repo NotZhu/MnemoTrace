@@ -68,6 +68,7 @@ test('事实列表、原文溯源和删除遵循 /v1/spaces/{space_id} 契约', 
         items: [{
           fact_id: factId,
           text: '喜欢 Python',
+          kind: 'STATE', schedule: null,
           valid_at: { value: iso, precision: 'SECOND' },
           invalid_at: null,
           created_at: iso,

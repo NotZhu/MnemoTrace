@@ -16,6 +16,7 @@ function setup(pageName) {
   const fact = {
     fact_id: 'a'.repeat(32),
     text: 'synthetic original',
+    kind: 'STATE', schedule: null,
     valid_at: { value: '2026-10-22T08:00:00Z', precision: 'SECOND' },
     invalid_at: null,
     created_at: '2026-10-22T08:00:00Z',
@@ -74,7 +75,7 @@ function setup(pageName) {
     crypto: require('node:crypto').webcrypto,
     require(name) {
       if (name === 'react') return react
-      if (name === 'react-router-dom') return { Link: component('Link') }
+      if (name === 'react-router-dom') return { useOutletContext: () => 'UTC', Link: component('Link') }
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null })
       if (name === '../hooks/queries') return queries
       if (name === '../store/auth') return { useAuth: selector => selector({spaceId:'synthetic-space'}) }
@@ -383,6 +384,7 @@ test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留�
       evidence: [{
         fact_id: 'a'.repeat(32),
         text: statement,
+        kind: 'STATE', schedule: null,
         valid_at: null,
         invalid_at: null,
         source_message_ids: [],

@@ -1,3 +1,4 @@
+import { useOutletContext } from 'react-router-dom'
 import { useRef, useState } from 'react'
 import { Loader2, Search, ShieldAlert, X } from 'lucide-react'
 
@@ -24,6 +25,7 @@ import type { Category } from '../types'
 const FACT_COLLAPSE_MS = 240
 
 export default function Facts() {
+  const zone = useOutletContext<string>()
   const deleteFact = useDeleteFact({ invalidateDelayMs: FACT_COLLAPSE_MS })
 
   const [q, setQ] = useState('')
@@ -257,7 +259,7 @@ export default function Facts() {
               <ol className="flex flex-col gap-3.5 pt-1">
                 {sourceMessages.map((message) => {
                   const isUser = message.role === 'user'
-                  const stamp = formatDateTime(message.sent_at ?? message.created_at)
+                  const stamp = formatDateTime(message.sent_at ?? message.created_at, zone)
                   const shortStamp = stamp.length >= 16 ? stamp.slice(0, 16) : stamp
                   return (
                     <li
@@ -280,7 +282,7 @@ export default function Facts() {
                           dateTime={message.sent_at ?? message.created_at}
                           className="mt-1.5 px-1.5 text-[11px] tabular-nums text-ghost/75"
                         >
-                          {shortStamp}
+                          {!message.sent_at && '接收于 '}{shortStamp}
                         </time>
                       )}
                     </li>

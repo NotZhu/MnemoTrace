@@ -440,6 +440,7 @@ class SpaceReader(Protocol):
         self,
         *,
         exclude_sensitive: bool = True,
+        calendar_only: bool = False,
         timezone: str = "UTC",
     ) -> Sequence[str]:
         """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。

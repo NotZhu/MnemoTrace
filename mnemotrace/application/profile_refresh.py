@@ -79,6 +79,7 @@ class ProfileSnapshot:
     erasure_token: str
     reference_time: float
     transitions: Mapping[ProfileGroup, float | None]
+    timezone: str
     evidence_limit_exceeded_for: ProfileGroup | None = None
 
     @property
@@ -239,7 +240,9 @@ class ProfileRefreshRunner:
                         snapshot.evidence_limit_exceeded_for,
                         MAX_PROFILE_EVIDENCE_PER_GROUP + 1,
                     )
-                data = await generate_profile(self._llm, snapshot.evidence)
+                data = await generate_profile(
+                    self._llm, snapshot.evidence, timezone=snapshot.timezone
+                )
                 async with storage.session(job.space_id, write=True) as writer:
                     await self._queue.complete(
                         job, writer, snapshot, data, at=self._clock.now()

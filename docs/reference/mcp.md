@@ -75,6 +75,8 @@ Claude Code MCP JSON 配置：
 擦除工具带破坏性注解，其调用日志记录账号、空间、有效目标 ID、请求 ID 和操作结果。常规工具调用日志记录空间、请求 ID、结果和延迟。部署方可全局禁用擦除，也可限制到指定空间。每个 API 进程的 MCP 请求共享限流，超限返回 `429` 和 `Retry-After`。
 
 单空间接入、工具配置和擦除日志参考 Hindsight OSS 的实现。HTTP 传输和工具结构遵循 MCP 规范。[Hindsight OSS MCP](https://hindsight.ai/oss/developer/mcp-server) · [MCP 规范](https://modelcontextprotocol.io/specification/2026-07-28)
+`recall` 与 `get_fact` 的 `valid_at`、`invalid_at` 及 `schedule` 各时间字段均为 `{value, precision}` 或 `null`。业务时间带空间当地的 RFC 3339 偏移。例如上海的出差执行日为 `{"value":"2026-06-20T00:00:00+08:00","precision":"DAY"}`，对应 HTTP 的 `2026-06-19T16:00:00Z`。当地时间越界或历史偏移无法用整分钟表示时保留 UTC。消息和系统时间沿用 HTTP 表达。
+
 MnemoTrace 的任务重放、证据和时间语义见 [HTTP API](http-api.md)。
 
 ## 协议回归

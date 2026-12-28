@@ -14,6 +14,12 @@
 
 同一运行中的各组共用题目清单、回答模型、提示模板、tokenizer 和评分规则。两个召回组共用候选上限 `top_k` 和回答证据预算 `evidence_tokens`，默认分别为 15 和 4,096 token。排名指标使用原始候选，证据覆盖使用实际进入回答提示的文本。
 
+MnemoTrace 和 BM25 按原排名依次尝试装入完整候选。按实际拼接文本计算 token，含时间、精度、日程与分隔符。放不下的候选整条跳过，继续检查后续候选。全部放不下时使用空证据。全文组始终保留全部历史。答案中的 `used_candidate_ranks` 记录实际装入的候选在原始结果中的排名，从 1 开始。即使文本相同，也按排名区分来源。
+
+评测空间显式创建为 `UTC`，校验时区和关闭的记忆衰减，保持新近度加权关闭。LongMemEval_S 使用原始问题时间。LoCoMo 缺少问题时刻，按数字编号取最后一次会话的时间作为代理，不使用答案或金标。两者按原会话时间写入。MnemoTrace、BM25 和全文组共享相同的回答问题时间。
+
+PersonaMem v2 按原顺序写入，省略 `sent_at`、`reference_time` 和回答问题日期。产品使用实际接收时间与在线查询时钟，运行日期及批次划分仍可能影响写入裁决和时间匹配。清单的 `started_at` 记录 UTC 启动时刻，写入回执记录实际批次。续跑沿用原清单。
+
 MnemoTrace 召回固定使用 `track_usage=false`，并在题目带有 `event_time` 时将其作为 `reference_time` 传入。缺少时区的原始日期按 UTC 解释。LoCoMo 日期使用固定的英文月份和 `AM/PM` 规则解析。PersonaMem v2 的召回只接收题干，回答阶段按固定顺序提供四个选项。历史中的 `system` 消息以 `[system]` 标记写入 MnemoTrace。
 
 ## 快速开始
@@ -52,7 +58,7 @@ MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`
 | 配置 | 填写要求 |
 | --- | --- |
 | `[reader]` | 填写回答端点、模型版本和输出上限。`reader.context_tokens` 记录回答模型上下文窗口。 |
-| `reader.tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据截断、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
+| `reader.tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据选择、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
 | `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及抽取、决策（`decision_model`）和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
@@ -64,7 +70,7 @@ MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`
 
 ### 可选的来源原文
 
-在 `[mnemotrace]` 中显式设置 `include_source_messages = true` 即可启用。需要调整时可按 [HTTP 召回选项](../docs/reference/http-api.md#召回选项) 配置 `source_top_k`。服务端控制原文返回规模，评测端仅按 token 预算组装上下文。仅使用服务返回且能映射到本次历史的原文。事实先占用 `evidence_tokens`，剩余额度内按返回顺序追加完整消息，跳过放不下的消息。原文另受 `source_max_tokens`（默认 1536）限制，标识、角色、时间和分隔符计入预算。关闭时，显式填写 `source_top_k` 或 `source_max_tokens`都会在加载配置时触发警告，不影响运行。开启时，原文会发送给回答模型并保存在运行记录中，发布前须复核。
+在 `[mnemotrace]` 中显式设置 `include_source_messages = true` 即可启用。需要调整时可按 [HTTP 召回选项](../docs/reference/http-api.md#召回选项) 配置 `source_top_k`。服务端控制原文返回规模，评测端仅按 token 预算组装上下文。仅使用服务返回且能映射到本次历史的原文。仅在全部事实装入后，才用剩余 `evidence_tokens` 按返回顺序追加完整消息，跳过放不下的消息。回答模型看到的原文只标注数据集提供的 `sent_at`，缺失时省略时间，尤其是 PersonaMem v2。系统接收时间仅保留在原始记录中。原文另受 `source_max_tokens`（默认 1536）限制，标识、角色、时间和分隔符计入预算。关闭时，显式填写 `source_top_k` 或 `source_max_tokens`都会在加载配置时触发警告，不影响运行。开启时，原文会发送给回答模型并保存在运行记录中，发布前须复核。
 
 排名指标仅使用事实候选。上下文覆盖额外核验实际装入的原文。逐题答案记录 `used_source_ids`、`source_tokens` 和 `sources_truncated`。分组报告统计使用的消息总数 `source_messages_used`、使用和截断原文的题数 `questions_with_sources` 和 `sources_truncated_questions`，以及所有已回答题目（含零用量）的 `mean_source_tokens`。启用时，重算和校验需要同一 tokenizer，离线环境须预先准备缓存。
 
@@ -95,7 +101,7 @@ LongMemEval_S 和 LoCoMo 的裁判响应须为 `yes` 或 `no`，允许大小写�
 
 LongMemEval_S 和 LoCoMo 输出 `@5` 和 `@10`。启用 MnemoTrace 或 BM25 时，预检和发布校验要求 `top_k >= 10`。实际返回的候选短于截断点时，按对应基准的规则对已有排名计分。仅运行全文组或运行 PersonaMem v2 时，使用 `top_k` 的常规取值范围。
 
-LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。重算时区分完整保留与部分保留的候选。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
+LongMemEval_S 另报 `context_evidence_coverage`，包括全文组。一个金标会话只要有一条带该来源的完整候选进入回答上下文，即计为覆盖。报告按实际装入的排名和原文统计，已移除部分候选计数 `partially_covered_questions`。所有适用题的上下文覆盖均可核验时，报告聚合覆盖率。 [上游检索脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/retrieval/run_retrieval.py#L269-L305)
 
 ### 时延、费用与失败
 
@@ -138,7 +144,7 @@ uv run --locked python -m eval import-usage --run-dir ".artifacts/eval/<run_id>"
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令使用协议 `mnemotrace-eval-1`。仅接受当前协议的运行和公开包。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
+评测命令使用协议 `mnemotrace-eval-3`。仅接受当前协议的运行和公开包。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"

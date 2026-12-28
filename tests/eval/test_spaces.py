@@ -319,7 +319,7 @@ def test_mnemotrace_cleanup_recovers_late_space(
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/spaces" and request.method == "POST":
-            assert json.loads(request.content) == {"name": scope}
+            assert json.loads(request.content) == {"name": scope, "timezone": "UTC"}
             if status is None:
                 raise httpx.ReadTimeout("creation outcome unknown", request=request)
             return httpx.Response(status, json={"code": "commit_outcome_unknown"})

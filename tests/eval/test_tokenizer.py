@@ -37,7 +37,9 @@ def test_deepseek_budget_preserves_literal_tags_and_unicode(
 
     reader = Reader("deepseek-v4.1-flash", evidence_tokens=9, input_limit=2000)
     # 7 个 ASCII token 之后仅剩 2 个 token，放不下 3 字节汉字。
-    assert reader.context((Evidence(text="<think>夏"),), full=False) == "<think>"
+    assert reader.select_candidates(
+        (Evidence(text="<think>夏"), Evidence(text="ok")), full=False
+    ) == ("ok", (2,))
 
     asset.write_bytes(b" " + contents[1:])
     with pytest.raises(EvaluationError, match="tokenizer 校验失败"):
@@ -57,6 +59,9 @@ def test_config_defaults_to_deepseek_and_honors_override(
     settings["reader"]["tokenizer"] = "cl100k_base"
     reader = reader_for(Config.model_validate(settings))
 
-    assert reader.context((Evidence(text="example"),), full=False) == "example"
+    assert reader.select_candidates((Evidence(text="example"),), full=False) == (
+        "example",
+        (1,),
+    )
     get_encoding.assert_called_once_with("cl100k_base")
     encoding.encode.assert_called_once_with("example", disallowed_special=())

@@ -184,6 +184,7 @@ class TimelineQuery:
 
     Attributes:
         exclude_sensitive: 是否排除敏感事实并截断穿过敏感节点的替换链。
+        calendar_only: 仅保留日或更细精度的主轴事实，替换链不受精度限制。
         after: 向下（更早）续页游标；与 before_cursor 互斥。
         before_cursor: 向上（更新）续页游标；返回紧邻该位置之上的条数，仍按倒序排列。
         since: 主事实发生时间下界（含）。
@@ -193,12 +194,15 @@ class TimelineQuery:
 
     exclude_sensitive: bool = True
     after: TimelineCursor | None = None
+    calendar_only: bool = False
     before_cursor: TimelineCursor | None = None
     since: float | None = None
     before: float | None = None
     limit: int = 50
 
     def __post_init__(self) -> None:
+        if type(self.calendar_only) is not bool:
+            raise ValueError("calendar_only 须为布尔值")
         if type(self.exclude_sensitive) is not bool:
             raise ValueError("exclude_sensitive 须为布尔值")
         if type(self.limit) is not int or self.limit < 1:

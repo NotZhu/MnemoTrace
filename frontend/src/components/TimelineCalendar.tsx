@@ -1,56 +1,20 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 
-import type { FactItem } from '../lib/api'
 import { copy as t } from '../lib/copy'
-import { formatDateTime, splitStamp } from '../lib/format'
+import { formatTemporal, temporalStamp, timelineText } from '../lib/format'
+import { monthKeyOf, parseMonthKey } from '../lib/temporal'
 import type { TimelineItem } from './Timeline'
 import { cx } from './ui'
 
 interface ParsedDayItem extends TimelineItem {
   day: number
-  hm: string
+  timeText: string
   full: string
-}
-
-function factDateOnly(fact: FactItem): string {
-  return splitStamp(formatDateTime(fact.valid_at?.value ?? fact.created_at)).date
-}
-
-function monthKeyOf(year: number, month: number): string {
-  return `${year}-${String(month).padStart(2, '0')}`
-}
-
-function parseMonthKey(key: string): { year: number; month: number } | null {
-  const match = /^(\d{4})-(\d{2})$/.exec(key)
-  if (!match) return null
-  return { year: Number(match[1]), month: Number(match[2]) }
-}
-
-function parseItemTime(iso: string | null | undefined): {
-  year: number
-  month: number
-  day: number
-  hm: string
-  full: string
-} | null {
-  const full = formatDateTime(iso)
-  const { date, time } = splitStamp(full)
-  const match = /^(\d{4})[/-](\d{2})[/-](\d{2})$/.exec(date)
-  if (!match) return null
-  const hm = /^\d{2}:\d{2}:\d{2}$/.test(time)
-    ? (time === '00:00:00' ? '' : time.slice(0, 5))
-    : time
-  return {
-    year: Number(match[1]),
-    month: Number(match[2]),
-    day: Number(match[3]),
-    hm,
-    full,
-  }
 }
 
 export function TimelineCalendar({
+  zone,
   year,
   month,
   items,
@@ -61,6 +25,7 @@ export function TimelineCalendar({
 }: {
   year: number
   month: number
+  zone: string
   items: TimelineItem[]
   allMonths: readonly string[]
   isFetchingMonth: boolean
@@ -121,14 +86,15 @@ export function TimelineCalendar({
   const dayMap = useMemo(() => {
     const map = new Map<number, ParsedDayItem[]>()
     for (const item of items) {
-      const parsed = parseItemTime(item.entry.fact.valid_at?.value ?? item.entry.fact.created_at)
-      if (!parsed || parsed.year !== year || parsed.month !== month) continue
-      const list = map.get(parsed.day) ?? []
-      list.push({ ...item, day: parsed.day, hm: parsed.hm, full: parsed.full })
-      map.set(parsed.day, list)
+      const { calendar, full, timeText } = temporalStamp(item.entry.fact.valid_at, zone)
+      if (!calendar || Number(calendar.year) !== year || Number(calendar.month) !== month) continue
+      const day = Number(calendar.day)
+      const list = map.get(day) ?? []
+      list.push({ ...item, day, timeText, full })
+      map.set(day, list)
     }
     return map
-  }, [items, year, month])
+  }, [items, year, month, zone])
 
   const activeDaysInMonth = useMemo(
     () => [...dayMap.keys()].sort((a, b) => a - b),
@@ -249,14 +215,14 @@ export function TimelineCalendar({
 
   const stepCalendarMonth = (delta: -1 | 1) => {
     setYmMenuOpen(false)
-    const nextDate = new Date(year, month - 1 + delta, 1)
-    onChangeMonth(nextDate.getFullYear(), nextDate.getMonth() + 1)
+    const nextDate = new Date(Date.UTC(year, month - 1 + delta, 1))
+    onChangeMonth(nextDate.getUTCFullYear(), nextDate.getUTCMonth() + 1)
   }
 
   // 构建当月 7 列日历格（周一至周日）。
   const cells = useMemo(() => {
-    const daysInMonth = new Date(year, month, 0).getDate()
-    const firstDay = new Date(year, month - 1, 1).getDay()
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+    const firstDay = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
     const firstWeekday = firstDay === 0 ? 7 : firstDay
     const result: Array<{ pad: true; key: string } | { pad: false; key: string; day: number; list: ParsedDayItem[] }> = []
     for (let i = 1; i < firstWeekday; i++) result.push({ pad: true, key: `pad-start-${i}` })
@@ -270,7 +236,7 @@ export function TimelineCalendar({
 
   const activeDayItems = activeDay !== null ? (dayMap.get(activeDay) ?? []) : []
   const activeWeekday = activeDay !== null
-    ? (t.timeline.weekdays[new Date(year, month - 1, activeDay).getDay()] ?? '')
+    ? (t.timeline.weekdays[new Date(Date.UTC(year, month - 1, activeDay)).getUTCDay()] ?? '')
     : ''
 
   return (
@@ -425,9 +391,9 @@ export function TimelineCalendar({
 
         <div className="cal-day-scroll">
           <ul className="cal-day-facts">
-            {activeDayItems.map(({ entry, validity, hm, full }) => {
+            {activeDayItems.map(({ entry, validity, timeText, full }) => {
               const { fact, superseded } = entry
-              const invalidAt = formatDateTime(fact.invalid_at?.value)
+              const invalidAt = formatTemporal(fact.invalid_at, zone)
               const validityLabel = t.facts.validity[validity]
               const isExpired = validity === 'expired'
               const isUpcoming = validity === 'upcoming'
@@ -449,7 +415,7 @@ export function TimelineCalendar({
                         )}
                         data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                       >
-                        {fact.text}
+                        {timelineText(fact, zone)}
                       </span>
                       {hasHistory && (
                         <button
@@ -470,25 +436,25 @@ export function TimelineCalendar({
                         {[...superseded].reverse().map((old) => (
                           <div key={old.fact_id} className="timeline-diff-del flex items-baseline gap-2.5 px-3 py-1.5">
                             <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-rose">−</span>
-                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(old)}</span>
-                            <span className="min-w-0 break-words">{old.text}</span>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(old.valid_at, zone)}</span>
+                            <span className="min-w-0 break-words">{timelineText(old, zone)}</span>
                           </div>
                         ))}
                         <div className="timeline-diff-add flex items-baseline gap-2.5 px-3 py-1.5">
                           <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-mint">+</span>
-                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{factDateOnly(fact)}</span>
-                          <span className="min-w-0 break-words">{fact.text}</span>
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(fact.valid_at, zone)}</span>
+                          <span className="min-w-0 break-words">{timelineText(fact, zone)}</span>
                         </div>
                       </div>
                     )}
                   </div>
                   <time
-                    dateTime={fact.valid_at?.value ?? fact.created_at ?? undefined}
+                    dateTime={fact.valid_at?.value}
                     data-tooltip={full || undefined}
                     data-tooltip-align="right"
                     className="mt-1 shrink-0 text-[12px] tabular-nums text-ghost/78"
                   >
-                    {hm}
+                    {timeText}
                   </time>
                 </li>
               )

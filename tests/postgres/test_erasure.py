@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -11,7 +12,18 @@ from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.salience import FactSalience, reinforce
-from mnemotrace.domain.temporal import TemporalValue, TimePrecision
+from mnemotrace.domain.temporal import (
+    FactKind,
+    Schedule,
+    TemporalValue,
+    TimePrecision,
+    TimeWindow,
+)
+from mnemotrace.domain.temporal_match import (
+    TemporalIntent,
+    TemporalQuery,
+    temporal_match,
+)
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, TimelineQuery
 from mnemotrace.ports.storage import CutoffTrigger, SessionUnavailable
@@ -549,5 +561,81 @@ def test_purge_rotates_generation_and_rejects_late_reinforcement(
             )
             async with storage.session(scope.id) as reader:
                 assert await reader.get_salience((item.id,)) == {}
+
+    run(exercise())
+
+
+@pytest.mark.parametrize("action", ["reschedule", "cancel"])
+@pytest.mark.parametrize("erase_session", [True, False])
+def test_forgetting_plan_trigger_preserves_cutoff(
+    database: PgDatabase, action: str, erase_session: bool
+) -> None:
+    """删除改期或取消的依据后，旧计划回到主轴但仍已截止。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime) as connections:
+            storage = PostgresStorage(connections, owner_id="owner")
+            scope = space()
+            await storage.create_space(scope)
+            subject = Entity(scope.id, "行程")
+            source = message(scope, "trigger")
+
+            def january(day: int) -> TemporalValue:
+                return TemporalValue.from_calendar(
+                    datetime(1970, 1, day), TimePrecision.DAY, UTC
+                )
+
+            cutoff = january(2)
+            closed_at = cutoff.value + timedelta(hours=1).total_seconds()
+            original_start = january(3)
+            new_start = january(4)
+            old = replace(
+                fact(subject, "old"),
+                kind=FactKind.PLAN,
+                valid_at=january(1),
+                schedule=Schedule(start=original_start),
+            )
+            closed = replace(old, invalid_at=cutoff, expired_at=closed_at)
+            cause = replace(
+                fact(subject, "cause", text=action, provenance=(source.id,)),
+                kind=FactKind.EVENT if action == "cancel" else FactKind.PLAN,
+                valid_at=cutoff,
+                schedule=None if action == "cancel" else Schedule(start=new_start),
+            )
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.register_session(source.session_id)
+                await writer.append_messages((source,))
+                await writer.upsert_entity(subject)
+                await writer.save_facts((old,), changed_at=100)
+                await writer.save_facts(
+                    (closed, cause),
+                    changed_at=closed_at,
+                    cutoff_triggers={
+                        old.id: (CutoffTrigger(cause.id, cutoff, (source.id,)),)
+                    },
+                )
+            async with storage.session(scope.id, write=True) as writer:
+                if erase_session:
+                    await writer.delete_session_data(source.session_id)
+                else:
+                    await writer.delete_facts((cause.id,))
+            async with storage.session(scope.id) as reader:
+                assert await reader.get_messages((source.id,)) == (
+                    {} if erase_session else {source.id: source}
+                )
+                assert await reader.get_fact(cause.id) is None
+                (entry,) = await reader.query_timeline(TimelineQuery())
+                assert entry.fact == closed and not entry.superseded
+                assert not entry.fact.valid_at_time(cutoff.value)
+                upcoming = TemporalQuery(
+                    TemporalIntent.UPCOMING,
+                    TimeWindow(original_start.value, new_start.value),
+                )
+                assert temporal_match(old, upcoming, closed_at, UTC) == 1
+                assert temporal_match(entry.fact, upcoming, closed_at, UTC) == 0
+                assert all(
+                    not change.cutoff_triggers
+                    for change in await reader.list_fact_changes(old.id)
+                )
 
     run(exercise())

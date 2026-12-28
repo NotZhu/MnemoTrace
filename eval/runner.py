@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
 
@@ -62,7 +63,7 @@ def preflight(config: Config, dataset: Dataset, reader: Reader) -> tuple[Case, .
             verified.add(case.history_id)
         if include_full_context and case.history_id != previous:
             prepared = original.prepare(dataset.histories[case.history_id])
-            full_context = reader.context(prepared.evidence, full=True)
+            full_context, _ = reader.select_candidates(prepared.evidence, full=True)
             previous = case.history_id
         try:
             reader.prompt(case.query, full_context)
@@ -86,6 +87,7 @@ def make_manifest(
     fingerprint = code_fingerprint()
     return Manifest(
         id=run_id(),
+        started_at=datetime.now(UTC),
         config=config,
         dataset=dataset.release,
         protocol_version=PROTOCOL_VERSION,

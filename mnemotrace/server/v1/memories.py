@@ -387,7 +387,9 @@ async def list_timeline_months(
     """按指定时区列出可见时间线主事实覆盖的月份。"""
     async with storage.session(SpaceId(space_id)) as reader:
         months = await reader.query_timeline_months(
-            exclude_sensitive=not query.include_sensitive, timezone=query.tz
+            exclude_sensitive=not query.include_sensitive,
+            timezone=query.tz,
+            calendar_only=query.calendar_only,
         )
     return TimelineMonths(months=list(months))
 
@@ -401,6 +403,7 @@ async def list_timeline(
 ) -> TimelinePage:
     """按事件发生时间倒序分页读取时间线主事实及其被替代的旧事实链。"""
     scope = TimelineListScope(
+        calendar_only=query.calendar_only,
         space_id=space_id,
         include_sensitive=query.include_sensitive,
         since=query.since,
@@ -411,6 +414,7 @@ async def list_timeline(
     evaluated_at = cursor.evaluated_at if cursor else utc_datetime(clock.now())
     newer = query.prev_cursor is not None
     spec = TimelineQuery(
+        calendar_only=query.calendar_only,
         exclude_sensitive=not query.include_sensitive,
         since=query.since.timestamp() if query.since is not None else None,
         before=query.before.timestamp() if query.before is not None else None,
