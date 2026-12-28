@@ -34,6 +34,7 @@ from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
+from mnemotrace.domain.temporal import TimeWindow
 from mnemotrace.domain.time import utc_datetime
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.domain.vector import scale_by_max_abs
@@ -158,6 +159,10 @@ class FakeSpaceSession:
         self._change_cursors = count(1)
         self._vectors: dict[str, dict[FactId, _CosineVector]] = {}
         self._embedding_dims: dict[str, int] = {}
+
+    @property
+    def memory_decay(self) -> bool:
+        return self._space.memory_decay
 
     @property
     def space_timezone(self) -> str:
@@ -528,8 +533,9 @@ class FakeSpaceSession:
             以事实标识为键的显著度映射，尚未强化时使用领域基线。
         """
         facts = await self.get_facts(fact_ids, exclude_sensitive=exclude_sensitive)
-        default = FactSalience()
-        return {fact_id: self._fact_salience.get(fact_id, default) for fact_id in facts}
+        return {
+            fid: self._fact_salience[fid] for fid in facts if fid in self._fact_salience
+        }
 
     async def query_graph(
         self, spec: GraphQuery, *, reference_time: float
@@ -1313,6 +1319,18 @@ class FakeLLM:
         self, *, system: str, prompt: str, schema: Mapping[str, object]
     ) -> Mapping[str, object]:
         return {"text": prompt}
+
+
+class FakeDateParser:
+    """只返回测试指定的窗口，不启动外部进程。"""
+
+    def __init__(self, *windows: TimeWindow) -> None:
+        self.windows = windows
+
+    async def parse(
+        self, text: str, anchor: datetime, timezone: str
+    ) -> tuple[TimeWindow, ...]:
+        return self.windows
 
 
 class FakeEmbedder:

@@ -1,5 +1,6 @@
 """验证画像、访问强化及擦除路径。"""
 
+import asyncio
 from dataclasses import replace
 
 import pytest
@@ -9,7 +10,7 @@ from mnemotrace.application.salience import reinforce_context_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, SessionId
 from mnemotrace.domain.profile import Profile, ProfileEntry
-from mnemotrace.domain.salience import FactSalience
+from mnemotrace.domain.salience import FactSalience, reinforce
 from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, TimelineQuery
@@ -160,7 +161,7 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                 },
                 40.0,
             )
-            reinforced = FactSalience().reinforce(25.0)
+            reinforced = FactSalience(1.1, 25.0)
             async with storage.session(scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 await writer.register_session(removed.session_id)
@@ -176,14 +177,12 @@ def test_session_erasure_cleans_indexes_changes_and_dependent_profile(
                     ),
                     embedding_space="v1",
                 )
-                assert await writer.get_salience((old.id, FactId("missing"))) == {
-                    old.id: FactSalience(),
-                }
+                assert await writer.get_salience((old.id, FactId("missing"))) == {}
                 with pytest.raises(ValueError):
                     await writer.save_salience(
                         {old.id: reinforced, FactId("missing"): reinforced}
                     )
-                assert await writer.get_salience((old.id,)) == {old.id: FactSalience()}
+                assert await writer.get_salience((old.id,)) == {}
                 await writer.save_salience(
                     {old.id: reinforced, survivor.id: reinforced, manual.id: reinforced}
                 )
@@ -359,6 +358,43 @@ class _Clock:
         return 30.0
 
 
+def test_concurrent_reinforcement_uses_latest_state(database: PgDatabase) -> None:
+    """两个请求同时写回，各自去重，第二个事务在第一个结果上继续强化。"""
+
+    async def exercise() -> None:
+        async with pool(database.runtime, max_size=2) as connections:
+            scope = replace(space(), memory_decay=True)
+            storage = PostgresStorage(connections, owner_id=scope.owner_id)
+            await storage.create_space(scope)
+            subject = Entity(scope.id, "合成主体")
+            item = fact(subject, "shared")
+            async with storage.session(scope.id, write=True) as writer:
+                await writer.upsert_entity(subject)
+                await writer.save_facts((item,), changed_at=25.0)
+                token = await writer.get_erasure_token()
+            barrier = asyncio.Barrier(2)
+            clock = _Clock()
+
+            async def access() -> None:
+                await barrier.wait()
+                await reinforce_context_facts(
+                    storage,
+                    clock,
+                    scope.id,
+                    (item.id, item.id),
+                    expected_erasure_token=token,
+                )
+
+            await asyncio.gather(access(), access())
+            first = reinforce(item, None, clock.now())
+            async with storage.session(scope.id) as reader:
+                assert await reader.get_salience((item.id,)) == {
+                    item.id: reinforce(item, first, clock.now())
+                }
+
+    run(exercise())
+
+
 def test_session_erasure_rejects_late_reinforcement_after_new_session(
     database: PgDatabase,
 ) -> None:
@@ -367,7 +403,7 @@ def test_session_erasure_rejects_late_reinforcement_after_new_session(
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
             storage = PostgresStorage(connections, owner_id="owner")
-            scope = space()
+            scope = replace(space(), memory_decay=True)
             await storage.create_space(scope)
             subject = Entity(scope.id, "甲")
             source = message(scope, "source")
@@ -410,7 +446,6 @@ def test_session_erasure_rejects_late_reinforcement_after_new_session(
                 _Clock(),
                 scope.id,
                 (item.id,),
-                reference_time=25.0,
                 expected_erasure_token=original_token,
             )
             async with storage.session(scope.id) as reader:
@@ -418,9 +453,7 @@ def test_session_erasure_rejects_late_reinforcement_after_new_session(
                     source.id: fresh_source
                 }
                 assert await reader.get_fact(item.id) == item
-                assert await reader.get_salience((item.id,)) == {
-                    item.id: FactSalience()
-                }
+                assert await reader.get_salience((item.id,)) == {}
                 assert await reader.get_erasure_token() == new_token != original_token
 
     run(exercise())
@@ -434,7 +467,7 @@ def test_purge_rotates_generation_and_rejects_late_reinforcement(
     async def exercise() -> None:
         async with pool(database.runtime) as connections:
             storage = PostgresStorage(connections, owner_id="owner")
-            scope = space()
+            scope = replace(space(), memory_decay=True)
             await storage.create_space(scope)
             subject = Entity(scope.id, "甲")
             source = message(scope, "source")
@@ -450,7 +483,7 @@ def test_purge_rotates_generation_and_rejects_late_reinforcement(
                 await writer.save_facts((item,), changed_at=15.0)
                 await writer.save_profile(profile)
                 await writer.upsert_vectors(((item.id, (1.0,)),), embedding_space="v1")
-                await writer.save_salience({item.id: FactSalience().reinforce(20.0)})
+                await writer.save_salience({item.id: FactSalience(1.1, 20.0)})
             with pytest.raises(RuntimeError, match="撤销清空"):
                 async with storage.session(scope.id, write=True) as writer:
                     await writer.purge_space()
@@ -512,12 +545,9 @@ def test_purge_rotates_generation_and_rejects_late_reinforcement(
                 _Clock(),
                 scope.id,
                 (item.id,),
-                reference_time=25.0,
                 expected_erasure_token=original_token,
             )
             async with storage.session(scope.id) as reader:
-                assert await reader.get_salience((item.id,)) == {
-                    item.id: FactSalience()
-                }
+                assert await reader.get_salience((item.id,)) == {}
 
     run(exercise())

@@ -84,13 +84,13 @@ test('api.recall 与 api.answerStream 遵循 /v1/spaces/{space_id} 契约并校�
     evidence: [{
       fact_id: factId,
       text: '喜欢喝美式咖啡',
-      valid_at: iso,
+      valid_at: { value: iso, precision: 'SECOND' },
       invalid_at: null,
       source_message_ids: [messageId],
       relation: null,
     }],
-    degraded_reason: null,
-    rerank_applied: true,
+    degraded_reasons: ['reranker_timeout', 'date_parser_unavailable'],
+    rerank_applied: false,
     source_messages: [{
       message_id: messageId, session_id: 'd'.repeat(32), role: 'user',
       content: '我喜欢美式咖啡', created_at: iso, sent_at: null,
@@ -177,7 +177,7 @@ test('api.answerStream 对前置 Problem 错误和残缺流抛出 ApiError', asy
   )
 })
 
-const EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
+const EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reasons":[],"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
 const DONE_FRAME = 'event: done\ndata: {"answer_status":"no_evidence"}\n\n'
 
 test('api.answerStream 拒绝缺少终态、末帧未闭合或证据顺序错误的响应', async (t) => {
@@ -217,4 +217,15 @@ test('api.answerStream 收到完整终态即结束并取消仍打开的响应体
   assert.deepEqual(statuses, ['no_evidence'])
   assert.equal(cancelled, true)
   assert.equal(stream.locked, false)
+})
+
+test('api.recall 拒绝旧版、空值和未知降级原因', async () => {
+  const s = setupApi()
+  for (const fields of [{ degraded_reason: null }, { degraded_reasons: null }, { degraded_reasons: ['unknown'] }]) {
+    s.respond(async () => Response.json({
+      evidence: [], rerank_applied: false, truncated: false, source_messages: null,
+      source_messages_truncated: false, ...fields,
+    }))
+    await assert.rejects(s.api.recall({ query: '今天' }), err => err instanceof s.ApiError && err.status === 502)
+  }
 })

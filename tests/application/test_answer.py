@@ -30,7 +30,13 @@ from mnemotrace.ports.inference import (
     CompletionTruncated,
     InferenceError,
 )
-from tests.ports.fakes import FakeClock, FakeEmbedder, FakeSpaceSession, FakeStorage
+from tests.ports.fakes import (
+    FakeClock,
+    FakeDateParser,
+    FakeEmbedder,
+    FakeSpaceSession,
+    FakeStorage,
+)
 
 
 class _StreamLLM:
@@ -176,6 +182,7 @@ async def test_stream_answer_emits_deltas_and_answered_status() -> None:
     storage, space_id, clock = await _prepare_space(with_fact=True)
     llm = _StreamLLM(["你目前", "在上海工作。"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -207,6 +214,7 @@ async def test_stream_answer_uses_explicit_reference_time_in_prompt() -> None:
     storage, space_id, clock = await _prepare_space(with_fact=True)
     llm = _StreamLLM(["你在上海工作。"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -228,6 +236,7 @@ async def test_answer_preserves_local_month_and_replay_time() -> None:
     )
     llm = _StreamLLM(["上海"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -259,6 +268,7 @@ async def test_answer_preserves_shifted_hour_start(
     storage, space_id, clock = await _prepare_space(timezone=timezone, valid_at=start)
     llm = _StreamLLM(["上海"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -277,6 +287,7 @@ async def test_prompt_distinguishes_plan_validity_schedule_and_precision() -> No
     storage, space_id, clock = await _prepare_space(timezone=zone.key)
     llm = _StreamLLM(["计划"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -318,6 +329,7 @@ async def test_closing_answer_closes_model_stream() -> None:
     storage, space_id, clock = await _prepare_space()
     llm = _StreamLLM(["第一段", "第二段"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -338,6 +350,7 @@ async def test_stream_answer_short_circuits_when_no_evidence() -> None:
     storage, space_id, clock = await _prepare_space(with_fact=False)
     llm = _StreamLLM(["不应被调用"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -357,6 +370,7 @@ async def test_stream_answer_short_circuits_when_no_evidence() -> None:
 async def test_stream_answer_reports_unconfigured_llm() -> None:
     storage, space_id, clock = await _prepare_space(with_fact=True)
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -387,6 +401,7 @@ async def test_stream_answer_degrades_to_model_failed_on_llm_errors(
     storage, space_id, clock = await _prepare_space(with_fact=True)
     llm = _StreamLLM(["部分回答"], error=error)
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -408,6 +423,7 @@ async def test_stream_answer_reports_empty_for_whitespace_only_output() -> None:
     storage, space_id, clock = await _prepare_space(with_fact=True)
     llm = _StreamLLM(["  ", "\n"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -437,6 +453,7 @@ async def test_sources_use_one_read_and_share_the_stream_snapshot(
     )
     llm = _StreamLLM(["合成回答"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -484,6 +501,7 @@ async def test_answer_keeps_evidence_when_local_date_overflows() -> None:
     )
     llm = _StreamLLM(["上海"])
     service = Answer(
+        date_parser=FakeDateParser(),
         space_id=space_id,
         storage=storage,
         embedder=FakeEmbedder(),

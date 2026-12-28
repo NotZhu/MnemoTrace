@@ -133,7 +133,7 @@ function ProfileEvidencePopover({
             <li key={fact.fact_id} className="rounded-xl border border-line/60 bg-ink/80 px-3 py-2.5">
               <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{fact.text}</p>
               <div className="mt-1.5 text-[11px] tabular-nums text-ghost">
-                {formatDate(fact.valid_at ?? fact.created_at)}
+                {formatDate(fact.valid_at?.value ?? fact.created_at)}
               </div>
             </li>
           ))}

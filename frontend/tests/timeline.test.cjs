@@ -34,8 +34,7 @@ function makeFact(id, text, overrides = {}) {
   return {
     fact_id: id,
     text,
-    valid_at: '2026-11-15T10:30:00Z',
-    invalid_at: null,
+
     created_at: '2026-11-15T10:30:00Z',
     expired_at: null,
     sensitive: false,
@@ -44,6 +43,8 @@ function makeFact(id, text, overrides = {}) {
     relation: null,
     labels: [],
     ...overrides,
+    valid_at: overrides.valid_at === null ? null : { value: overrides.valid_at ?? '2026-11-15T10:30:00Z', precision: 'SECOND' },
+    invalid_at: overrides.invalid_at ? { value: overrides.invalid_at, precision: 'SECOND' } : null,
   }
 }
 

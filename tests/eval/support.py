@@ -171,7 +171,7 @@ class FakeEvalApi:
                 ],
                 "source_messages": sources,
                 "source_messages_truncated": False,
-                "degraded_reason": flag,
+                "degraded_reasons": [flag] if flag else [],
             },
         )
 

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from ..domain.ids import SpaceId
 from ..domain.temporal import TemporalValue, TimePrecision
 from ..domain.time import local_datetime, utc_datetime
+from ..ports.dates import DateParser
 from ..ports.inference import (
     LLM,
     CompletionRefused,
@@ -154,6 +155,7 @@ class Answer:
         *,
         space_id: SpaceId,
         storage: Storage,
+        date_parser: DateParser,
         embedder: Embedder,
         clock: Clock,
         llm: LLM | None,
@@ -164,6 +166,7 @@ class Answer:
             purpose=RecallPurpose.CONTEXT,
             space_id=space_id,
             storage=storage,
+            date_parser=date_parser,
             embedder=embedder,
             clock=clock,
             exclude_sensitive=exclude_sensitive,

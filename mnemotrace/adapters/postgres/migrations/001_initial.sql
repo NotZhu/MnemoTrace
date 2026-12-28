@@ -307,11 +307,11 @@ CREATE INDEX fact_provenance_message
 CREATE TABLE mnemotrace.fact_salience (
     space_id text COLLATE "C" NOT NULL,
     fact_id text COLLATE "C" NOT NULL,
-    salience double precision NOT NULL CHECK (salience BETWEEN 1.0 AND 3.0),
+    salience double precision NOT NULL CHECK (salience BETWEEN 0.8 AND 1.2),
     last_access mnemotrace.epoch_seconds,
     PRIMARY KEY (space_id, fact_id),
     FOREIGN KEY (space_id, fact_id) REFERENCES mnemotrace.facts ON DELETE CASCADE,
-    CONSTRAINT fact_salience_last_access_required CHECK (salience <= 1.0 OR last_access IS NOT NULL)
+    CONSTRAINT fact_salience_last_access_required CHECK (salience = 1.0 OR last_access IS NOT NULL)
 );
 
 CREATE TABLE mnemotrace.embedding_spaces (

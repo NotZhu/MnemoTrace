@@ -31,7 +31,7 @@ from mnemotrace.domain.ids import (
 )
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.profile import Profile, ProfileEntry
-from mnemotrace.domain.salience import FactSalience
+from mnemotrace.domain.salience import FactSalience, reinforce
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, LiteralValue, Predicate
@@ -53,6 +53,7 @@ from mnemotrace.ports.storage import (
     Storage,
     validate_cutoff_triggers,
 )
+from tests.ports.fakes import FakeDateParser
 
 from ..ports.decision import FakeDecision
 from .fakes import (
@@ -90,6 +91,7 @@ def test_memory_requires_inference_backends(missing: str) -> None:
     """装配时拒绝缺少推理端口，纯助手批次也不能绕过校验。"""
     with pytest.raises(ValueError, match="配置.+模型"):
         Memory(
+            date_parser=FakeDateParser(),
             decision=cast(DecisionModel, None)
             if missing == "decision"
             else FakeDecision(),
@@ -187,9 +189,7 @@ def test_ports_smoke() -> None:
             assert vector_hits == lexical_hits == ((fact.id, 1.0),)
             candidate_ids = (vector_hits[0][0], lexical_hits[0][0], FactId("absent"))
             assert await reader.get_facts(fact_ids=candidate_ids) == {fact.id: fact}
-            assert await reader.get_salience(fact_ids=candidate_ids) == {
-                fact.id: FactSalience()
-            }
+            assert await reader.get_salience(fact_ids=candidate_ids) == {}
 
         async with storage.session(space.id, write=write) as reader_session:
             assert_type(reader_session, SpaceReader)
@@ -287,7 +287,7 @@ def test_session_pagination_uses_controlled_time_and_unique_ids() -> None:
 
 
 def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
-    """重复调用累计强化，仅计入在请求时点有效且写回时可见的事实。"""
+    """重复调用累计强化，仅计入写回时仍可见的事实。"""
 
     async def exercise() -> None:
         storage: Storage = FakeStorage()
@@ -310,7 +310,7 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
         profile = Profile(
             _SPACE.id, {"偏好": (ProfileEntry("喝茶", (_FACT.id,)),)}, now
         )
-        await storage.create_space(_SPACE)
+        await storage.create_space(replace(_SPACE, memory_decay=True))
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
             await session.save_facts((_FACT, closed, future, sensitive), changed_at=now)
@@ -318,24 +318,23 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
             token = await session.get_erasure_token()
 
         fact_ids = (_FACT.id, closed.id, future.id, sensitive.id, missing)
-        for expected in (1.5, 2.0):
+        expected: dict[FactId, FactSalience] = {}
+        for _ in range(2):
             await reinforce_context_facts(
                 storage,
                 clock,
                 _SPACE.id,
                 (*fact_ids, _FACT.id),
-                reference_time=reference_time,
                 expected_erasure_token=token,
                 exclude_sensitive=True,
             )
             async with storage.session(_SPACE.id) as session:
                 states = await session.get_salience(fact_ids)
-                assert states == {
-                    _FACT.id: FactSalience(expected, now),
-                    closed.id: FactSalience(),
-                    future.id: FactSalience(),
-                    sensitive.id: FactSalience(),
+                expected = {
+                    f.id: reinforce(f, expected.get(f.id), now)
+                    for f in (_FACT, closed, future)
                 }
+                assert states == expected
                 assert await session.get_salience(fact_ids, exclude_sensitive=True) == {
                     fact_id: state
                     for fact_id, state in states.items()
@@ -349,10 +348,10 @@ def test_reinforce_context_facts_reads_latest_eligible_states() -> None:
         async with storage.session(_SPACE.id, write=True) as session:
             with pytest.raises(ValueError, match="绑定空间"):
                 await session.save_salience(
-                    {_FACT.id: FactSalience(3.0, now), missing: FactSalience()}
+                    {_FACT.id: FactSalience(1.2, now), missing: FactSalience()}
                 )
             assert await session.get_salience((_FACT.id,)) == {
-                _FACT.id: FactSalience(2.0, now)
+                _FACT.id: expected[_FACT.id]
             }
 
     asyncio.run(exercise())
@@ -371,7 +370,7 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
             invalid_at=TemporalValue(reference_time + 5.0, TimePrecision.SECOND),
             expired_at=reference_time,
         )
-        await storage.create_space(_SPACE)
+        await storage.create_space(replace(_SPACE, memory_decay=True))
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
             await session.save_facts((fact,), changed_at=reference_time)
@@ -388,12 +387,11 @@ def test_reinforce_context_facts_after_effective_cutoff() -> None:
             clock,
             _SPACE.id,
             tuple(selected_fact.id for selected_fact in selected),
-            reference_time=reference_time,
             expected_erasure_token=token,
         )
         async with storage.session(_SPACE.id) as session:
             assert await session.get_salience((fact.id,)) == {
-                fact.id: FactSalience(1.5, write_time)
+                fact.id: reinforce(fact, None, write_time)
             }
 
     asyncio.run(exercise())
@@ -940,7 +938,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
         profile = Profile(
             _SPACE.id, {"偏好": (ProfileEntry("喝茶", (withdrawn.id,)),)}, 25.0
         )
-        reinforced = FactSalience().reinforce(25.0)
+        reinforced = FactSalience(1.1, 25.0)
 
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
@@ -993,9 +991,7 @@ def test_delete_session_data_removes_facts_and_source_history() -> None:
         async with storage.session(_SPACE.id, write=True) as session:
             restored = replace(withdrawn, provenance=(kept.id,))
             await session.save_facts((restored,), changed_at=30.0)
-            assert await session.get_salience((restored.id,)) == {
-                restored.id: FactSalience()
-            }
+            assert await session.get_salience((restored.id,)) == {}
             await session.purge_space()
             assert await session.get_space() == _SPACE
             assert await session.get_messages((kept.id,)) == {}
@@ -1010,7 +1006,7 @@ def test_purge_space_replaces_token_even_when_empty() -> None:
 
     async def exercise() -> None:
         storage: Storage = FakeStorage()
-        await storage.create_space(_SPACE)
+        await storage.create_space(replace(_SPACE, memory_decay=True))
         async with storage.session(_SPACE.id) as session:
             original_token = await session.get_erasure_token()
 
@@ -1020,12 +1016,12 @@ def test_purge_space_replaces_token_even_when_empty() -> None:
         async with storage.session(_SPACE.id) as session:
             token_after_empty_purge = await session.get_erasure_token()
             assert token_after_empty_purge != original_token
-            assert await session.get_space() == _SPACE
+            assert await session.get_space() == replace(_SPACE, memory_decay=True)
 
         async with storage.session(_SPACE.id, write=True) as session:
             await session.upsert_entity(_SUBJECT)
             await session.save_facts((_FACT,), changed_at=10.0)
-            await session.save_salience({_FACT.id: FactSalience().reinforce(10.0)})
+            await session.save_salience({_FACT.id: FactSalience(1.1, 10.0)})
             assert await session.get_erasure_token() == token_after_empty_purge
             await session.purge_space()
 
@@ -1044,11 +1040,10 @@ def test_purge_space_replaces_token_even_when_empty() -> None:
             FakeClock(),
             _SPACE.id,
             (_FACT.id,),
-            reference_time=10.0,
             expected_erasure_token=token_after_empty_purge,
         )
         async with storage.session(_SPACE.id) as session:
-            assert await session.get_salience((_FACT.id,)) == {_FACT.id: FactSalience()}
+            assert await session.get_salience((_FACT.id,)) == {}
 
     asyncio.run(exercise())
 
@@ -1094,6 +1089,7 @@ def test_concurrent_spaces_anchor_each_message_in_their_own_timezone() -> None:
             await storage.create_space(space)
             llm = Capture()
             memory = Memory(
+                date_parser=FakeDateParser(),
                 space_id=space.id,
                 storage=storage,
                 llm=llm,

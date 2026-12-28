@@ -48,6 +48,7 @@ from mnemotrace.ports.storage import SpaceSession, SpaceUnavailable
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.app import create_app
 from mnemotrace.server.settings import Settings
+from tests.ports.fakes import FakeDateParser
 
 from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder, FakeLLM
@@ -185,6 +186,7 @@ async def _scope(
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
         pool(database.runtime) as connections,
     ):
+        app.state.date_parser = FakeDateParser()
         app.state.embedder = FakeEmbedder()
         created = await client.post(
             "/v1/spaces", headers=headers, json={"name": "任务测试"}
@@ -745,6 +747,7 @@ def test_incomplete_write_config_keeps_recall_and_existing_operations_available(
                 ) as client,
             ):
                 assert app.state.embedder is not None
+                app.state.date_parser = FakeDateParser()
                 app.state.embedder = FakeEmbedder()
                 assert (await client.get("/readyz")).status_code == 200
                 result = await client.get(operation, headers=scope.headers)

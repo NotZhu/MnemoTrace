@@ -9,7 +9,7 @@ export function factTimestamp(iso: string): bigint {
 }
 
 export function factValidity(fact: FactItem, evaluatedAt: bigint): FactValidity {
-  if (fact.invalid_at !== null && factTimestamp(fact.invalid_at) <= evaluatedAt) return 'expired'
-  if (fact.valid_at !== null && factTimestamp(fact.valid_at) > evaluatedAt) return 'upcoming'
+  if (fact.invalid_at !== null && factTimestamp(fact.invalid_at.value) <= evaluatedAt) return 'expired'
+  if (fact.valid_at !== null && factTimestamp(fact.valid_at.value) > evaluatedAt) return 'upcoming'
   return 'current'
 }

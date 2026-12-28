@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import cast
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,12 +22,11 @@ from mnemotrace.adapters.dates import Text2DateParser
 from mnemotrace.application.recall import (
     Recall,
     RecallPurpose,
-    _candidates_within_boost,
     _channel_candidate_limit,
     _graph_edge_budget,
-    _recency_bonus,
+    _ranking_score,
+    _recency,
     _rerank_candidate_limit,
-    _score_with_boosts,
 )
 from mnemotrace.application.temporal_query import resolve_temporal_query
 from mnemotrace.domain.entity import Entity
@@ -36,13 +36,21 @@ from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.message import Message
 from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
-from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
+from mnemotrace.domain.temporal import (
+    FactKind,
+    Schedule,
+    TemporalValue,
+    TimePrecision,
+    TimeWindow,
+)
 from mnemotrace.domain.temporal_match import temporal_match
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
+from mnemotrace.ports.dates import DateParserUnavailable
 from mnemotrace.ports.inference import InferenceError
 from mnemotrace.ports.storage import SpaceSession
 from tests.ports.fakes import (
     FakeClock,
+    FakeDateParser,
     FakeEmbedder,
     FakeIdGenerator,
     FakeLLM,
@@ -112,7 +120,11 @@ def test_read_only_recall_combines_independent_hits() -> None:
     """同一事实只返回一次，任一通道的独占命中也可返回。"""
     storage, embedder = FakeStorage(), FakeEmbedder()
     reader = Memory.for_recall(
-        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=FakeClock()
+        date_parser=FakeDateParser(),
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=embedder,
+        clock=FakeClock(),
     )
 
     async def exercise() -> None:
@@ -186,6 +198,7 @@ def test_recall_uses_vector_rank_before_lexical_and_rerank_cutoffs(
                 embedding_space=embedder.embedding_space,
             )
         reader = Memory.for_recall(
+            date_parser=FakeDateParser(),
             space_id=_SPACE.id,
             storage=storage,
             embedder=embedder,
@@ -199,10 +212,10 @@ def test_recall_uses_vector_rank_before_lexical_and_rerank_cutoffs(
     asyncio.run(exercise())
 
 
-def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
+def test_recall_scores_all_visible_candidates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """新近度和显著度只调整已授权、能进入截断线的候选。"""
+    """新近度和显著度覆盖预算内全部可见候选。"""
     storage, embedder, clock = FakeStorage(), FakeEmbedder(), FakeClock()
     now = clock.now()
     old = now - 90 * 86_400
@@ -213,7 +226,7 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
         backfill, valid_at=TemporalValue(old, TimePrecision.SECOND), created_at=now
     )
     recent = replace(recent, valid_at=TemporalValue(now, TimePrecision.SECOND))
-    salience_before = FactSalience(2.5, now)
+    salience_before = FactSalience(1.2, now)
     strong = replace(
         _fact("strong", text), valid_at=TemporalValue(old, TimePrecision.SECOND)
     )
@@ -223,6 +236,7 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
         sensitive=True,
     )
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=embedder,
@@ -295,7 +309,7 @@ def test_recall_boosts_only_visible_facts_within_the_relevance_cutoff(
             recent.id,
             unknown.id,
         )
-        boost_ids = (*baseline_ids, recent.id, fourth.id, fifth.id)
+        boost_ids = (*baseline_ids, recent.id, fourth.id, fifth.id, sixth.id)
         assert reads == [baseline_ids, baseline_ids, boost_ids]
         assert salience_reads == []
         monkeypatch.setattr(
@@ -352,7 +366,11 @@ def test_recall_includes_historical_future_and_unknown_start_facts() -> None:
         valid_at=TemporalValue(now + 100.0, TimePrecision.SECOND),
     )
     reader = Memory.for_recall(
-        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=clock
+        date_parser=FakeDateParser(),
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=embedder,
+        clock=clock,
     )
 
     async def exercise() -> None:
@@ -383,11 +401,123 @@ def test_recall_includes_historical_future_and_unknown_start_facts() -> None:
     asyncio.run(exercise())
 
 
-def test_ranking_cutoff_includes_the_exact_maximum_boost_boundary() -> None:
-    """最高加成正好达到截断线时，候选仍可能保留。"""
-    ranking = [(FactId("a"), 1.05), (FactId("b"), 1.0), (FactId("c"), 0.99)]
-    assert _candidates_within_boost(ranking, 1) == ranking[:2]
-    assert _candidates_within_boost(ranking, 5) == ranking
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["rrf", "rerank", "timeout"])
+async def test_full_ranking_against_fixed_candidates(mode: str) -> None:
+    """单路 RRF 有 24 条，重排只取前 20 条。独立计算预算内预期顺序。"""
+    storage = FakeStorage()
+    await storage.create_space(replace(_SPACE, memory_decay=True))
+    text = "我目前在哪里工作"
+    now = 100.0
+    # 当下生效的状态同时获得两项加分，其余为未来状态。
+    active = {2, 3, 19, 20}
+    factors = {0: 0.8, 19: 1.2, 20: 1.2}
+    candidates = [
+        replace(
+            _fact(f"{i:02}", text),
+            valid_at=TemporalValue(
+                now if i in active else now + 1, TimePrecision.SECOND
+            ),
+        )
+        for i in range(24)
+    ]
+    async with storage.session(_SPACE.id, write=True) as writer:
+        await writer.upsert_entity(_SUBJECT)
+        await writer.save_facts(candidates, changed_at=now)
+        await writer.save_salience(
+            {candidates[i].id: FactSalience(value, now) for i, value in factors.items()}
+        )
+
+    # 1、2、3 最终分同为 0.625，先比基础分，再保持 RRF 顺序。
+    scores = {0: 0.9, 1: 0.625, 2: 0.5, 3: 0.5, 19: 0.7}
+    reranker = AsyncMock()
+    if mode == "timeout":
+        reranker.rerank.side_effect = TimeoutError
+    else:
+        reranker.rerank.return_value = [
+            (candidates[i].id, scores.get(i, 0.1)) for i in reversed(range(20))
+        ]
+    reader = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        clock=FakeClock(at=now),
+        date_parser=FakeDateParser(),
+        embedder=FakeEmbedder(),
+        reranker=reranker,
+    )
+    result = await reader.recall(
+        RecallQuery(text, top_k=5, prefer_recent=True, rerank=mode != "rrf")
+    )
+    if mode == "rrf":
+        reranker.rerank.assert_not_called()
+    else:
+        reranker.rerank.assert_awaited_once_with(
+            text, tuple((f.id, text) for f in candidates[:20])
+        )
+
+    expected = []
+    for i in range(24 if mode == "rrf" else 20):
+        base = scores.get(i, 0.1) if mode == "rerank" else 1 / (61 + i)
+        final = base * (1.25 if i in active else 1) * factors.get(i, 1)
+        expected.append((-final, -base, i))
+    order = [i for _, _, i in sorted(expected)[:5]]
+    if mode == "rerank":
+        assert order == [19, 0, 1, 2, 3]
+    assert (20 in order) == (mode == "rrf")
+    assert [item.fact_id for item in result.evidence] == [
+        candidates[i].id for i in order
+    ]
+    assert result.degraded_reasons == (
+        ("reranker_timeout",) if mode == "timeout" else ()
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("intent", ["history", "upcoming", "current"])
+async def test_time_match_changes_recall_order(intent: str) -> None:
+    """同文本的候选按 ID 进入召回，只有第二条匹配时间意图。"""
+    day = 86400
+    now = 400 * day
+
+    def sec(value: int) -> TemporalValue:
+        return TemporalValue(value, TimePrecision.SECOND)
+
+    if intent == "history":
+        text = "去年去了哪里"
+        parser = FakeDateParser(TimeWindow(0, 365 * day))
+        first = replace(_fact("a", text), kind=FactKind.EVENT, valid_at=sec(now - day))
+        second = replace(_fact("b", text), kind=FactKind.EVENT, valid_at=sec(day))
+    elif intent == "upcoming":
+        text = "下周有什么安排"
+        parser = FakeDateParser(TimeWindow(now + 7 * day, now + 14 * day))
+        second = replace(
+            _fact("b", text),
+            kind=FactKind.PLAN,
+            valid_at=sec(day),
+            schedule=Schedule(start=sec(now + 8 * day)),
+        )
+        first = replace(second, id=FactId("a"), invalid_at=sec(now - 1), expired_at=now)
+    else:
+        text = "目前在哪里工作"
+        parser = FakeDateParser()
+        second = replace(_fact("b", text), valid_at=sec(day))
+        first = replace(second, id=FactId("a"), invalid_at=sec(now), expired_at=now)
+
+    storage = FakeStorage()
+    await storage.create_space(_SPACE)
+    async with storage.session(_SPACE.id, write=True) as writer:
+        await writer.upsert_entity(_SUBJECT)
+        await writer.save_facts((first, second), changed_at=now)
+    reader = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        clock=FakeClock(at=now),
+        date_parser=parser,
+        embedder=FakeEmbedder(),
+    )
+    result = await reader.recall(RecallQuery(text, top_k=1))
+    assert not result.degraded_reasons
+    assert [item.fact_id for item in result.evidence] == [second.id]
 
 
 @pytest.mark.parametrize(
@@ -400,22 +530,19 @@ def test_recency_score_uses_a_thirty_day_half_life(
     """未知起点与未来起点为中性，已知历史起点的加成按半衰期变化。"""
     now = FakeClock().now()
     valid_at = None if age_days is None else now - age_days * 86_400
-    assert _score_with_boosts(
-        0.02, _recency_bonus(valid_at, now), 0.0
-    ) == pytest.approx(0.02 * factor)
+    assert _ranking_score(0.02, 0.0, _recency(valid_at, now), 1.0) == pytest.approx(
+        0.02 * factor
+    )
 
 
 @pytest.mark.parametrize(
-    ("recency_bonus", "normalized_salience", "factor"),
-    ((0.0, 0.0, 1.0), (0.0, 0.25, 1.0125), (0.02, 0.2, 1.03), (0.05, 1.0, 1.05)),
+    ("match", "recent", "factor"),
+    ((0, 0, 1), (0, 1, 1.05), (0.5, 1, 1.15), (1, 0, 1.20), (1, 1, 1.25)),
 )
-def test_recency_and_salience_share_the_boost_cap(
-    recency_bonus: float, normalized_salience: float, factor: float
+def test_time_rewards_add_before_scaling(
+    match: float, recent: float, factor: float
 ) -> None:
-    """两种信号可以叠加，整体加成至多 5%。"""
-    assert _score_with_boosts(
-        0.02, recency_bonus, normalized_salience
-    ) == pytest.approx(0.02 * factor)
+    assert _ranking_score(0.02, match, recent, 1.0) == pytest.approx(0.02 * factor)
 
 
 @pytest.mark.parametrize(("prefer_recent", "memory_decay"), _RANKING_OPTIONS)
@@ -449,6 +576,7 @@ def test_recall_boosts_after_scoring_the_bounded_rrf_pool(
             )
 
     memory = Memory(
+        date_parser=FakeDateParser(),
         decision=FakeDecision(),
         space_id=_SPACE.id,
         storage=storage,
@@ -465,17 +593,21 @@ def test_recall_boosts_after_scoring_the_bounded_rrf_pool(
             await writer.upsert_entity(_SUBJECT)
             await writer.save_facts(candidates, changed_at=10.0)
             await writer.save_salience(
-                {candidates[index].id: FactSalience(2.0, 100.0) for index in (5, 21)}
+                {candidates[index].id: FactSalience(1.2, 100.0) for index in (5, 21)}
             )
 
         result = await memory.recall(
             RecallQuery("发布规范", top_k=5, rerank=True, prefer_recent=prefer_recent),
         )
-        assert tuple(item.fact_id for item in result.evidence) == (
-            *(item.id for item in candidates[:4]),
-            candidates[5 if boosted else 4].id,
+        leaders = tuple(item.id for item in candidates[:4])
+        # 0.59 × 1.05 × 1.2 超过旧事实的 0.9 × 1.00625 × 约 0.802。
+        expected = (
+            (candidates[5].id, *leaders)
+            if prefer_recent and memory_decay
+            else (*leaders, candidates[5 if boosted else 4].id)
         )
-        assert result.degraded_reason is None
+        assert tuple(item.fact_id for item in result.evidence) == expected
+        assert result.degraded_reasons == ()
         assert result.rerank_applied
         replayed = await memory.recall(
             RecallQuery(
@@ -518,6 +650,7 @@ def test_recall_skips_reranking_for_a_single_candidate() -> None:
             raise AssertionError("单个候选无须调用重排器")
 
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -532,7 +665,7 @@ def test_recall_skips_reranking_for_a_single_candidate() -> None:
             await writer.save_facts((only_fact,), changed_at=10.0)
         result = await reader.recall(RecallQuery("发布规范", rerank=True))
         assert tuple(item.fact_id for item in result.evidence) == (only_fact.id,)
-        assert result.degraded_reason is None
+        assert result.degraded_reasons == ()
         assert not result.rerank_applied
 
     asyncio.run(exercise())
@@ -582,6 +715,7 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
 
     embedder = QueryEmbedder()
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=embedder,
@@ -599,7 +733,7 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
                 embedding_space=embedder.embedding_space,
             )
             target = shared if embedding_times_out else lexical
-            await writer.save_salience({target.id: FactSalience(3.0, 100.0)})
+            await writer.save_salience({target.id: FactSalience(1.2, 100.0)})
 
         result = await reader.recall(
             RecallQuery("发布规范", top_k=2, rerank=True, prefer_recent=prefer_recent),
@@ -610,13 +744,13 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
             assert ids == (
                 [shared.id, lexical.id] if boosted else [lexical.id, shared.id]
             )
-            assert result.degraded_reason == "embedding_timeout"
+            assert result.degraded_reasons == ("embedding_timeout",)
             assert await reader.recall(
                 RecallQuery("未命中", rerank=True, prefer_recent=prefer_recent),
-            ) == RecallResult((), "embedding_timeout", reference_time=100.0)
+            ) == RecallResult((), ("embedding_timeout",), reference_time=100.0)
         else:
             assert ids == [shared.id, lexical.id if boosted else semantic.id]
-            assert result.degraded_reason == "reranker_timeout"
+            assert result.degraded_reasons == ("reranker_timeout",)
 
     asyncio.run(exercise())
 
@@ -624,6 +758,7 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
 def test_recall_rejects_unconfigured_reranking_before_embedding() -> None:
     """显式开启未装配的重排器时报告配置错误。"""
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=FakeStorage(),
         embedder=_UnexpectedEmbedder(),
@@ -691,6 +826,7 @@ def test_recall_rejects_an_invalid_query_embedding(vectors: object) -> None:
 
     storage = AuthOnlyStorage()
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=InvalidEmbedder(),
@@ -732,6 +868,7 @@ def test_recall_rejects_invalid_reranking(
             return tuple((FactId(identifier), score) for identifier, score in ranking)
 
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=FakeEmbedder(),
@@ -791,6 +928,7 @@ def test_recall_candidate_budget_bounds(
 def test_recall_rejects_invalid_cosine_threshold(minimum: object) -> None:
     with pytest.raises(ValueError, match="vector_min_cosine"):
         Memory.for_recall(
+            date_parser=FakeDateParser(),
             space_id=_SPACE.id,
             storage=FakeStorage(),
             embedder=_UnexpectedEmbedder(),
@@ -805,9 +943,14 @@ def test_recall_includes_vectors_at_the_configured_cosine_threshold() -> None:
     similar = _fact("similar", "近似匹配")
     unrelated = _fact("unrelated", "其他主题")
     default = Memory.for_recall(
-        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=clock
+        date_parser=FakeDateParser(),
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=embedder,
+        clock=clock,
     )
     strict = Memory(
+        date_parser=FakeDateParser(),
         decision=FakeDecision(),
         space_id=_SPACE.id,
         storage=storage,
@@ -904,6 +1047,7 @@ def test_recall_rejects_invalid_track_usage_before_accessing_dependencies(
 
     monkeypatch.setattr(storage, "session", unexpected_session)
     reader = Memory.for_recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=_UnexpectedEmbedder(),
@@ -921,7 +1065,11 @@ def test_recall_returns_empty_evidence_for_no_hits() -> None:
     """已授权的空空间可以正常查询。"""
     storage = FakeStorage()
     reader = Memory.for_recall(
-        space_id=_SPACE.id, storage=storage, embedder=FakeEmbedder(), clock=FakeClock()
+        date_parser=FakeDateParser(),
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=FakeEmbedder(),
+        clock=FakeClock(),
     )
 
     async def exercise() -> None:
@@ -957,6 +1105,7 @@ def test_context_budget_keeps_and_tracks_reranked_prefix(
             return tuple((fact_id, scores[fact_id]) for fact_id, _ in documents)
 
     reader = Recall(
+        date_parser=FakeDateParser(),
         purpose=RecallPurpose.CONTEXT,
         space_id=_SPACE.id,
         storage=storage,
@@ -997,7 +1146,11 @@ def test_source_options_reject_invalid_rank(rank: object) -> None:
 async def test_source_selection_follows_final_rank_and_fact_budget() -> None:
     storage, embedder = FakeStorage(), FakeEmbedder()
     reader = Memory.for_recall(
-        space_id=_SPACE.id, storage=storage, embedder=embedder, clock=FakeClock()
+        date_parser=FakeDateParser(),
+        space_id=_SPACE.id,
+        storage=storage,
+        embedder=embedder,
+        clock=FakeClock(),
     )
     await storage.create_space(_SPACE)
     session = SessionId("s")
@@ -1042,6 +1195,7 @@ async def test_source_selection_follows_final_rank_and_fact_budget() -> None:
         and one.source_messages == both.source_messages[:2]
     )
     context = Recall(
+        date_parser=FakeDateParser(),
         space_id=_SPACE.id,
         storage=storage,
         embedder=embedder,
@@ -1052,3 +1206,134 @@ async def test_source_selection_follows_final_rank_and_fact_budget() -> None:
     assert clipped.truncated and clipped.source_messages == one.source_messages
     assert not clipped.source_messages_truncated
     assert len(clipped.evidence) == 1 and not both.truncated
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("timeout", ["embedding", "reranker", None])
+@pytest.mark.parametrize("date_first", [True, False])
+async def test_parallel_date_failure_keeps_direction_and_suppresses_usage(
+    timeout: str | None, date_first: bool
+) -> None:
+    storage = FakeStorage()
+    await storage.create_space(replace(_SPACE, memory_decay=True))
+    query = "我目前在哪里工作"
+    old = replace(
+        _fact("a", query),
+        valid_at=TemporalValue(10, TimePrecision.SECOND),
+        invalid_at=TemporalValue(50, TimePrecision.SECOND),
+        expired_at=60,
+    )
+    current = replace(
+        _fact("b", query), valid_at=TemporalValue(80, TimePrecision.SECOND)
+    )
+    async with storage.session(_SPACE.id, write=True) as writer:
+        await writer.upsert_entity(_SUBJECT)
+        await writer.save_facts((old, current), changed_at=100)
+    ready = asyncio.Barrier(2)
+    first = asyncio.Event()
+
+    async def fail_date(*args: object) -> None:
+        await ready.wait()
+        if date_first:
+            first.set()
+        else:
+            await first.wait()
+        raise DateParserUnavailable
+
+    class Embedder(FakeEmbedder):
+        async def embed(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+            await ready.wait()
+            if date_first:
+                await first.wait()
+            else:
+                first.set()
+            if timeout == "embedding":
+                raise TimeoutError
+            return await super().embed(texts)
+
+    parser = AsyncMock()
+    parser.parse.side_effect = fail_date
+    reranker = AsyncMock()
+    reranker.rerank.side_effect = TimeoutError
+    recall = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        clock=FakeClock(),
+        embedder=Embedder(),
+        date_parser=parser,
+        reranker=reranker,
+    )
+    async with asyncio.timeout(3):
+        result, usage = await recall.recall_with_usage(
+            RecallQuery(query, rerank=timeout is not None), track_usage=True
+        )
+    parser.parse.assert_awaited_once()
+    assert reranker.rerank.await_count == int(timeout == "reranker")
+    expected = (f"{timeout}_timeout",) if timeout else ()
+    assert result.degraded_reasons == (*expected, "date_parser_unavailable")
+    assert [hit.fact_id for hit in result.evidence] == [current.id, old.id]
+    assert usage is None
+
+
+@pytest.mark.anyio
+async def test_cancelling_recall_releases_date_task() -> None:
+    storage = FakeStorage()
+    parser = AsyncMock()
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def block(*args: object) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    parser.parse.side_effect = block
+    recall = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        clock=FakeClock(),
+        embedder=FakeEmbedder(),
+        date_parser=parser,
+    )
+    query = RecallQuery("今天")
+    with pytest.raises(LookupError):
+        await recall.recall(query)
+    parser.parse.assert_not_called()
+    await storage.create_space(_SPACE)
+    task = asyncio.create_task(recall.recall(query))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert stopped.is_set()
+
+
+@pytest.mark.anyio
+async def test_date_budget_includes_waiting_for_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    await storage.create_space(_SPACE)
+    ready = asyncio.Event()
+
+    async def wait_for_worker(*args: object) -> tuple[TimeWindow, ...]:
+        await ready.wait()
+        return ()
+
+    parser = AsyncMock()
+    parser.parse.side_effect = wait_for_worker
+    recall = Recall(
+        space_id=_SPACE.id,
+        storage=storage,
+        clock=FakeClock(),
+        embedder=FakeEmbedder(),
+        date_parser=parser,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr("mnemotrace.application.recall._DATE_BUDGET_SECONDS", 0)
+        result = await recall.recall(RecallQuery("今天"))
+    assert result.degraded_reasons == ("date_parser_unavailable",)
+    ready.set()
+    assert (await recall.recall(RecallQuery("无日期"))).degraded_reasons == ()
+    assert parser.parse.await_count == 2

@@ -231,7 +231,7 @@ function setupPage(pageName) {
             fact_id: 'd'.repeat(32),
             changed_at: iso,
             before: null,
-            after: { valid_at: iso, invalid_at: null },
+            after: { valid_at: { value: iso, precision: 'SECOND' }, invalid_at: null },
             cutoff_triggers: includeSensitive ? [{ fact_id: 'f'.repeat(32), valid_end: iso, source_message_ids: [] }] : [],
           }] : [],
         }],

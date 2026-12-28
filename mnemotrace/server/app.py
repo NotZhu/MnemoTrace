@@ -63,10 +63,17 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             ) as inference,
             pool,
             RecallUsageQueue(runtime_clock).run() as recall_usage,
-            AsyncExitStack() as mcp_lifespan,
+            AsyncExitStack() as resources,
         ):
+            if inference.embedder is not None:
+                from ..adapters.dates import Text2DateParser
+
+                parser = Text2DateParser()
+                resources.push_async_callback(parser.aclose)
+                await parser.warmup()
+                app.state.date_parser = parser
             if mcp is not None:
-                await mcp_lifespan.enter_async_context(mcp.server.session_manager.run())
+                await resources.enter_async_context(mcp.server.session_manager.run())
             app.state.embedder = inference.embedder
             app.state.reranker = inference.reranker
             app.state.llm = inference.llm
@@ -88,6 +95,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
             try:
                 yield
             finally:
+                app.state.date_parser = None
                 app.state.recall_usage = None
 
     app = FastAPI(
@@ -100,6 +108,7 @@ def create_app(settings: Settings, *, clock: Clock | None = None) -> FastAPI:
     )
     app.state.pool = pool
     app.state.maintenance_timeout = settings.runtime.database_timeouts.maintenance
+    app.state.date_parser = None
     app.state.embedder = None
     app.state.reranker = None
     app.state.llm = None

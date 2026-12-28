@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import psycopg
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient, RemoteProtocolError, Response
 from starlette.types import Message as ASGIMessage
@@ -37,6 +37,7 @@ from mnemotrace.domain.profile import Profile, ProfileEntry
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.temporal import FactKind, TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
+from mnemotrace.ports.dates import DateParserUnavailable
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.__main__ import main as server_main
 from mnemotrace.server.app import create_app
@@ -53,7 +54,7 @@ from mnemotrace.server.mcp.settings import MCP_TOOLS
 from mnemotrace.server.mcp.tools import RecallInput, _recall
 from mnemotrace.server.settings import Settings
 from mnemotrace.server.v1.memories import _AnswerStreamingResponse
-from tests.ports.fakes import FakeClock, FakeEmbedder, FakeStorage
+from tests.ports.fakes import FakeClock, FakeDateParser, FakeEmbedder, FakeStorage
 
 
 @pytest.fixture
@@ -491,6 +492,17 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
         item["type"] for item in recall_request["properties"]["rerank"]["anyOf"]
     } == {"boolean", "null"}
     assert "rerank" not in recall_request["required"]
+    response = schemas["RecallResponse"]
+    assert "degraded_reasons" in response["required"]
+    assert "degraded_reason" not in response["properties"]
+    reasons = response["properties"]["degraded_reasons"]
+    assert reasons["type"] == "array"
+    assert reasons["items"] == {"$ref": "#/components/schemas/RecallDegradedReason"}
+    assert schemas["RecallDegradedReason"]["enum"] == [
+        "embedding_timeout",
+        "reranker_timeout",
+        "date_parser_unavailable",
+    ]
     assert "rerank_applied" in schemas["RecallResponse"]["required"]
     assert "truncated" in schemas["RecallResponse"]["required"]
     assert {"source_messages", "source_messages_truncated"} <= set(
@@ -920,11 +932,10 @@ async def test_answer_stream_closes_when_client_disconnects_during_send() -> Non
     assert closed
 
 
-@pytest.mark.anyio
-async def test_only_context_endpoints_clip_fact_prefix() -> None:
-    """同一批事实，HTTP 检索保留全部，问答和 MCP 仅返回可放入上下文的前缀。"""
+@pytest.fixture
+async def recall_app() -> tuple[FastAPI, FakeStorage, Space]:
     storage = FakeStorage()
-    space = Space(SpaceId("a" * 32), "owner", "合成空间", 10.0)
+    space = Space(SpaceId("a" * 32), "owner", "合成空间", 10.0, memory_decay=True)
     await storage.create_space(space)
     subject = Entity(space.id, "用户")
     facts = tuple(
@@ -954,7 +965,101 @@ async def test_only_context_endpoints_clip_fact_prefix() -> None:
         Settings(RuntimeSettings("dbname=unused")), clock=FakeClock(at=20.0)
     )
     app.dependency_overrides[authorized_storage] = lambda: storage
+    app.state.date_parser = FakeDateParser()
     app.state.embedder = FakeEmbedder()
+    app.state.recall_usage = AsyncMock()
+    return app, storage, space
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("endpoint", "version", "disconnect"),
+    [
+        ("recall", "2.3", None),
+        ("recall", "2.3", "before"),
+        ("answer", "2.3", None),
+        ("answer", "2.3", "before"),
+        ("answer", "2.3", "first_frame"),
+        ("recall", "2.4", None),
+        ("recall", "2.4", "error"),
+        ("answer", "2.4", None),
+        ("answer", "2.4", "error"),
+    ],
+)
+async def test_usage_requires_sent_evidence(
+    recall_app: tuple[FastAPI, FakeStorage, Space],
+    endpoint: str,
+    version: str,
+    disconnect: str | None,
+) -> None:
+    """覆盖静默断连、发送异常，以及首帧成功后模型失败。"""
+    app, _, space = recall_app
+    submit = app.state.recall_usage.submit
+    app.state.llm = MagicMock()
+    app.state.llm.stream_complete.side_effect = TimeoutError
+    bodies: list[bytes] = []
+    body = json.dumps({"query": "合成档案"}).encode()
+    disconnected = asyncio.Event()
+    if disconnect == "before":
+        disconnected.set()
+
+    async def receive() -> ASGIMessage:
+        nonlocal body
+        if body:
+            payload, body = body, b""
+            return {"type": "http.request", "body": payload}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: ASGIMessage) -> None:
+        # Uvicorn 的 ASGI 2.3 实现会静默丢弃断连后的发送。
+        if message["type"] != "http.response.body":
+            return
+        if disconnect == "first_frame":
+            disconnected.set()
+        if disconnected.is_set():
+            return
+        if not bodies:
+            submit.assert_not_called()
+            if disconnect == "error":
+                raise OSError("synthetic disconnect")
+        else:
+            submit.assert_awaited_once()
+        bodies.append(message["body"])
+
+    scope = {
+        "type": "http",
+        "asgi": {"spec_version": version},
+        "method": "POST",
+        "path": f"/v1/spaces/{space.id.value}/{endpoint}",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+    }
+    if disconnect in ("before", "first_frame"):
+        await app(scope, receive, send)
+        submit.assert_not_called()
+        app.state.llm.stream_complete.assert_not_called()
+    elif disconnect == "error":
+        with pytest.raises(RuntimeError, match="HTTP response interrupted"):
+            await app(scope, receive, send)
+        submit.assert_not_called()
+    else:
+        await app(scope, receive, send)
+        submit.assert_awaited_once()
+        if endpoint == "answer":
+            assert b"model_failed" in bodies[1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("degraded", [False, True])
+async def test_only_context_endpoints_clip_fact_prefix(
+    recall_app: tuple[FastAPI, FakeStorage, Space], degraded: bool
+) -> None:
+    """HTTP、问答和 MCP 共享降级原因，只有上下文入口裁剪证据。"""
+    app, storage, space = recall_app
+    if degraded:
+        app.state.embedder.embed = AsyncMock(side_effect=TimeoutError)
+        app.state.date_parser.parse = AsyncMock(side_effect=DateParserUnavailable)
     path = f"/v1/spaces/{space.id.value}"
     query = {"query": "合成档案", "include_source_messages": True}
     async with AsyncClient(
@@ -962,6 +1067,9 @@ async def test_only_context_endpoints_clip_fact_prefix() -> None:
     ) as client:
         all_facts = (await client.post(f"{path}/recall", json=query)).json()
         answer = await client.post(f"{path}/answer", json=query)
+    assert all_facts["degraded_reasons"] == (
+        ["embedding_timeout", "date_parser_unavailable"] if degraded else []
+    )
     assert len(all_facts["evidence"]) == 3 and not all_facts["truncated"]
     expected = all_facts | {"evidence": all_facts["evidence"][:2], "truncated": True}
     assert json.loads(answer.text.splitlines()[1].removeprefix("data: ")) == expected
@@ -976,6 +1084,7 @@ async def test_only_context_endpoints_clip_fact_prefix() -> None:
     )
     mcp = await _recall(call, RecallInput.model_validate(query))
     assert mcp.model_dump(mode="json") == expected
+    assert app.state.recall_usage.submit.await_count == (0 if degraded else 2)
 
 
 @pytest.mark.anyio
@@ -1089,6 +1198,7 @@ async def test_pre_epoch_times_round_trip_over_http() -> None:
     clock = FakeClock(at=end.timestamp())
     app = create_app(Settings(RuntimeSettings("dbname=unused")), clock=clock)
     app.dependency_overrides[authorized_storage] = lambda: storage
+    app.state.date_parser = FakeDateParser()
     app.state.embedder = FakeEmbedder()
     path = f"/v1/spaces/{space.id.value}"
     async with AsyncClient(

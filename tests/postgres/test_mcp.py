@@ -38,6 +38,7 @@ from mnemotrace.server.mcp.access import AuthorizedMcpRequest
 from mnemotrace.server.mcp.settings import McpSettings
 from mnemotrace.server.mcp.tools import SessionDetailInput, _get_session
 from mnemotrace.server.settings import Settings
+from tests.ports.fakes import FakeDateParser
 
 from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder
@@ -208,6 +209,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                 headers={"Authorization": f"Bearer {key.token}"},
             ) as rest,
         ):
+            app.state.date_parser = FakeDateParser()
             app.state.embedder = FakeEmbedder()
             app.state.operations = PostgresOperations(
                 conn, SubmissionSettings(10, True)
@@ -350,6 +352,7 @@ def test_mcp_write_replay_publish_recall_and_erasure(
                     t.input_schema for t in listed.tools if t.name == "recall"
                 )
                 assert "reference_time" in schema["properties"]
+                assert "prefer_recent" in schema["properties"]
                 for removed in ("as_of", "max_source_chars", "max_evidence_chars"):
                     assert removed not in schema["properties"]
                     invalid = await mcp.call_tool("recall", search | {removed: 1})

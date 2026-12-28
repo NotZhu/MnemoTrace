@@ -37,7 +37,7 @@ export type RecallFilterRequest = components['schemas']['RecallFilterRequest']
 export type RecallRequest = components['schemas']['RecallRequest']
 export type RecallEvidence = components['schemas']['EvidenceResponse']
 export type RecallResponse = components['schemas']['RecallResponse']
-export type RecallDegradedReason = NonNullable<RecallResponse['degraded_reason']>
+export type RecallDegradedReason = RecallResponse['degraded_reasons'][number]
 export type AnswerRequest = components['schemas']['AnswerRequest']
 export type AnswerStatus = 'answered' | 'no_evidence' | 'model_not_configured' | 'model_failed' | 'empty'
 
@@ -202,7 +202,7 @@ const CURSOR_TOKEN = /^[A-Za-z0-9_-]+$/
 const IDEMPOTENCY_KEY = /^[!-~]{1,128}$/
 const OPERATION_STATUSES = new Set<OperationStatus>(['queued', 'running', 'succeeded', 'failed'])
 const ANSWER_STATUSES = new Set<AnswerStatus>(['answered', 'no_evidence', 'model_not_configured', 'model_failed', 'empty'])
-const DEGRADED_REASONS = new Set<RecallDegradedReason>(['embedding_timeout', 'reranker_timeout'])
+const DEGRADED_REASONS = new Set<RecallDegradedReason>(['embedding_timeout', 'reranker_timeout', 'date_parser_unavailable'])
 
 function isValidResourceId(id: string | null | undefined): id is string {
   return typeof id === 'string' && RESOURCE_ID.test(id)
@@ -239,11 +239,18 @@ function isOptionalDateTime(value: string | null | undefined): boolean {
   return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
 }
 
+const TIME_PRECISIONS = new Set(['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'])
+
+function isTemporal(time: FactItem['valid_at']): boolean {
+  return time === null || (typeof time?.value === 'string' && isOptionalDateTime(time.value)
+    && TIME_PRECISIONS.has(time.precision))
+}
+
 function isFactItem(item: FactItem): boolean {
   return isValidResourceId(item?.fact_id)
     && typeof item.text === 'string'
-    && isOptionalDateTime(item.valid_at)
-    && isOptionalDateTime(item.invalid_at)
+    && isTemporal(item.valid_at)
+    && isTemporal(item.invalid_at)
     && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
     && isOptionalDateTime(item.expired_at)
     && typeof item.sensitive === 'boolean'
@@ -276,8 +283,8 @@ function isRelationItem(value: RecallEvidence['relation']): boolean {
 function isEvidenceItem(item: RecallEvidence): boolean {
   return isValidResourceId(item?.fact_id)
     && typeof item.text === 'string'
-    && isOptionalDateTime(item.valid_at)
-    && isOptionalDateTime(item.invalid_at)
+    && isTemporal(item.valid_at)
+    && isTemporal(item.invalid_at)
     && Array.isArray(item.source_message_ids) && item.source_message_ids.every(id => isValidResourceId(id))
     && isRelationItem(item.relation)
 }
@@ -286,8 +293,8 @@ function isRecallResponse(payload: unknown): payload is RecallResponse {
   const value = payload as Partial<RecallResponse> | null
   return value != null
     && Array.isArray(value.evidence) && value.evidence.every(item => isEvidenceItem(item))
-    && (value.degraded_reason === null
-      || (value.degraded_reason !== undefined && DEGRADED_REASONS.has(value.degraded_reason)))
+    && Array.isArray(value.degraded_reasons)
+    && value.degraded_reasons.every(reason => DEGRADED_REASONS.has(reason))
     && typeof value.source_messages_truncated === 'boolean'
     && (value.source_messages === null || (Array.isArray(value.source_messages)
       && value.source_messages.every(isMessageItem)))
@@ -333,7 +340,7 @@ function graphView(data: GraphResponse): GraphView {
   if (ids.size !== data.nodes.length || data.edges.some(edge => !isValidResourceId(edge?.fact_id)
     || !ids.has(edge.subject_entity_id) || !ids.has(edge.object_entity_id)
     || typeof edge.predicate !== 'string' || !edge.predicate.trim() || typeof edge.text !== 'string'
-    || !isOptionalDateTime(edge.valid_at) || !isOptionalDateTime(edge.invalid_at)
+    || !isTemporal(edge.valid_at) || !isTemporal(edge.invalid_at)
     || !['current', 'history', 'future'].includes(edge.status))) {
     throw new ApiError(502, t.errors.invalidResponse)
   }
@@ -343,8 +350,8 @@ function graphView(data: GraphResponse): GraphView {
     edges: data.edges.map(edge => ({
       source: edge.subject_entity_id, target: edge.object_entity_id, predicate: edge.predicate,
       fact_id: edge.fact_id, fact_text: edge.text, status: edge.status, live: edge.status === 'current',
-      valid_at_h: edge.valid_at ? formatDateTime(edge.valid_at) : undefined,
-      invalid_at_h: edge.invalid_at ? formatDateTime(edge.invalid_at) : null,
+      valid_at_h: edge.valid_at ? formatDateTime(edge.valid_at.value) : undefined,
+      invalid_at_h: edge.invalid_at ? formatDateTime(edge.invalid_at.value) : null,
     })),
   }
 }

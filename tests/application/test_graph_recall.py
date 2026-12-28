@@ -20,6 +20,7 @@ from mnemotrace.domain.values import EntityRef, LiteralValue, Predicate
 from mnemotrace.ports.queries import FactFilter
 from tests.ports.fakes import (
     FakeClock,
+    FakeDateParser,
     FakeEmbedder,
     FakeIdGenerator,
     FakeLLM,
@@ -81,6 +82,7 @@ def test_graph_recall_expands_subjects_and_returns_flat_relation_evidence() -> N
         literal = replace(seed, id=FactId("b-literal"), object=LiteralValue("发布事项"))
         await _seed(storage, (origin, bridge, target), (seed, follow, literal))
         memory = Memory(
+            date_parser=FakeDateParser(),
             decision=FakeDecision(),
             space_id=_SPACE.id,
             storage=storage,
@@ -263,6 +265,11 @@ def test_graph_candidates_participate_in_inference_and_timeout_fallback(
             (seed, follow),
             memory_decay=mode == "explicit_seed",
         )
+        if mode == "explicit_seed":
+            async with storage.session(_SPACE.id, write=True) as writer:
+                await writer.save_salience(
+                    dict.fromkeys((seed.id, follow.id), FactSalience())
+                )
 
         class Embedder(FakeEmbedder):
             async def embed(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
@@ -284,6 +291,7 @@ def test_graph_candidates_participate_in_inference_and_timeout_fallback(
                 return ((follow.id, 1.0), (seed.id, 0.5))
 
         recall = Memory.for_recall(
+            date_parser=FakeDateParser(),
             space_id=_SPACE.id,
             storage=storage,
             embedder=Embedder(),
@@ -299,11 +307,11 @@ def test_graph_candidates_participate_in_inference_and_timeout_fallback(
             RecallQuery(query, graph=options, top_k=2, rerank=True)
         )
         if mode == "rerank":
-            assert result.degraded_reason is None
+            assert result.degraded_reasons == ()
             assert [item.fact_id for item in result.evidence] == [follow.id, seed.id]
         else:
-            assert result.degraded_reason == (
-                "reranker_timeout" if mode == "rerank_timeout" else "embedding_timeout"
+            assert result.degraded_reasons == (
+                "reranker_timeout" if mode == "rerank_timeout" else "embedding_timeout",
             )
             assert [item.fact_id for item in result.evidence] == [seed.id, follow.id]
         if mode == "explicit_seed":
@@ -313,12 +321,12 @@ def test_graph_candidates_participate_in_inference_and_timeout_fallback(
                 )
             )
             async with storage.session(_SPACE.id, write=True) as writer:
-                await writer.save_salience({follow.id: FactSalience(3.0, 100.0)})
+                await writer.save_salience({follow.id: FactSalience(1.2, 100.0)})
             salient = await recall.recall(
                 RecallQuery(query, graph=options, top_k=1, rerank=True)
             )
             assert salient == recent
-            assert salient.degraded_reason == "embedding_timeout"
+            assert salient.degraded_reasons == ("embedding_timeout",)
             assert [item.fact_id for item in salient.evidence] == [follow.id]
 
     asyncio.run(exercise())

@@ -77,13 +77,18 @@ def _select_window(
     return first_upcoming
 
 
+def _direction_signals(text: str) -> tuple[str, bool, bool]:
+    normalized = _VERSION.sub(" ", text)
+    past_signal = bool(_PAST.search(normalized))
+    upcoming_signal = bool(_UPCOMING.search(normalized)) and not past_signal
+    return normalized, past_signal, upcoming_signal
+
+
 async def resolve_temporal_query(
     text: str, reference_time: float, timezone: str, parser: DateParser
 ) -> TemporalQuery:
     """按空间日历解析一次，保留完整日期表达和原始检索文本。"""
-    normalized = _VERSION.sub(" ", text)
-    past_signal = bool(_PAST.search(normalized))
-    upcoming_signal = bool(_UPCOMING.search(normalized)) and not past_signal
+    normalized, past_signal, upcoming_signal = _direction_signals(text)
     zone = ZoneInfo(timezone)
     anchor = local_datetime(reference_time, timezone=zone)
     if anchor is not None and (today := _today_window(anchor, zone)) is not None:
@@ -97,6 +102,18 @@ async def resolve_temporal_query(
         )
         if selected is not None:
             return selected
+    return _direction(normalized, reference_time, upcoming_signal)
+
+
+def fallback_direction(text: str, reference_time: float) -> TemporalQuery:
+    """日期解析不可用时仅保留独立方向，避免重试。"""
+    normalized, _, upcoming_signal = _direction_signals(text)
+    return _direction(normalized, reference_time, upcoming_signal)
+
+
+def _direction(
+    normalized: str, reference_time: float, upcoming_signal: bool
+) -> TemporalQuery:
     if upcoming_signal:
         return TemporalQuery(TemporalIntent.UPCOMING, TimeWindow(reference_time, inf))
     if _CURRENT.search(normalized):

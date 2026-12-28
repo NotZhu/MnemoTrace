@@ -10,6 +10,7 @@ from ..application.operations import Operation, OperationStatus, SubmitCommand
 from ..application.profile_refresh import PendingRefreshStatus, ProfileRefreshState
 from ..domain.ids import SessionId, SpaceId
 from ..domain.profile import Profile
+from ..ports.dates import DateParser
 from ..ports.inference import LLM, Embedder
 from ..ports.reranker import Reranker
 from ..ports.runtime import Clock
@@ -75,9 +76,16 @@ class SubmitProfileRefresh(Protocol):
 class RecallDependencies:
     """提供召回所用的模型和可选的强化队列。"""
 
+    date_parser: DateParser | None
     embedder: Embedder | None
     reranker: Reranker | None
     usage_queue: RecallUsageQueue | None
+
+    def require_date_parser(self) -> DateParser:
+        """嵌入模型可用时，服务应已同步装配日期解析器。"""
+        if self.date_parser is None:
+            raise RuntimeError("已配置嵌入模型但未装配日期解析器")
+        return self.date_parser
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,7 @@ async def recall_dependencies(request: Request) -> RecallDependencies:
     """取得应用装配的召回模型和强化队列。"""
     state = request.app.state
     return RecallDependencies(
+        date_parser=cast(DateParser | None, state.date_parser),
         embedder=cast(Embedder | None, state.embedder),
         reranker=cast(Reranker | None, state.reranker),
         usage_queue=cast(RecallUsageQueue | None, state.recall_usage),
@@ -101,6 +110,7 @@ async def answer_dependencies(request: Request) -> AnswerDependencies:
     """取得应用装配的问答模型、召回模型和强化队列。"""
     state = request.app.state
     return AnswerDependencies(
+        date_parser=cast(DateParser | None, state.date_parser),
         embedder=cast(Embedder | None, state.embedder),
         reranker=cast(Reranker | None, state.reranker),
         llm=cast(LLM | None, state.llm),

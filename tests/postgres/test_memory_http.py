@@ -24,7 +24,7 @@ from mnemotrace.application.salience import reinforce_context_facts
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.enums import Source
 from mnemotrace.domain.ids import FactId, SessionId, SpaceId
-from mnemotrace.domain.salience import FactSalience
+from mnemotrace.domain.salience import FactSalience, reinforce
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Label, Predicate
@@ -35,7 +35,7 @@ from mnemotrace.ports.storage import CutoffTrigger, Storage
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server import app as server_app
 from mnemotrace.server.settings import Settings
-from tests.ports.fakes import FakeClock, FakeEmbedder, FakeLLM
+from tests.ports.fakes import FakeClock, FakeDateParser, FakeEmbedder, FakeLLM
 
 from .conftest import PgDatabase
 from .sample import SESSION, fact, message, pool, resource_id, run, space
@@ -149,6 +149,7 @@ async def _http(
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
         if embedder is not None:
+            app.state.date_parser = FakeDateParser()
             app.state.embedder = embedder
         if reranker is not None:
             app.state.reranker = reranker
@@ -406,6 +407,7 @@ def test_recall_filters_candidates_before_ranking(
                 "channellex", filters={"labels": [], "source": "manual"}, top_k=1
             ) == ["a-00"]
             reader = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=storage,
                 embedder=embedder,
@@ -863,6 +865,7 @@ def test_http_recall_matches_core_order_and_boundaries(
         ):
             storage = PostgresStorage(connections, owner_id=corpus.scope.owner_id)
             reader = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=corpus.scope.id,
                 storage=storage,
                 embedder=embedder,
@@ -979,7 +982,7 @@ def test_http_recall_matches_core_order_and_boundaries(
                             "predicate": relation.predicate.value,
                             "object_entity_id": relation.object_entity_id.value,
                         }
-                assert actual.json()["degraded_reason"] is None
+                assert actual.json()["degraded_reasons"] == []
                 if reference_time in (19.0, 20.0):
                     assert resource_id("old") in ids and resource_id("current") in ids
                 if graph == GraphRecallOptions():
@@ -1030,7 +1033,7 @@ def test_http_recall_matches_core_order_and_boundaries(
             async with storage.session(corpus.scope.id, write=True) as writer:
                 await writer.upsert_entity(subject)
                 await writer.save_facts((older, recent), changed_at=now)
-                await writer.save_salience({recent.id: FactSalience(2.0, now)})
+                await writer.save_salience({recent.id: FactSalience(1.2, now)})
 
             for enabled, options, expected_id in (
                 (False, {}, older.id),
@@ -1454,7 +1457,7 @@ def test_http_recall_inference_configuration_and_errors(
             assert timeout.status_code == 200
             assert timeout.json() == {
                 "evidence": [],
-                "degraded_reason": "embedding_timeout",
+                "degraded_reasons": ["embedding_timeout"],
                 "rerank_applied": False,
                 "truncated": False,
                 "source_messages": None,
@@ -1556,7 +1559,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
 
     async def exercise() -> None:
         nonlocal provider_mode
-        queued = asyncio.Future[tuple[RecallUsage, bool]]()
+        queued = asyncio.Future[RecallUsage]()
         resume = asyncio.Event()
         finished = asyncio.Future[Exception | None]()
 
@@ -1566,23 +1569,17 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             space_id: SpaceId,
             fact_ids: Sequence[FactId],
             *,
-            reference_time: float,
             expected_erasure_token: str,
             exclude_sensitive: bool,
-            require_memory_decay: bool,
         ) -> None:
             calls.append(tuple(fact_ids))
             if not queued.done():
                 queued.set_result(
-                    (
-                        RecallUsage(
-                            space_id,
-                            tuple(fact_ids),
-                            reference_time,
-                            expected_erasure_token,
-                            exclude_sensitive,
-                        ),
-                        require_memory_decay,
+                    RecallUsage(
+                        space_id,
+                        tuple(fact_ids),
+                        expected_erasure_token,
+                        exclude_sensitive,
                     )
                 )
             await resume.wait()
@@ -1592,10 +1589,8 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
                     clock,
                     space_id,
                     fact_ids,
-                    reference_time=reference_time,
                     expected_erasure_token=expected_erasure_token,
                     exclude_sensitive=exclude_sensitive,
-                    require_memory_decay=require_memory_decay,
                 )
             except Exception as exc:
                 if not finished.done():
@@ -1616,7 +1611,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             storage = PostgresStorage(connections, owner_id=corpus.sibling.owner_id)
             path = f"/v1/spaces/{scope_id.value}"
             headers = corpus.headers
-            original_salience = FactSalience(2.0, now)
+            original_salience = FactSalience(1.2, now)
 
             async def seed() -> None:
                 async with storage.session(scope_id, write=True) as writer:
@@ -1639,7 +1634,7 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
 
             await seed()
             basic = tuple(item.id for item in items[:5])
-            boosted = (*basic[:4], items[5].id)
+            boosted = (*basic[:2], items[5].id, *basic[2:4])
             assert evidence(await recall()) == basic
             for payload in (
                 {},
@@ -1683,17 +1678,17 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
             degraded = await recall()
             local_order = evidence(degraded)
             assert local_order
-            assert degraded.json()["degraded_reason"] == "reranker_timeout"
+            assert degraded.json()["degraded_reasons"] == ["reranker_timeout"]
             assert degraded.json()["rerank_applied"] is False
             provider_mode = "rank-gateway-timeout"
             degraded = await recall()
             assert gateway_attempts == 2
             assert evidence(degraded) == local_order
-            assert degraded.json()["degraded_reason"] == "reranker_timeout"
+            assert degraded.json()["degraded_reasons"] == ["reranker_timeout"]
             provider_mode = "embed-timeout"
             degraded = await recall()
             assert evidence(degraded)
-            assert degraded.json()["degraded_reason"] == "embedding_timeout"
+            assert degraded.json()["degraded_reasons"] == ["embedding_timeout"]
             provider_mode = "bad-score"
             invalid = await recall()
             assert (invalid.status_code, invalid.json()["code"]) == (
@@ -1711,11 +1706,10 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
                 response = await recall()
             assert response.json()["truncated"] is False
             assert evidence(response) == expected
-            usage, require_memory_decay = await queued
+            usage = await queued
             assert usage.space_id == scope_id
             assert usage.fact_ids == expected
-            assert usage.reference_time == now
-            assert usage.exclude_sensitive and require_memory_decay
+            assert usage.exclude_sensitive
             assert calls == [expected]
             if after_queue == "disable":
                 assert (
@@ -1754,14 +1748,14 @@ def test_http_tracks_only_final_reranked_evidence_and_rechecks_visibility(
                 states = await reader.get_salience(tuple(item.id for item in items))
             untouched = after_queue in {"disable", "purge"}
             for item in items[:5]:
-                assert states[item.id] == (
-                    FactSalience()
+                assert states.get(item.id) == (
+                    None
                     if untouched or item.id not in expected
-                    else FactSalience(1.5, clock.now())
+                    else reinforce(item, None, clock.now())
                 )
             assert states[items[5].id] == (
-                original_salience.reinforce(now + 1)
-                if after_queue == "write"
+                reinforce(items[5], original_salience, now + 1)
+                if after_queue in {"write", "expire"}
                 else original_salience
             )
 
@@ -1799,6 +1793,7 @@ def test_answer_releases_only_connection_while_waiting_for_model_and_streaming(
             ) as client,
         ):
             app.state.pool = connections
+            app.state.date_parser = FakeDateParser()
             app.state.embedder = FakeEmbedder()
             app.state.llm = PausedModel()
             async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:

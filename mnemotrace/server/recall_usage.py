@@ -36,8 +36,8 @@ class RecallUsageQueue:
             with suppress(asyncio.CancelledError):
                 await worker
 
-    def submit(self, storage: Storage, usage: RecallUsage) -> None:
-        """登记已确定的响应证据，队列满或关闭时允许丢弃。"""
+    async def submit(self, storage: Storage, usage: RecallUsage) -> None:
+        """在事件循环内登记已发出的响应证据，队列满或关闭时允许丢弃。"""
         if not self._accepting:
             return
         try:
@@ -54,10 +54,8 @@ class RecallUsageQueue:
                     self._clock,
                     usage.space_id,
                     usage.fact_ids,
-                    reference_time=usage.reference_time,
                     expected_erasure_token=usage.erasure_token,
                     exclude_sensitive=usage.exclude_sensitive,
-                    require_memory_decay=True,
                 )
             except Exception as exc:  # noqa: BLE001 - 单次写失败不能中止后续反馈。
                 _LOG.warning("召回强化写入失败 reason=%s", type(exc).__name__)

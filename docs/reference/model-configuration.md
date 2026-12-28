@@ -59,7 +59,7 @@ MnemoTrace 用规范化后的端点前缀、模型名、修订标识、维度、
 
 配置 Cohere v2 兼容端点后，`recall` 省略 `rerank` 时默认使用已配置的重排器。设为 `false` 可跳过重排。显式设为 `true` 而服务端缺少重排配置时，返回 `503 reranker_not_configured`。
 
-验证时用同一查询分别传 `rerank: false` 和 `rerank: true`，选择能产生多条候选的合成数据。`rerank_applied` 为真表示本次确实执行了重排。重排超时时，响应会给出 `degraded_reason: "reranker_timeout"` 并返回降级结果。 [召回选项](http-api.md#召回选项) · [重排适配器](../../mnemotrace/adapters/inference/cohere_reranker.py)
+验证时用同一查询分别传 `rerank: false` 和 `rerank: true`，选择能产生多条候选的合成数据。`rerank_applied` 为真表示本次确实执行了重排。重排超时时，响应会给出 `degraded_reasons: ["reranker_timeout"]` 并返回降级结果。 [召回选项](http-api.md#召回选项) · [重排适配器](../../mnemotrace/adapters/inference/cohere_reranker.py)
 
 ## 应用配置并验收
 

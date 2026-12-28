@@ -110,7 +110,7 @@ test('replays lost submissions and reads the original message after recall', asy
             source_message_ids: [messageId],
             relation: null,
           }],
-          degraded_reason: null,
+          degraded_reasons: [],
           rerank_applied: false,
           source_messages: null,
           source_messages_truncated: false,
@@ -416,7 +416,7 @@ test('sends recall filters and budget, and repeats labels on fact pages', async 
     requests.push(path)
     if (path === SPACE + '/recall') {
       assert.deepEqual(JSON.parse(init.body), recall)
-      return json({ evidence: [], degraded_reason: null, rerank_applied: false, source_messages: null, source_messages_truncated: false, truncated: true })
+      return json({ evidence: [], degraded_reasons: [], rerank_applied: false, source_messages: null, source_messages_truncated: false, truncated: true })
     }
     assert.equal(path, SPACE + '/facts')
     assert.deepEqual(target.searchParams.getAll('labels'), labels)
@@ -444,8 +444,8 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
       source_message_ids: [MESSAGE_ID],
       relation: null,
     }],
-    degraded_reason: null,
-    rerank_applied: true,
+    degraded_reasons: ['reranker_timeout', 'date_parser_unavailable'],
+    rerank_applied: false,
     source_messages: [{
       message_id: MESSAGE_ID, session_id: SESSION_ID, role: 'user',
       content: '喜欢 TypeScript', created_at: TIME, sent_at: null,
@@ -501,7 +501,7 @@ test('streams answer SSE events and surfaces problem errors before streaming', a
   })
 })
 
-const ANSWER_EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reason":null,"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
+const ANSWER_EVIDENCE_FRAME = 'event: evidence\ndata: {"evidence":[],"degraded_reasons":[],"rerank_applied":false,"truncated":false,"source_messages":null,"source_messages_truncated":false}\n\n'
 const ANSWER_DONE_FRAME = 'event: done\ndata: {"answer_status":"no_evidence"}\n\n'
 
 test('requires complete and ordered answer events with valid payloads', async (t) => {
@@ -591,4 +591,16 @@ test('时间线月份独立查询，反向续页保留时间范围', async () =>
   })
   assert.deepEqual(await sdk.listTimelineMonths(HANDLE.spaceId, { tz: 'Asia/Shanghai' }), { months: ['2026-11'] })
   await sdk.listTimeline(HANDLE.spaceId, { ...bounds, prev_cursor: 'newer' })
+})
+
+
+test('rejects missing, scalar and unknown recall degradation reasons', async () => {
+  for (const degraded_reasons of [undefined, null, 'embedding_timeout', ['unknown']]) {
+    const sdk = client(async () => json({
+      evidence: [], degraded_reasons, rerank_applied: false, truncated: false,
+      source_messages: null, source_messages_truncated: false,
+    }))
+    await assert.rejects(sdk.recall(HANDLE.spaceId, { query: '今日' }),
+      error => error instanceof MnemoTraceError && error.code === 'invalid_response')
+  }
 })

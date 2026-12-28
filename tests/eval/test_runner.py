@@ -153,6 +153,27 @@ def test_chat_can_opt_out_of_deepseek_thinking(provider: str | None) -> None:
     assert calls[0].status == 200
 
 
+@pytest.mark.parametrize(
+    "reasons",
+    [["date_parser_unavailable"], ["embedding_timeout", "date_parser_unavailable"]],
+)
+def test_reject_degraded_empty_recall(config: Config, reasons: list[str]) -> None:
+    assert config.mnemotrace
+    payload = {
+        "evidence": [],
+        "source_messages": None,
+        "source_messages_truncated": False,
+        "degraded_reasons": reasons,
+    }
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    with httpx.Client(transport=transport) as client:
+        backend = MnemoTrace(
+            Http(client, "mnemotrace", config.mnemotrace), config, "owner"
+        )
+        with pytest.raises(EvaluationError, match="召回发生降级"):
+            backend.retrieve(PreparedSpace("d" * 32, {}, []), Query("问题"), 1)
+
+
 def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None:
     """召回证据按 valid_at 与 invalid_at 组合添加时间前缀。"""
     assert config.mnemotrace is not None
@@ -162,20 +183,20 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
         "evidence": [
             {
                 "text": "Visited museum.",
-                "valid_at": "2023-01-08T12:49:00Z",
+                "valid_at": {"value": "2023-01-08T12:49:00Z", "precision": "SECOND"},
                 "invalid_at": None,
                 "source_message_ids": [mid],
             },
             {
                 "text": "Lived in Seattle.",
-                "valid_at": "2022-01-01T00:00:00Z",
-                "invalid_at": "2023-01-01T00:00:00Z",
+                "valid_at": {"value": "2022-01-01T00:00:00Z", "precision": "SECOND"},
+                "invalid_at": {"value": "2023-01-01T00:00:00Z", "precision": "SECOND"},
                 "source_message_ids": [mid],
             },
             {
                 "text": "Old membership.",
                 "valid_at": None,
-                "invalid_at": "2023-03-01T00:00:00Z",
+                "invalid_at": {"value": "2023-03-01T00:00:00Z", "precision": "SECOND"},
                 "source_message_ids": [mid],
             },
             {
@@ -187,7 +208,7 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
         ],
         "source_messages": None,
         "source_messages_truncated": False,
-        "degraded_reason": None,
+        "degraded_reasons": [],
     }
 
     seen_bodies: list[dict[str, object]] = []
@@ -280,7 +301,7 @@ def test_sources_follow_response_not_server_internal_limits(config: Config) -> N
             }
         ],
         "source_messages_truncated": True,
-        "degraded_reason": None,
+        "degraded_reasons": [],
     }
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json=raw))
     with httpx.Client(transport=transport) as client:
@@ -326,7 +347,7 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
                 ],
                 "source_messages": [message] * (2 if invalid == "duplicate" else 1),
                 "source_messages_truncated": False,
-                "degraded_reason": None,
+                "degraded_reasons": [],
             },
         )
 

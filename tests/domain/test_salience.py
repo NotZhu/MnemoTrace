@@ -1,45 +1,54 @@
 """验证显著度的基准、衰减和强化。"""
 
+from dataclasses import replace
+
 import pytest
 
 from mnemotrace.domain.errors import DomainError
-from mnemotrace.domain.salience import FactSalience
+from mnemotrace.domain.fact import Fact
+from mnemotrace.domain.salience import FactSalience, effective_salience, reinforce
+from mnemotrace.domain.temporal import FactKind, Schedule, TemporalValue, TimePrecision
 
-_HALF_LIFE = 35 * 86_400.0
+_HALF_LIFE = 14 * 86_400.0
 
 
-def test_default_salience_holds_at_baseline() -> None:
+def test_decay_and_reinforcement(fact: Fact) -> None:
     state = FactSalience()
-
-    assert state.salience == 1.0
-    assert state.last_access is None
-    assert state.effective_at(_HALF_LIFE) == 1.0
-    assert state.normalized_at(_HALF_LIFE) == 0.0
-
-
-def test_reinforce_adds_to_the_decayed_boost() -> None:
-    first = FactSalience().reinforce(0.0)
-    assert first == FactSalience(1.5, 0.0)
-    assert first.effective_at(_HALF_LIFE) == 1.25
-    assert first.effective_at(2 * _HALF_LIFE) == 1.125
-
-    second = first.reinforce(_HALF_LIFE)
-    assert second == FactSalience(1.75, _HALF_LIFE)
-    assert first == FactSalience(1.5, 0.0)
+    at = fact.created_at + _HALF_LIFE
+    assert effective_salience(fact, state, at) == pytest.approx(0.9)
+    assert reinforce(fact, state, at) == FactSalience(1.0, at)
+    high = FactSalience(1.2, at)
+    assert reinforce(fact, high, at - 1) == high
+    assert effective_salience(fact, high, at + 2 * _HALF_LIFE) == pytest.approx(0.9)
+    assert effective_salience(fact, high, at + 100 * _HALF_LIFE) == pytest.approx(0.8)
+    assert reinforce(fact, None, 0).salience <= 1.2
 
 
-def test_reinforce_respects_the_cap_and_monotonic_access_time() -> None:
-    state = FactSalience(2.75, 10.0)
+def test_plan_cutoff_only_caps_legacy_anchor(fact: Fact) -> None:
+    def sec(value: float) -> TemporalValue:
+        return TemporalValue(value, TimePrecision.SECOND)
 
-    assert state.effective_at(5.0) == 2.75
-    assert state.reinforce(5.0) == FactSalience(3.0, 10.0)
-
-
-def test_normalized_salience_scales_the_decaying_bonus() -> None:
-    state = FactSalience(3.0, 0.0)
-    assert state.normalized_at(0.0) == 1.0
-    assert state.normalized_at(_HALF_LIFE) == 0.5
-    assert state.normalized_at(2 * _HALF_LIFE) == 0.25
+    at = 3 * _HALF_LIFE
+    plan = replace(
+        fact,
+        kind=FactKind.PLAN,
+        valid_at=sec(0),
+        created_at=at,
+        invalid_at=sec(at - _HALF_LIFE),
+        expired_at=at,
+        schedule=Schedule(start=sec(at + 1)),
+    )
+    assert effective_salience(plan, None, at) == pytest.approx(0.9)
+    assert effective_salience(plan, FactSalience(), at) == 1.0
+    assert effective_salience(plan, FactSalience(1.1, at), at) == 1.1
+    active = replace(plan, invalid_at=None, expired_at=None)
+    assert effective_salience(active, None, at) == 1
+    assert effective_salience(
+        replace(active, schedule=Schedule(deadline=sec(at - _HALF_LIFE))), None, at
+    ) == pytest.approx(0.9)
+    assert effective_salience(
+        replace(active, schedule=None), None, at
+    ) == pytest.approx(0.825)
 
 
 @pytest.mark.parametrize(
@@ -49,8 +58,9 @@ def test_normalized_salience_scales_the_decaying_bonus() -> None:
         (4.0, 1.0),
         (True, 1.0),
         (float("nan"), 1.0),
-        (1.5, None),
-        (1.5, float("inf")),
+        (1.1, None),
+        (0.9, None),
+        (1.1, float("inf")),
     ),
 )
 def test_salience_rejects_invalid_state(

@@ -155,19 +155,23 @@ curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
     {
       "fact_id": "…",
       "text": "工作日坐地铁上班。",
-      "valid_at": "2026-10-01T00:00:00Z",
+      "kind": "STATE",
+      "schedule": null,
+      "valid_at": {"value": "2026-10-01T00:00:00Z", "precision": "DAY"},
       "invalid_at": null,
       "source_message_ids": ["…"],
       "relation": null
     }
   ],
-  "degraded_reason": null,
+  "degraded_reasons": [],
   "rerank_applied": false,
-  "truncated": false
+  "truncated": false,
+  "source_messages": null,
+  "source_messages_truncated": false
 }
 ```
 
-`source_message_ids` 指向原文，可用 `GET /v1/spaces/{space_id}/messages/{message_id}` 读取。`valid_at` 和 `invalid_at` 是业务有效区间；`degraded_reason`、`rerank_applied` 和 `truncated` 分别说明降级、重排和预算裁剪情况。
+`source_message_ids` 指向原文，可用 `GET /v1/spaces/{space_id}/messages/{message_id}` 读取。`valid_at` 和 `invalid_at` 是业务有效区间；`degraded_reasons`、`rerank_applied` 和 `truncated` 分别说明降级、重排和预算裁剪情况。
 
 `reference_time` 用于指定查询参考时刻（供问答、`prefer_recent` 和历史回放使用，不按时间硬过滤历史或未来事实）。`filters` 按来源和标签筛选，`graph` 启用实体扩展，`rerank` 控制可选重排，`prefer_recent` 基于 `reference_time` 为近期生效的事实小幅加分。完整请求契约、幂等重试、分页和错误码见 [HTTP API 接入指南](docs/reference/http-api.md#召回选项)。Node.js 应用可以使用仓库内的 [TypeScript SDK](clients/typescript/README.md)。
 

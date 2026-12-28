@@ -112,7 +112,7 @@ def test_salience_above_baseline_requires_last_access(
         scope = space()
         subject = Entity(scope.id, "甲")
         item = fact(subject, "保留")
-        state = FactSalience().reinforce(20.0)
+        state = FactSalience(1.1, 20.0)
 
         fact_key = (scope.id.value, item.id.value)
         set_access = """

@@ -222,21 +222,25 @@ curl -fsS -X POST "$BASE_URL/v1/spaces/$SPACE_ID/recall" \
     {
       "fact_id": "…",
       "text": "Takes the subway to work on weekdays.",
-      "valid_at": "2026-10-01T00:00:00Z",
+      "kind": "STATE",
+      "schedule": null,
+      "valid_at": {"value": "2026-10-01T00:00:00Z", "precision": "DAY"},
       "invalid_at": null,
       "source_message_ids": ["…"],
       "relation": null
     }
   ],
-  "degraded_reason": null,
+  "degraded_reasons": [],
   "rerank_applied": false,
-  "truncated": false
+  "truncated": false,
+  "source_messages": null,
+  "source_messages_truncated": false
 }
 ```
 
 `source_message_ids` points to the original messages; fetch one with
 `GET /v1/spaces/{space_id}/messages/{message_id}`. `valid_at` and `invalid_at`
-are the business-time interval, while `degraded_reason`, `rerank_applied`, and
+are the business-time interval, while `degraded_reasons`, `rerank_applied`, and
 `truncated` report how the result was produced.
 
 `reference_time` sets the query clock (for `answer`, `prefer_recent`, and

@@ -990,7 +990,7 @@ export interface components {
             refresh_error: components["schemas"]["ProfileRefreshError"] | null;
         };
         /** @enum {string} */
-        RecallDegradedReason: "embedding_timeout" | "reranker_timeout";
+        RecallDegradedReason: "embedding_timeout" | "reranker_timeout" | "date_parser_unavailable";
         /**
          * RecallFilterRequest
          * @description 筛选召回候选的标签和来源。
@@ -1051,7 +1051,8 @@ export interface components {
         RecallResponse: {
             /** Evidence */
             evidence: components["schemas"]["EvidenceResponse"][];
-            degraded_reason: components["schemas"]["RecallDegradedReason"] | null;
+            /** Degraded Reasons */
+            degraded_reasons: components["schemas"]["RecallDegradedReason"][];
             /** Rerank Applied */
             rerank_applied: boolean;
             /** Truncated */

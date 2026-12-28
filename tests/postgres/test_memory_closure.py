@@ -21,6 +21,7 @@ from mnemotrace.domain.ids import FactId
 from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef
 from mnemotrace.ports.queries import GraphQuery
+from tests.ports.fakes import FakeDateParser
 
 from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
@@ -120,6 +121,7 @@ def test_cross_session_change_is_visible_at_the_effective_boundary(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             memory = Memory(
+                date_parser=FakeDateParser(),
                 decision=FakeDecision(_verdict),
                 space_id=scope.id,
                 storage=storage,
@@ -174,6 +176,7 @@ def test_written_graph_and_session_erasure_close_through_recall(
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             memory = Memory(
+                date_parser=FakeDateParser(),
                 decision=FakeDecision(_verdict),
                 space_id=scope.id,
                 storage=storage,
@@ -265,6 +268,7 @@ def test_shared_entity_keeps_type_after_sensitive_source_erasure(
             model = _Model()
             model.sensitive_text = _TARGET
             memory = Memory(
+                date_parser=FakeDateParser(),
                 decision=FakeDecision(_verdict),
                 space_id=scope.id,
                 storage=storage,

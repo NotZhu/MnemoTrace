@@ -16,7 +16,7 @@ function setup(pageName) {
   const fact = {
     fact_id: 'a'.repeat(32),
     text: 'synthetic original',
-    valid_at: '2026-10-22T08:00:00Z',
+    valid_at: { value: '2026-10-22T08:00:00Z', precision: 'SECOND' },
     invalid_at: null,
     created_at: '2026-10-22T08:00:00Z',
     expired_at: null,
@@ -280,7 +280,7 @@ test('Profile 默认隐藏关联事实，点击胶囊弹出气泡展示依据并
   s.results.useProfileFacts = {
     data: {
       facts: [{
-        fact_id: factId, text: '用户长期开启深色模式', valid_at: '2026-10-01T00:00:00Z',
+        fact_id: factId, text: '用户长期开启深色模式', valid_at: { value: '2026-10-01T00:00:00Z', precision: 'SECOND' },
         invalid_at: null, created_at: '2026-10-01T00:00:00Z', expired_at: null,
         sensitive: false, source: 'extracted', source_message_ids: [], relation: null, labels: [],
       }],
@@ -388,8 +388,8 @@ test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留�
         source_message_ids: [],
         relation: null,
       }],
-      degraded_reason: null,
-      rerank_applied: true,
+      degraded_reasons: ['reranker_timeout', 'date_parser_unavailable'],
+      rerank_applied: false,
       source_messages: null,
       source_messages_truncated: false,
       truncated: false,
@@ -408,5 +408,27 @@ test('Ask 按服务返回的结构化证据渲染，并在问答降级时保留�
   assert.ok(form)
   form.props.onSubmit({ preventDefault() {} })
   assert.ok(s.find(node => node.type === 'p' && node.props?.children === statement))
+  assert.ok(s.find(node => node.props?.children === '重排超时，已使用融合分数'))
+  assert.ok(s.find(node => node.props?.children === '日期解析不可用，未按具体日期匹配'))
   assert.ok(s.find(node => node.props?.role === 'status' && String(node.props.children).includes('调用失败')))
 })
+
+for (const reasons of [['embedding_timeout'], ['embedding_timeout', 'date_parser_unavailable']]) {
+  test(`Ask 空结果仍展示全部降级原因（${reasons.length} 项）`, () => {
+    const s = setup('Ask')
+    s.results.useAnswerStream = {
+      phase: 'done',
+      evidence: {
+        evidence: [], degraded_reasons: reasons, rerank_applied: false, truncated: false,
+        source_messages: null, source_messages_truncated: false,
+      },
+      answer: '', answerStatus: 'no_evidence', error: null,
+      start() {}, stop() {}, reset() {},
+    }
+    s.find(node => node.type === 'textarea').props.onChange({ target: { value: '今天' } })
+    s.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    assert.ok(s.find(node => node.props?.children === '没有检索到相关记忆'))
+    assert.ok(s.find(node => node.props?.children === '向量检索超时，已使用关键词检索'))
+    assert.equal(Boolean(s.find(node => node.props?.children === '日期解析不可用，未按具体日期匹配')), reasons.length === 2)
+  })
+}

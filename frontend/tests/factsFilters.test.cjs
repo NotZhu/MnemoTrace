@@ -24,7 +24,7 @@ function setup({ empty = false } = {}) {
   const sampleFact = {
     fact_id: 'a'.repeat(32),
     text: 'Synthetic fact',
-    valid_at: '2026-12-05T08:00:00Z',
+    valid_at: { value: '2026-12-05T08:00:00Z', precision: 'SECOND' },
     invalid_at: null,
     created_at: '2026-12-05T08:00:00Z',
     expired_at: null,
@@ -118,10 +118,10 @@ test('全部状态用服务端参考时间区分尚未生效、生效时刻和�
   const evaluated_at = '2026-12-05T08:00:00.000500Z'
   s.select('事实状态').props.onChange('all')
   const items = [
-    s.fact({ fact_id: 'a'.repeat(32), valid_at: '2026-12-05T08:00:00.000501Z' }),
-    s.fact({ fact_id: 'b'.repeat(32), valid_at: evaluated_at }),
-    s.fact({ fact_id: 'c'.repeat(32), invalid_at: evaluated_at }),
-    s.fact({ fact_id: 'd'.repeat(32), invalid_at: '2026-12-05T08:00:00.000501Z' }),
+    s.fact({ fact_id: 'a'.repeat(32), valid_at: { value: '2026-12-05T08:00:00.000501Z', precision: 'SECOND' } }),
+    s.fact({ fact_id: 'b'.repeat(32), valid_at: { value: evaluated_at, precision: 'SECOND' } }),
+    s.fact({ fact_id: 'c'.repeat(32), invalid_at: { value: evaluated_at, precision: 'SECOND' } }),
+    s.fact({ fact_id: 'd'.repeat(32), invalid_at: { value: '2026-12-05T08:00:00.000501Z', precision: 'SECOND' } }),
   ]
   s.setResult({ data: { pages: [{ items, evaluated_at, next_cursor: null }] } })
   const spans = nodes(s.render()).filter(node => node.type === 'li').map(row =>

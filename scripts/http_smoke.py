@@ -108,7 +108,7 @@ def _verify(
         read_timeout=recall_read_timeout,
     ).json()
     message_id = message.rsplit("/", 1)[1]
-    if recall["degraded_reason"] is not None or not any(
+    if recall["degraded_reasons"] or not any(
         message_id in evidence["source_message_ids"]
         and "XLSX" in evidence["text"].upper()
         for evidence in recall["evidence"]

@@ -19,7 +19,7 @@ from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import Label
 from mnemotrace.ports.queries import FactFilter, FactQuery
 from mnemotrace.ports.storage import ComparisonHits, ComparisonQuery
-from tests.ports.fakes import FakeClock, FakeEmbedder
+from tests.ports.fakes import FakeClock, FakeDateParser, FakeEmbedder
 
 from .conftest import PgDatabase
 from .sample import fact, message, pool, run, space
@@ -27,19 +27,26 @@ from .sample import fact, message, pool, run, space
 pytestmark = pytest.mark.postgres
 
 
-def test_recall_reuses_authorized_timezone(database: PgDatabase) -> None:
-    """在线读取一次衰减配置，回放仅执行原有两次空间授权。"""
+@pytest.mark.parametrize("memory_decay", [False, True])
+def test_recall_reuses_authorized_space_settings(
+    database: PgDatabase, memory_decay: bool
+) -> None:
+    """在线和回放均复用两次授权查询，不再单查空间时区与衰减开关。"""
 
     async def exercise() -> None:
-        scope = replace(space(), timezone="Asia/Shanghai")
+        scope = replace(space(), timezone="Asia/Shanghai", memory_decay=memory_decay)
         async with pool(database.runtime) as connections:
             storage = PostgresStorage(connections, owner_id=scope.owner_id)
             await storage.create_space(scope)
             clock = FakeClock(125.5)
             recall = Recall(
-                space_id=scope.id, storage=storage, embedder=FakeEmbedder(), clock=clock
+                date_parser=FakeDateParser(),
+                space_id=scope.id,
+                storage=storage,
+                embedder=FakeEmbedder(),
+                clock=clock,
             )
-            for reference, expected_reads in [(None, 3), (0.0, 2)]:
+            for reference in (None, 0.0):
                 with (
                     patch.object(
                         AsyncCursor,
@@ -62,7 +69,7 @@ def test_recall_reuses_authorized_timezone(database: PgDatabase) -> None:
                         "FROM mnemotrace.spaces" in str(call.args[1])
                         for call in execute.call_args_list
                     )
-                    == expected_reads
+                    == 2
                 )
 
     run(exercise())

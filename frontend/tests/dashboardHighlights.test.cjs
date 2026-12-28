@@ -29,7 +29,9 @@ test('近期事实按服务端微秒时点判断生效和截止，提前记录�
   const later = '2026-01-01T00:00:00.000002Z'
   function render(valid_at, invalid_at) {
     const recentFacts = [{
-      fact_id: 'sample', text: '合成事实', valid_at, invalid_at,
+      fact_id: 'sample', text: '合成事实',
+      valid_at: valid_at && { value: valid_at, precision: 'SECOND' },
+      invalid_at: invalid_at && { value: invalid_at, precision: 'SECOND' },
       expired_at: invalid_at ? '2025-12-31T00:00:00Z' : null,
     }]
     return renderToStaticMarkup(createElement(MemoryRouter, null,
@@ -98,7 +100,7 @@ test('近期事实标题栏提供查看全部入口，单条事实不可点击',
     recentFacts: [{
       fact_id: 'f1',
       text: '单条合成事实',
-      valid_at: '2026-01-01T00:00:00Z',
+      valid_at: { value: '2026-01-01T00:00:00Z', precision: 'SECOND' },
       invalid_at: null,
       created_at: '2026-01-01T00:00:00Z',
       expired_at: null,

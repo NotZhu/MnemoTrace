@@ -394,19 +394,19 @@ def profile_from_row(
 
 
 def salience_from_row(
-    fact_id: str, salience: float | None, last_access: float | None
+    fact_id: str, salience: float, last_access: float | None
 ) -> tuple[FactId, FactSalience]:
     """还原可见事实的访问强化状态。
 
     Args:
         fact_id: 可见事实的标识。
-        salience: 已保存的显著度，缺失时为 None。
+        salience: 已保存的显著度。
         last_access: 最近强化时刻，尚未强化时为 None。
 
     Returns:
-        事实标识及显著度状态。没有存储记录时使用领域基线。
+        事实标识及显著度状态。
     """
-    state = FactSalience() if salience is None else FactSalience(salience, last_access)
+    state = FactSalience(salience, last_access)
     return FactId(fact_id), state
 
 

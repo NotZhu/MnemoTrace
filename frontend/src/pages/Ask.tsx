@@ -349,6 +349,12 @@ function AskTurn({
       </div>
 
       <div className="flex flex-col items-start">
+        {turn.recallResult?.degraded_reasons.map(reason => (
+          <div key={reason} role="status" className="mb-2 flex items-center gap-1 text-xs text-brand-amber">
+            <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            <span>{t.ask.degraded[reason]}</span>
+          </div>
+        ))}
         {turn.errorMessage ? (
           <div className="ask-error-bubble" role="alert">
             <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
@@ -406,14 +412,6 @@ function AskTurn({
                     {turn.recallResult?.truncated && (
                       <span className="text-[11px] text-brand-amber">{t.ask.truncatedBadge}</span>
                     )}
-                    {turn.recallResult?.degraded_reason && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-brand-amber">
-                        <AlertCircle aria-hidden="true" className="h-3 w-3 shrink-0" />
-                        {turn.recallResult.degraded_reason === 'embedding_timeout'
-                          ? t.ask.degradedEmbedding
-                          : t.ask.degradedReranker}
-                      </span>
-                    )}
                   </span>
                   <ChevronDown
                     aria-hidden="true"
@@ -424,8 +422,8 @@ function AskTurn({
                 {isRefOpen && (
                   <ol className="ask-ref-list">
                     {evidenceItems.map((item) => {
-                      const validAt = formatDateTime(item.valid_at)
-                      const invalidAt = formatDateTime(item.invalid_at)
+                      const validAt = formatDateTime(item.valid_at?.value)
+                      const invalidAt = formatDateTime(item.invalid_at?.value)
                       const hasSources = item.source_message_ids.length > 0
                       const rowBody = (
                         <>

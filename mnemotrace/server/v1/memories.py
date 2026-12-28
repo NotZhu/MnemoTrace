@@ -6,7 +6,16 @@ from dataclasses import replace
 from typing import Annotated
 
 from anyio import CancelScope
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from anyio.lowlevel import checkpoint
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from starlette.types import Send
@@ -145,6 +154,8 @@ async def _prepare_recall(
 async def recall(
     space_id: ResourceId,
     body: RecallRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
     storage: AuthorizedStorage,
     clock: ClockDependency,
     dependencies: RecallDependency,
@@ -157,6 +168,7 @@ async def recall(
     reader = Recall(
         space_id=space,
         storage=storage,
+        date_parser=dependencies.require_date_parser(),
         embedder=embedder,
         clock=clock,
         exclude_sensitive=not body.include_sensitive,
@@ -166,8 +178,9 @@ async def recall(
         query, track_usage=body.track_usage and queue is not None
     )
     response = RecallResponse.from_result(result)
-    if usage is not None and queue is not None:
-        queue.submit(storage, usage)
+    # Uvicorn 断连后可能静默跳过发送。正文发完再探测会把正常结束也当成断连。
+    if usage is not None and queue is not None and not await request.is_disconnected():
+        background_tasks.add_task(queue.submit, storage, usage)
     return response
 
 
@@ -199,6 +212,7 @@ async def answer(
     service = Answer(
         space_id=space,
         storage=storage,
+        date_parser=dependencies.require_date_parser(),
         embedder=embedder,
         clock=clock,
         llm=dependencies.llm,
@@ -208,12 +222,14 @@ async def answer(
     recall_result, usage = await service.recall_for_answer(
         query, track_usage=body.track_usage and queue is not None
     )
-    if usage is not None and queue is not None:
-        queue.submit(storage, usage)
     evidence_payload = RecallResponse.from_result(recall_result).model_dump_json()
 
     async def event_stream() -> AsyncGenerator[str, None]:
         yield _format_sse_event("evidence", evidence_payload)
+        # ASGI 2.3 发送可能静默返回，让 Starlette 的断连监听先处理已就绪的通知。
+        await checkpoint()
+        if usage is not None and queue is not None:
+            await queue.submit(storage, usage)
         async with aclosing(service.stream_answer(query, recall_result)) as events:
             async for event in events:
                 if isinstance(event, AnswerDeltaEvent):

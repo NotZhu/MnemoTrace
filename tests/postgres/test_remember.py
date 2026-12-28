@@ -40,6 +40,7 @@ from mnemotrace.application.fact_preparation import PreparedFact
 from mnemotrace.domain.entity import Entity
 from mnemotrace.domain.ids import FactId, MessageId, SessionId, SpaceId
 from mnemotrace.domain.profile import Profile, ProfileEntry
+from mnemotrace.domain.salience import FactSalience
 from mnemotrace.domain.space import Space
 from mnemotrace.domain.temporal import TemporalValue, TimePrecision, epoch
 from mnemotrace.domain.values import LiteralValue, Predicate
@@ -51,6 +52,7 @@ from mnemotrace.ports.storage import (
     SpaceSession,
     Storage,
 )
+from tests.ports.fakes import FakeDateParser
 
 from ..ports.decision import scores, text_pairs
 from ..ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
@@ -163,10 +165,13 @@ class _ComparisonGate:
 
 @asynccontextmanager
 async def _workspace(
-    database: PgDatabase, storage_type: type[PostgresStorage] = PostgresStorage
+    database: PgDatabase,
+    storage_type: type[PostgresStorage] = PostgresStorage,
+    *,
+    memory_decay: bool = False,
 ) -> AsyncIterator[tuple[Space, PostgresStorage]]:
     async with pool(database.runtime, max_size=1) as connections:
-        scope = space()
+        scope = replace(space(), memory_decay=memory_decay)
         storage = storage_type(connections, owner_id=scope.owner_id)
         await storage.create_space(scope)
         yield scope, storage
@@ -176,6 +181,7 @@ def _memory(
     scope: Space, storage: Storage, model: _Model, embedder: FakeEmbedder
 ) -> Memory:
     return Memory(
+        date_parser=FakeDateParser(),
         decision=model,
         space_id=scope.id,
         storage=storage,
@@ -186,13 +192,15 @@ def _memory(
     )
 
 
+@pytest.mark.parametrize("memory_decay", [False, True])
 def test_remember_commits_messages_facts_indexes_and_audit(
     database: PgDatabase,
+    memory_decay: bool,
 ) -> None:
     """公开用例提交原文、事实、证据、索引及审计，并保留已发布画像快照。"""
 
     async def exercise() -> None:
-        async with _workspace(database) as (scope, storage):
+        async with _workspace(database, memory_decay=memory_decay) as (scope, storage):
             project = Entity(scope.id, "星河项目")
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
@@ -261,6 +269,9 @@ def test_remember_commits_messages_facts_indexes_and_audit(
                 item.content for item in history[-10:]
             ]
             async with storage.session(scope.id) as reader:
+                assert await reader.get_salience((old.id, created.after.id)) == (
+                    {created.after.id: FactSalience()} if memory_decay else {}
+                )
                 assert await reader.get_fact(old.id) == cutoff.after
                 assert await reader.get_fact(created.after.id) == created.after
                 assert (await reader.list_fact_changes(old.id))[0] == cutoff
@@ -917,7 +928,7 @@ def test_remember_rolls_back_failed_writes(
     """推理错误和事务中途故障均不留下这批原文或派生数据。"""
 
     async def exercise() -> None:
-        async with _workspace(database) as (scope, storage):
+        async with _workspace(database, memory_decay=True) as (scope, storage):
             project = Entity(scope.id, "星河项目")
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
@@ -970,6 +981,7 @@ def test_remember_rolls_back_failed_writes(
                     await memory.remember(_CURRENT, session_id=session_id)
 
             async with storage.session(scope.id) as reader:
+                assert await reader.get_salience((old.id, FactId("new-0"))) == {}
                 assert await reader.last_messages(session_id, 10) == ()
                 assert await reader.query_facts(FactQuery(), reference_time=100.0) == (
                     old,
@@ -1063,7 +1075,10 @@ def test_remember_propagates_commit_failure_without_resending(
 
     async def exercise() -> None:
         nonlocal deadline, fail
-        async with _workspace(database, CommitFaultStorage) as (scope, storage):
+        async with _workspace(database, CommitFaultStorage, memory_decay=True) as (
+            scope,
+            storage,
+        ):
             project = Entity(scope.id, "星河项目")
             old = replace(
                 fact(project, "old", text="星河项目默认用中文"),
@@ -1104,6 +1119,9 @@ def test_remember_propagates_commit_failure_without_resending(
                 assert bool(await reader.last_messages(session_id, 10)) is committed
                 assert await reader.get_profile() == profile
                 assert (await reader.get_fact(FactId("new-0")) is not None) is committed
+                assert await reader.get_salience((old.id, FactId("new-0"))) == (
+                    {FactId("new-0"): FactSalience()} if committed else {}
+                )
                 assert len(await reader.list_fact_changes(old.id)) == (
                     2 if committed else 1
                 )
@@ -1116,6 +1134,10 @@ def test_remember_propagates_commit_failure_without_resending(
                     if item.text == _CURRENT
                 ] == ([(first_source,)] if committed else [])
                 fail = False
+                prior = FactSalience(1.1, 100.0)
+                if committed:
+                    async with storage.session(scope.id, write=True) as writer:
+                        await writer.save_salience({FactId("new-0"): prior})
                 resent = await memory.remember(_CURRENT, session_id=session_id)
                 assert resent.message_ids == (MessageId("incoming-1"),)
                 assert len(model.extraction_calls) == 2
@@ -1131,6 +1153,10 @@ def test_remember_propagates_commit_failure_without_resending(
                 after = await memory.recall(RecallQuery(_CURRENT))
                 (evidence,) = (item for item in after.evidence if item.text == _CURRENT)
                 assert set(evidence.source_message_ids) == expected_sources
+                async with storage.session(scope.id) as reader:
+                    assert await reader.get_salience((evidence.fact_id,)) == {
+                        evidence.fact_id: prior if committed else FactSalience()
+                    }
 
     run(exercise())
 

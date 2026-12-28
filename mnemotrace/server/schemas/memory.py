@@ -185,7 +185,7 @@ class RecallResponse(BaseModel):
     """按相关性排序的证据及降级、重排与预算结果。"""
 
     evidence: list[EvidenceResponse]
-    degraded_reason: RecallDegradedReason | None
+    degraded_reasons: list[RecallDegradedReason]
     rerank_applied: bool
     truncated: bool
     source_messages: list[MessageResponse] | None
@@ -198,7 +198,7 @@ class RecallResponse(BaseModel):
             evidence=[
                 EvidenceResponse(**_evidence_fields(item)) for item in result.evidence
             ],
-            degraded_reason=result.degraded_reason,
+            degraded_reasons=list(result.degraded_reasons),
             rerank_applied=result.rerank_applied,
             truncated=result.truncated,
             source_messages=(

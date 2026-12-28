@@ -10,6 +10,7 @@ from ..domain.enums import Role
 from ..domain.errors import InvalidMessage
 from ..domain.ids import MessageId, SessionId, SpaceId
 from ..domain.message import Message
+from ..domain.salience import FactSalience
 from ..domain.time import local_datetime
 from ..ports.inference import LLM, DecisionModel, Embedder
 from ..ports.runtime import Clock, IdGenerator
@@ -337,6 +338,9 @@ class Remember:
             changed_at=changed_at,
             cutoff_triggers=writes.cutoff_triggers,
         )
+        created_ids = [change.after.id for change in changes if change.before is None]
+        if created_ids and writer.memory_decay:
+            await writer.save_salience(dict.fromkeys(created_ids, FactSalience()))
         if writes.vectors:
             await writer.upsert_vectors(
                 tuple(writes.vectors.items()),

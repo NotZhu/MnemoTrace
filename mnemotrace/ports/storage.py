@@ -246,6 +246,11 @@ class SpaceReader(Protocol):
         ...
 
     @property
+    def memory_decay(self) -> bool:
+        """当前事务授权时读取的显著度衰减开关。"""
+        ...
+
+    @property
     def space_timezone(self) -> str:
         """已授权空间的固定 IANA 时区，无需另行查询。"""
         ...
@@ -395,8 +400,7 @@ class SpaceReader(Protocol):
             exclude_sensitive: 是否排除敏感事实。受限读取由服务端设为真。
 
         Returns:
-            以可见事实标识为键的状态。首次强化前返回默认状态，缺失或被筛掉的
-            事实省略。当前上下文可用同一参考时刻计算衰减，给融合后的候选加权。
+            以可见事实标识为键的状态。省略未初始化或不可见的事实，保留已初始化但未访问的记录。当前上下文可用同一参考时刻计算衰减，给融合后的候选加权。
         """
         ...
 

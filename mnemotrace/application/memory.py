@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 from ..domain.ids import SessionId, SpaceId
+from ..ports.dates import DateParser
 from ..ports.inference import LLM, DecisionModel, Embedder
 from ..ports.reranker import Reranker
 from ..ports.runtime import Clock, IdGenerator
@@ -20,6 +21,7 @@ class Memory:
         storage: 已绑定认证账号的存储端口。
         decision: 用于事实裁决的决策模型。
         llm: 装配时已校验配置的结构化补全端口。
+        date_parser: 由调用方创建并负责关闭的共享日期解析器。
         embedder: 装配时已校验配置的嵌入端口。
         clock: 提供 UTC epoch 秒的时钟。
         ids: 提供不可复用标识的生成器。
@@ -38,6 +40,7 @@ class Memory:
         storage: Storage,
         llm: LLM,
         decision: DecisionModel,
+        date_parser: DateParser,
         embedder: Embedder,
         clock: Clock,
         ids: IdGenerator,
@@ -50,6 +53,7 @@ class Memory:
         self._recall = Recall(
             space_id=space_id,
             storage=storage,
+            date_parser=date_parser,
             embedder=embedder,
             clock=clock,
             exclude_sensitive=exclude_sensitive,
@@ -74,6 +78,7 @@ class Memory:
         *,
         space_id: SpaceId,
         storage: Storage,
+        date_parser: DateParser,
         embedder: Embedder,
         clock: Clock,
         exclude_sensitive: bool = False,
@@ -85,6 +90,7 @@ class Memory:
         Args:
             space_id: 服务端选定且由存储授权的空间。
             storage: 已绑定认证账号的存储端口。
+            date_parser: 由调用方创建并负责关闭的共享日期解析器。
             embedder: 查询使用的嵌入端口。
             clock: 提供 UTC epoch 秒的时钟。
             exclude_sensitive: 是否排除敏感事实，由服务端设置。
@@ -97,6 +103,7 @@ class Memory:
         return Recall(
             space_id=space_id,
             storage=storage,
+            date_parser=date_parser,
             embedder=embedder,
             clock=clock,
             exclude_sensitive=exclude_sensitive,

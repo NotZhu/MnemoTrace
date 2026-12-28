@@ -27,7 +27,7 @@ from .session import PostgresSession
 from .session_summary_schedule import cancel_summaries
 
 _AUTHORIZED_SPACE = sql.SQL("""
-    SELECT session_summary_enabled, timezone FROM mnemotrace.spaces WHERE space_id = %s AND owner_id = %s
+    SELECT session_summary_enabled, timezone, memory_decay FROM mnemotrace.spaces WHERE space_id = %s AND owner_id = %s
     """)
 _UNCERTAIN_COMMIT_STATES = {"08000", "08003", "08006", "08007", "40003"}
 
@@ -355,7 +355,11 @@ class PostgresStorage:
             raise SpaceUnavailable("空间不可访问")
         reader_type = PostgresSession if write else PostgresReader
         reader = reader_type(
-            conn, space_id, session_summary_enabled=row[0], space_timezone=row[1]
+            conn,
+            space_id,
+            session_summary_enabled=row[0],
+            space_timezone=row[1],
+            memory_decay=row[2],
         )
         try:
             yield reader

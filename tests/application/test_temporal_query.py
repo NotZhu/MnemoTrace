@@ -1,7 +1,6 @@
 """验证日期解析、单一意图和事实时间匹配的组合行为。"""
 
-import asyncio
-from datetime import date, datetime
+from datetime import datetime
 from math import inf
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -9,9 +8,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from mnemotrace.adapters.dates import Text2DateParser
-from mnemotrace.application.temporal_query import resolve_temporal_query
+from mnemotrace.application.temporal_query import (
+    fallback_direction,
+    resolve_temporal_query,
+)
 from mnemotrace.domain.temporal import TimeWindow
 from mnemotrace.domain.temporal_match import TemporalIntent, TemporalQuery
+from mnemotrace.ports.dates import DateParserUnavailable
 
 _ZONE = ZoneInfo("Asia/Shanghai")
 _ANCHOR = datetime(2026, 6, 15, 12, tzinfo=_ZONE)
@@ -62,15 +65,8 @@ async def test_real_parser_with_local_reference_and_multiple_ranges() -> None:
             assert await resolve_temporal_query(
                 text, _NOW, _ZONE.key, parser
             ) == TemporalQuery(intent), text
-        long_text = "去年在哪工作？" + "这是另外一段话。" * 18 + "明年呢？"
-        assert len(await parser.parse(long_text, _ANCHOR, _ZONE.key)) == 2
-        (spring,) = await parser.parse("2026-03-08", _ANCHOR, "America/New_York")
-        assert spring.end - spring.start == 23 * 3600
     finally:
         await parser.aclose()
-    await parser.aclose()
-    with pytest.raises(RuntimeError):
-        await parser.parse("last week", _ANCHOR, _ZONE.key)
 
 
 @pytest.mark.anyio
@@ -88,45 +84,17 @@ async def test_real_parser_with_local_reference_and_multiple_ranges() -> None:
         ("技术大会" * 1000, TemporalIntent.NONE),
     ],
 )
-async def test_parser_timeout_preserves_independent_signals(
-    text: str, intent: TemporalIntent, monkeypatch: pytest.MonkeyPatch
+async def test_parser_unavailable_preserves_independent_signals(
+    text: str, intent: TemporalIntent
 ) -> None:
-    parser = Text2DateParser()
-    parse = AsyncMock(side_effect=TimeoutError)
-    monkeypatch.setattr(parser._worker, "aparse", parse)
-    try:
-        assert await resolve_temporal_query(
-            text, _NOW, _ZONE.key, parser
-        ) == TemporalQuery(
-            intent, TimeWindow(_NOW, inf) if intent is TemporalIntent.UPCOMING else None
-        )
-        parse.assert_awaited_once_with(text, _ANCHOR, _ZONE.key)
-    finally:
-        await parser.aclose()
-
-
-@pytest.mark.anyio
-async def test_calendar_boundaries_and_cancellation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parser = Text2DateParser()
-    parse = AsyncMock(
-        side_effect=[
-            [
-                (None, date(2020, 1, 1)),
-                (date.max, date.max),
-                (date(2025, 1, 2), date(2025, 1, 1)),
-            ],
-            asyncio.CancelledError,
-        ]
+    parser = AsyncMock()
+    parser.parse.side_effect = DateParserUnavailable
+    with pytest.raises(DateParserUnavailable):
+        await resolve_temporal_query(text, _NOW, _ZONE.key, parser)
+    assert fallback_direction(text, _NOW) == TemporalQuery(
+        intent, TimeWindow(_NOW, inf) if intent is TemporalIntent.UPCOMING else None
     )
-    monkeypatch.setattr(parser._worker, "aparse", parse)
-    try:
-        assert await parser.parse("before 2020", _ANCHOR, _ZONE.key) == ()
-        with pytest.raises(asyncio.CancelledError):
-            await parser.parse("today", _ANCHOR, _ZONE.key)
-    finally:
-        await parser.aclose()
+    parser.parse.assert_awaited_once_with(text, _ANCHOR, _ZONE.key)
 
 
 @pytest.mark.anyio

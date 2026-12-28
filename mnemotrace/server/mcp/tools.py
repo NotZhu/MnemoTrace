@@ -85,6 +85,7 @@ class RecallInput(_Input, SourceMessageOptions):
     query: Annotated[NonblankText, Field(max_length=MAX_QUERY_CHARS)]
     top_k: Annotated[int, Field(ge=1, le=MAX_TOP_K)] = DEFAULT_TOP_K
     reference_time: RFC3339 | None = None
+    prefer_recent: Annotated[bool, Field(strict=True)] = False
     filters: RecallFilterRequest | None = None
 
 
@@ -134,6 +135,7 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> RecallRespon
             body.reference_time.timestamp() if body.reference_time is not None else None
         ),
         rerank=use_rerank,
+        prefer_recent=body.prefer_recent,
         filters=body.filters.to_core() if body.filters is not None else None,
         sources=body.to_source_options(),
     )
@@ -141,6 +143,7 @@ async def _recall(call: AuthorizedMcpRequest, body: RecallInput) -> RecallRespon
         purpose=RecallPurpose.CONTEXT,
         space_id=call.space_id,
         storage=call.storage,
+        date_parser=dependencies.require_date_parser(),
         embedder=embedder,
         clock=await business_clock(call.request),
         exclude_sensitive=True,

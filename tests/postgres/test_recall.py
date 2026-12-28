@@ -22,7 +22,13 @@ from mnemotrace.domain.temporal import TemporalValue, TimePrecision
 from mnemotrace.domain.values import EntityRef, Predicate
 from mnemotrace.ports.queries import FactFilter
 from mnemotrace.ports.storage import GraphEdge
-from tests.ports.fakes import FakeClock, FakeEmbedder, FakeIdGenerator, FakeLLM
+from tests.ports.fakes import (
+    FakeClock,
+    FakeDateParser,
+    FakeEmbedder,
+    FakeIdGenerator,
+    FakeLLM,
+)
 
 from ..ports.decision import FakeDecision
 from .conftest import PgDatabase
@@ -80,7 +86,11 @@ def test_recall_returns_identifier_and_paraphrase_with_independent_candidates(
                 )
 
             reader = Memory.for_recall(
-                space_id=scope.id, storage=storage, embedder=embedder, clock=FakeClock()
+                date_parser=FakeDateParser(),
+                space_id=scope.id,
+                storage=storage,
+                embedder=embedder,
+                clock=FakeClock(),
             )
             numbered = await reader.recall(RecallQuery("MT-042", top_k=1))
             paraphrased = await reader.recall(
@@ -159,6 +169,7 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
                 )
 
             owner = Memory(
+                date_parser=FakeDateParser(),
                 decision=FakeDecision(),
                 space_id=scope.id,
                 storage=storage,
@@ -172,6 +183,7 @@ def test_recall_applies_time_and_visibility_before_candidate_limits(
             ].fact_id == hidden[0].id
 
             restricted = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=storage,
                 embedder=embedder,
@@ -217,6 +229,7 @@ def test_recall_checks_owner_before_embedding(database: PgDatabase) -> None:
             other = PostgresStorage(connections, owner_id="other")
             await owner.create_space(scope)
             reader = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=other,
                 embedder=UnexpectedEmbedder(),
@@ -293,7 +306,11 @@ def test_recall_searches_and_loads_facts_in_one_snapshot(
 
             monkeypatch.setattr(PostgresReader, "search_vectors", search_then_update)
             recall = Memory.for_recall(
-                space_id=scope.id, storage=storage, embedder=embedder, clock=FakeClock()
+                date_parser=FakeDateParser(),
+                space_id=scope.id,
+                storage=storage,
+                embedder=embedder,
+                clock=FakeClock(),
             )
             assert (await recall.recall(RecallQuery("发布规范"))).evidence == (
                 RecallEvidence.from_fact(current),
@@ -348,6 +365,7 @@ def test_recall_keeps_authorized_evidence_when_erased_during_reranking(
                     return ((second.id, 1.0), (first.id, 0.5))
 
             reader = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=storage,
                 embedder=FakeEmbedder(),
@@ -365,12 +383,12 @@ def test_recall_keeps_authorized_evidence_when_erased_during_reranking(
                     assert deleted == {first.id, second.id, hidden.id}
                 fresh = await reader.recall(RecallQuery("发布规范", rerank=True))
                 assert fresh.evidence == ()
-                assert fresh.degraded_reason is None
+                assert fresh.degraded_reasons == ()
                 resume.set()
 
             result = inflight.result()
             assert result.evidence == (RecallEvidence.from_fact(second),)
-            assert result.degraded_reason is None
+            assert result.degraded_reasons == ()
 
     run(exercise())
 
@@ -428,6 +446,7 @@ def test_graph_recall_filters_every_bridge_before_expanding(
                 )
 
             recall = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=storage,
                 embedder=FakeEmbedder(),
@@ -514,6 +533,7 @@ def test_graph_recall_keeps_its_snapshot_between_hops_during_erasure(
 
             monkeypatch.setattr(PostgresReader, "outgoing_edges", expand_then_erase)
             recall = Memory.for_recall(
+                date_parser=FakeDateParser(),
                 space_id=scope.id,
                 storage=storage,
                 embedder=FakeEmbedder(),

@@ -69,10 +69,19 @@ class _Operation(BaseModel):
     error: _OperationError | None = None
 
 
+class _Temporal(BaseModel):
+    value: AwareDatetime
+    precision: Literal["YEAR", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"]
+
+    def __str__(self) -> str:
+        stamp = self.value.isoformat().replace("+00:00", "Z")
+        return stamp if self.precision == "SECOND" else f"{stamp} ({self.precision})"
+
+
 class _Fact(BaseModel):
     text: str
-    valid_at: str | None = None
-    invalid_at: str | None = None
+    valid_at: _Temporal | None = None
+    invalid_at: _Temporal | None = None
     source_message_ids: list[ResourceId]
 
 
@@ -99,7 +108,9 @@ class _Recall(BaseModel):
     source_messages: list[_SourceMessage] | None
     source_messages_truncated: bool = Field(strict=True)
     evidence: list[_Fact]
-    degraded_reason: str | None
+    degraded_reasons: list[
+        Literal["embedding_timeout", "reranker_timeout", "date_parser_unavailable"]
+    ]
 
 
 def _map_sources(
@@ -425,7 +436,7 @@ class MnemoTrace:
             body=body,
         )
         recall = _response(_Recall, raw)
-        if recall.degraded_reason is not None:
+        if recall.degraded_reasons:
             raise EvaluationError("MnemoTrace 召回发生降级", raw=raw)
         evidence = []
         sources_mappable = True

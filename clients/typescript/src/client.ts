@@ -205,8 +205,9 @@ function isSourceMessage(message: MessageResponse): boolean {
 function isRecallResponse(value: unknown): value is RecallResponse {
   const result = value as Partial<RecallResponse> | null
   return result != null && Array.isArray(result.evidence) && result.evidence.every(isRecallEvidence)
-    && (result.degraded_reason === null || result.degraded_reason === 'embedding_timeout'
-      || result.degraded_reason === 'reranker_timeout')
+    && Array.isArray(result.degraded_reasons)
+    && result.degraded_reasons.every(reason => reason === 'embedding_timeout'
+      || reason === 'reranker_timeout' || reason === 'date_parser_unavailable')
     && typeof result.source_messages_truncated === 'boolean'
     && (result.source_messages === null || (Array.isArray(result.source_messages)
       && result.source_messages.every(isSourceMessage)))

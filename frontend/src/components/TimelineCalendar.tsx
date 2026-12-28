@@ -14,7 +14,7 @@ interface ParsedDayItem extends TimelineItem {
 }
 
 function factDateOnly(fact: FactItem): string {
-  return splitStamp(formatDateTime(fact.valid_at ?? fact.created_at)).date
+  return splitStamp(formatDateTime(fact.valid_at?.value ?? fact.created_at)).date
 }
 
 function monthKeyOf(year: number, month: number): string {
@@ -121,7 +121,7 @@ export function TimelineCalendar({
   const dayMap = useMemo(() => {
     const map = new Map<number, ParsedDayItem[]>()
     for (const item of items) {
-      const parsed = parseItemTime(item.entry.fact.valid_at ?? item.entry.fact.created_at)
+      const parsed = parseItemTime(item.entry.fact.valid_at?.value ?? item.entry.fact.created_at)
       if (!parsed || parsed.year !== year || parsed.month !== month) continue
       const list = map.get(parsed.day) ?? []
       list.push({ ...item, day: parsed.day, hm: parsed.hm, full: parsed.full })
@@ -427,7 +427,7 @@ export function TimelineCalendar({
           <ul className="cal-day-facts">
             {activeDayItems.map(({ entry, validity, hm, full }) => {
               const { fact, superseded } = entry
-              const invalidAt = formatDateTime(fact.invalid_at)
+              const invalidAt = formatDateTime(fact.invalid_at?.value)
               const validityLabel = t.facts.validity[validity]
               const isExpired = validity === 'expired'
               const isUpcoming = validity === 'upcoming'
@@ -483,7 +483,7 @@ export function TimelineCalendar({
                     )}
                   </div>
                   <time
-                    dateTime={fact.valid_at ?? fact.created_at ?? undefined}
+                    dateTime={fact.valid_at?.value ?? fact.created_at ?? undefined}
                     data-tooltip={full || undefined}
                     data-tooltip-align="right"
                     className="mt-1 shrink-0 text-[12px] tabular-nums text-ghost/78"

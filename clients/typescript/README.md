@@ -52,14 +52,14 @@ if (operation.status === 'failed') {
   throw new Error(`写入失败：${operation.error?.code ?? operation.operation_id}`)
 }
 
-const { evidence, degraded_reason } = await client.recall(spaceId, {
+const { evidence, degraded_reasons } = await client.recall(spaceId, {
   query: '我工作日怎么上班？',
   top_k: 3,
 })
 console.log({
   evidence: evidence.map(({ text }) => text),
   factChangeCount: operation.fact_change_count,
-  degradedReason: degraded_reason,
+  degradedReasons: degraded_reasons,
 })
 
 const sourceId = evidence.find((item) => item.source_message_ids.length > 0)?.source_message_ids[0]

@@ -202,6 +202,8 @@ class PostgresReader:
     Args:
         conn: 会话事务使用的 PostgreSQL 连接。
         space_id: 已通过授权的空间标识。
+        memory_decay: 本事务的显著度衰减开关。
+        space_timezone: 空间的固定 IANA 时区。
         session_summary_enabled: 空间授权查询在本事务中读取的摘要开关。
     """
 
@@ -212,11 +214,13 @@ class PostgresReader:
         *,
         session_summary_enabled: bool,
         space_timezone: str,
+        memory_decay: bool,
     ) -> None:
         self._connection: AsyncConnection[TupleRow] | None = conn
         self._space_id = space_id
         self._session_summary_enabled = session_summary_enabled
         self._space_timezone = space_timezone
+        self._memory_decay = memory_decay
         self._embedding_dims: dict[str, int] = {}
 
     @property
@@ -227,6 +231,10 @@ class PostgresReader:
             与会话绑定的空间标识。
         """
         return self._space_id
+
+    @property
+    def memory_decay(self) -> bool:
+        return self._memory_decay
 
     @property
     def space_timezone(self) -> str:
@@ -565,14 +573,14 @@ class PostgresReader:
             exclude_sensitive: 是否排除敏感事实。
 
         Returns:
-            以事实标识为键的显著度状态。可见事实尚未强化时使用领域基线。
+            以事实标识为键的显著度状态。省略未初始化的事实。
         """
         async with self._conn.cursor(row_factory=args_row(salience_from_row)) as cursor:
             await cursor.execute(
                 """
                 SELECT f.fact_id, s.salience, s.last_access
                 FROM mnemotrace.facts AS f
-                LEFT JOIN mnemotrace.fact_salience AS s
+                JOIN mnemotrace.fact_salience AS s
                   ON s.space_id = f.space_id AND s.fact_id = f.fact_id
                 WHERE f.space_id = %s AND f.fact_id = ANY(%s::text[])
                   AND (NOT %s OR NOT f.sensitive)

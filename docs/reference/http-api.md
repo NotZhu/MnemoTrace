@@ -210,7 +210,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
       "relation": null
     }
   ],
-  "degraded_reason": null,
+  "degraded_reasons": [],
   "rerank_applied": false,
   "truncated": false,
   "source_messages": null,
@@ -218,7 +218,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 }
 ```
 
-`GET /v1/spaces/{space_id}/messages/{message_id}` 返回 `message_id`、`session_id`、`role`、`content`、`sent_at` 和 `created_at`。若 `evidence` 为空，检查 `fact_change_count`、召回条件和响应中的 `degraded_reason`。演示结束后，可按[数据生命周期指南](../guides/data-lifecycle.md#选择操作)删除本次创建的专用空间。
+`GET /v1/spaces/{space_id}/messages/{message_id}` 返回 `message_id`、`session_id`、`role`、`content`、`sent_at` 和 `created_at`。若 `evidence` 为空，检查 `fact_change_count`、召回条件和响应中的 `degraded_reasons`。演示结束后，可按[数据生命周期指南](../guides/data-lifecycle.md#选择操作)删除本次创建的专用空间。
 
 ## 端点索引
 
@@ -345,7 +345,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `filters`            | object，可选         | `labels` 为标签数组，任一匹配即可；`source` 为 `extracted` 或 `manual`。                                         |
 | `graph`              | object，可选         | `origin_entity_ids` 最多 32 个；`predicates` 为 1–32 个谓词；`max_hops` 为 1–4，默认 2。省略起点时由服务选择。 |
 | `rerank`             | bool，可选           | 省略时使用已配置的重排器；`false` 跳过，`true` 要求服务端已配置重排器。                                          |
-| `prefer_recent`      | bool，默认 `false`   | 基于 `reference_time` 为近期生效的事实小幅加分。                                                                 |
+| `prefer_recent`      | bool，默认 `false`   | 以 `reference_time` 为准，近期生效最多加分 5%，30 天减半。未知和未来起点不加分。                                                                 |
 | `track_usage`        | bool，默认 `true`    | 对启用了显著度衰减的空间，可设为 `false` 关闭此次召回的使用记录。                                                |
 | `include_sensitive`  | bool，默认 `false`   | 设为 `true` 可纳入带敏感标记的事实。                                                                             |
 | `include_source_messages` | bool，默认 `false` | 显式请求关联原文，问答时也会发送给回答模型。 |
@@ -380,7 +380,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | `source_message_ids` | 事实引用的原文 ID，去重并按首次加入顺序排列，可来自同一空间内的不同会话 |
 | `relation`           | 实体关系端点；普通事实为空   |
 
-`rerank_applied` 表示本次是否实际重排。成功响应的 `degraded_reason` 有值时，当前结果来自降级的检索路径；取值为 `embedding_timeout` 或 `reranker_timeout`。空的 `evidence` 表示此次请求未返回证据。
+`rerank_applied` 表示本次是否实际重排。成功响应必须包含 `degraded_reasons` 数组，正常为 `[]`。向量化超时（`embedding_timeout`）会跳过向量和重排，重排超时（`reranker_timeout`）会沿用预算内的融合分数。两者互斥。日期解析故障（`date_parser_unavailable`）可独立出现或排在以上原因之后，仍保留可识别的时间方向。任何降级都跳过访问强化。问答的 evidence 事件和 MCP 召回沿用相同字段。空的 `evidence` 表示此次请求未返回证据。
 
 ## 流式问答
 

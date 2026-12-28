@@ -37,7 +37,7 @@ interface TimelineMonthGroup {
 }
 
 function factDateOnly(fact: FactItem): string {
-  return splitStamp(formatDateTime(fact.valid_at ?? fact.created_at)).date
+  return splitStamp(formatDateTime(fact.valid_at?.value ?? fact.created_at)).date
 }
 
 function parseStamp(iso: string | null | undefined): ParsedStamp {
@@ -65,7 +65,7 @@ function groupByMonthAndDay(items: TimelineItem[]): TimelineMonthGroup[] {
   const groups: TimelineMonthGroup[] = []
 
   for (const item of items) {
-    const stamp = parseStamp(item.entry.fact.valid_at ?? item.entry.fact.created_at)
+    const stamp = parseStamp(item.entry.fact.valid_at?.value ?? item.entry.fact.created_at)
     const monthKey = stamp.year && stamp.month ? monthKeyFromParts(stamp.year, stamp.month) : 'other'
     let monthGroup = groups[groups.length - 1]
     if (!monthGroup || monthGroup.key !== monthKey) {
@@ -146,7 +146,7 @@ export function Timeline({
               <ul className="timeline-l2-list">
                 {dayGroup.items.map(({ entry, validity, stamp }) => {
                   const { fact, superseded } = entry
-                  const invalidAt = formatDateTime(fact.invalid_at)
+                  const invalidAt = formatDateTime(fact.invalid_at?.value)
                   const validityLabel = t.facts.validity[validity]
                   const isExpired = validity === 'expired'
                   const isUpcoming = validity === 'upcoming'
@@ -208,7 +208,7 @@ export function Timeline({
                       </div>
 
                       <time
-                        dateTime={fact.valid_at ?? fact.created_at ?? undefined}
+                        dateTime={fact.valid_at?.value ?? fact.created_at ?? undefined}
                         data-tooltip={stamp.full || undefined}
                         data-tooltip-align="right"
                         className="mt-0.5 shrink-0 text-[11.5px] tabular-nums text-ghost/75"
