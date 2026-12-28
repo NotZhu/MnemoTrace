@@ -142,3 +142,20 @@ async def test_failed_task_submission_releases_worker(
             assert await parser.parse("恢复", _ANCHOR, _ZONE.key) == ()
     finally:
         await parser.aclose()
+
+
+@pytest.mark.anyio
+async def test_warmup_primes_worker_before_first_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = Text2DateParser()
+    load = Mock()
+    aparse = AsyncMock(return_value=[])
+    monkeypatch.setattr(parser._worker, "load", load)
+    monkeypatch.setattr(parser._worker, "aparse", aparse)
+    try:
+        await parser.warmup()
+        load.assert_called_once()
+        aparse.assert_awaited_once()
+    finally:
+        await parser.aclose()

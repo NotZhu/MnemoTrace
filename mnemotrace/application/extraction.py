@@ -770,16 +770,27 @@ def _parse_schedule(
     )
     if len(issues) != previous_issue_count:
         return None
-    try:
-        return Schedule(start, end, deadline)
-    except DomainError:
+    if start is None and end is None and deadline is None:
+        changes["schedule", "empty_to_null"] += 1
+        return None
+    if end is not None and start is None:
         issues.append(
             ValidationIssue(
-                "Provide a start or deadline. An end requires a strictly earlier start.",
+                "An end requires a start; set end to null or use deadline instead.",
                 "schedule",
             )
         )
         return None
+    if start is not None and end is not None and start.value >= end.value:
+        issues.append(
+            ValidationIssue(
+                "An end requires a strictly earlier start; schedule.end is exclusive, "
+                "so advance it to the next calendar unit or set end to null.",
+                "schedule",
+            )
+        )
+        return None
+    return Schedule(start, end, deadline)
 
 
 def _parse_time(

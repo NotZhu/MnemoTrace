@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable, Coroutine
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,6 +15,7 @@ from ..ports.dates import DateParserUnavailable
 _LOG = logging.getLogger(__name__)
 _DEFAULT_PARSE_TIMEOUT_SECONDS = 2.0
 _START_TIMEOUT_SECONDS = 10.0
+_WARMUP_ANCHOR = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _create_parser(timeout: float) -> ProcessParser:
@@ -72,10 +73,15 @@ class Text2DateParser:
         return await asyncio.shield(task)
 
     async def warmup(self) -> None:
-        """允许预热失败，后续解析由库按需启动子进程。"""
+        """启动子进程并完成首调预热；允许预热失败，后续解析按需恢复。"""
+
+        async def _prime(worker: ProcessParser) -> None:
+            await asyncio.to_thread(worker.load)
+            await worker.aparse("today", _WARMUP_ANCHOR, "UTC")
+
         try:
             async with asyncio.timeout(_START_TIMEOUT_SECONDS):
-                await self._run(lambda worker: asyncio.to_thread(worker.load))
+                await self._run(_prime)
         except (OSError, RuntimeError, ValueError) as error:
             _LOG.warning("日期解析预热失败 reason=%s", type(error).__name__)
 
