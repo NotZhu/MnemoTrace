@@ -20,7 +20,7 @@ const source = esbuild.buildSync({
   bundle: true, platform: 'node', format: 'cjs', write: false, jsx: 'automatic',
   define: { 'import.meta.env.VITE_API_BASE': '""' },
   loader: { '.css': 'empty' },
-  external: ['react', 'react/jsx-runtime', 'react-router-dom', 'lucide-react', '@tanstack/react-query',
+  external: ['react', 'react-dom', 'react/jsx-runtime', 'react-router-dom', 'lucide-react', '@tanstack/react-query',
     '../components/ui', '../components/ThemeToggle', '../store/auth', '../hooks/queries',
     './LoginMemoryGraph', './LoginParticles', './GlobalErrorBanner', './Sidebar', './Topbar', './Toast', './Modal', './ui'],
 }).outputFiles[0].text
@@ -44,7 +44,8 @@ const account = {
   console_session_id: 'c'.repeat(32), owner_id: 'synthetic-owner', default_space_id: DEFAULT_SPACE_ID,
 }
 
-function setup(state = 'ready') {
+function setup(state = 'ready', now = Date.now()) {
+  const document = Object.assign(new EventTarget(), { body: {} })
   const queryClient = new QueryClient()
   const pageStates = { Login: [], SpacePicker: [], Layout: [], SpaceCreationForm: [] }
   const logins = [], requests = [], selected = []
@@ -78,7 +79,8 @@ function setup(state = 'ready') {
   const moduleData = { exports: {} }
   vm.runInNewContext(source, {
     module: moduleData, exports: moduleData.exports,
-    Headers, AbortController, AbortSignal, URLSearchParams, document: { body: {} },
+    Headers, AbortController, AbortSignal, URLSearchParams, document, window: new EventTarget(),
+    Date: class extends Date { static now() { return now } },
     fetch: (url, init) => {
       requests.push({ url, method: init.method ?? 'GET', body: init.body,
         authorization: init.headers.get('Authorization'),
@@ -90,6 +92,7 @@ function setup(state = 'ready') {
         ...React,
         useEffect: effect => { cleanup ??= effect() },
         useId: () => 'synthetic-element-id',
+        useMemo: factory => factory(),
         useRef(initial) {
           const index = cursor++
           return states[index] ??= { current: initial }
@@ -101,6 +104,7 @@ function setup(state = 'ready') {
           return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
         },
       }
+      if (name === 'react-dom') return { createPortal: (node) => node }
       if (name === '../store/auth') return { useAuth, currentSession, isCurrentSession }
       if (name === '../hooks/queries') return {
         useCurrentSpace: () => ({ data: { timezone: 'UTC' } }), useHealth: () => health, useSpaces: moduleData.exports.useSpaces,
@@ -146,7 +150,7 @@ function setup(state = 'ready') {
     return tree
   }
   const find = predicate => nodes(render()).find(predicate)
-  return { logins, requests, selected, Outlet, render, currentSession, queryClient,
+  return { logins, requests, selected, Outlet, render, currentSession, queryClient, document,
     creationForm() {
       const form = nodes(render('SpacePicker')).find(node => node.type === moduleData.exports.SpaceCreationForm)
       return form ? render('SpaceCreationForm', form.props) : null
@@ -172,6 +176,45 @@ function setup(state = 'ready') {
     picker: () => nodes(render('SpacePicker')).find(node => node.type === 'button' && node.props['aria-haspopup'] === 'listbox'),
   }
 }
+
+for (const [date, ny, sydney] of [
+  ['2026-01-15', 'UTC-5', 'UTC+11'],
+  ['2026-07-15', 'UTC-4', 'UTC+10'],
+]) {
+  test(`新建空间按 ${date} 的时区偏移展示和搜索`, () => {
+    const s = setup('ready', Date.parse(date))
+    const form = () => s.render('SpaceCreationForm', {})
+    action(form(), '默认时区').props.onClick()
+    const options = () => nodes(form()).filter(node => node.props?.role === 'option').map(text)
+    assert.ok(options().includes('纽约 · America/New_York' + ny))
+    assert.ok(options().includes('悉尼 · Australia/Sydney' + sydney))
+    assert.ok(options().includes('协调世界时 · UTCUTC+0'))
+    const search = nodes(form()).find(node => node.props?.className === 'space-tz-search')
+    search.props.onChange({ target: { value: ny } })
+    assert.deepEqual(options(), ['纽约 · America/New_York' + ny])
+    s.unmount()
+  })
+}
+
+test('时区选择器消耗 Escape，保留空间名称并将焦点还给触发按钮', () => {
+  const s = setup()
+  const form = () => s.render('SpaceCreationForm', {})
+  const tree = form()
+  nodes(tree).find(node => node.type === 'input').props.onChange({ target: { value: '测试空间' } })
+  const trigger = action(tree, '默认时区')
+  let focused = false
+  trigger.ref.current = { closest: () => null, getBoundingClientRect: () => ({}), focus() { focused = true } }
+  trigger.props.onClick()
+  assert.equal(action(form(), '默认时区').props['aria-expanded'], true)
+  const escape = () => Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' })
+  assert.equal(s.document.dispatchEvent(escape()), false)
+  assert.equal(focused, true)
+  const closed = form()
+  assert.equal(action(closed, '默认时区').props['aria-expanded'], false)
+  assert.equal(nodes(closed).find(node => node.type === 'input').props.value, '测试空间')
+  s.unmount()
+  assert.equal(s.document.dispatchEvent(escape()), true)
+})
 
 test('验证前保持在登录页，验证成功后直接进入账号默认空间', async () => {
   const s = setup()

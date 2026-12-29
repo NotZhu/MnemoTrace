@@ -178,7 +178,7 @@ export default function SpaceSettings() {
           <div className="flex flex-wrap items-center justify-between gap-4 py-[18px]">
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-normal text-foreground">{t.spaceSettings.spaceRowLabel}</div>
-              <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.spaceRowHint} 空间时区 {space.timezone}（创建后固定）</p>
+              <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.spaceRowHint}</p>
             </div>
             <div className="inline-flex shrink-0 items-center gap-1">
               <SpacePicker currentName={space.name} />
@@ -192,6 +192,16 @@ export default function SpaceSettings() {
                 <Pencil className="h-3.5 w-3.5" />
               </button>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 py-[18px]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-normal text-foreground">{t.spaceSettings.timezoneLabel}</div>
+              <p className="mt-1 text-[13px] leading-relaxed text-ghost/85">{t.spaceSettings.timezoneRowHint}</p>
+            </div>
+            <span className="shrink-0 text-[13.5px] tabular-nums text-ghost">
+              {space.timezone}
+            </span>
           </div>
         </div>
       </section>
