@@ -784,6 +784,13 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         (
             {
                 "kind": "PLAN",
+                "schedule": {"start": "2026-05", "end": "2026-04", "deadline": "2027"},
+            },
+            "only if the evidence gives an inclusive end",
+        ),
+        (
+            {
+                "kind": "PLAN",
                 "schedule": {"start": None, "end": None, "deadline": "2026-W54"},
             },
             "time format is invalid",
@@ -814,6 +821,7 @@ def test_extraction_accepts_unique_and_explicit_offset_times(
         "event-schedule",
         "end-without-start",
         "empty-schedule-interval",
+        "reversed-schedule-with-deadline",
         "invalid-deadline",
     ],
 )

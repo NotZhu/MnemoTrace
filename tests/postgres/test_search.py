@@ -5,7 +5,7 @@ from math import inf, nan, nextafter
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from psycopg import AsyncConnection, AsyncCursor, sql
+from psycopg import AsyncConnection, sql
 from psycopg.errors import DivisionByZero
 from psycopg.rows import TupleRow
 
@@ -22,7 +22,7 @@ from mnemotrace.ports.storage import ComparisonHits, ComparisonQuery
 from tests.ports.fakes import FakeClock, FakeDateParser, FakeEmbedder
 
 from .conftest import PgDatabase
-from .sample import fact, message, pool, run, space
+from .sample import expect_space_reads, fact, message, pool, run, space
 
 pytestmark = pytest.mark.postgres
 
@@ -48,12 +48,7 @@ def test_recall_reuses_authorized_space_settings(
             )
             for reference in (None, 0.0):
                 with (
-                    patch.object(
-                        AsyncCursor,
-                        "execute",
-                        autospec=True,
-                        side_effect=AsyncCursor.execute,
-                    ) as execute,
+                    expect_space_reads(2),
                     patch.object(clock, "now", wraps=clock.now) as now,
                 ):
                     result = await recall.recall(
@@ -64,13 +59,6 @@ def test_recall_reuses_authorized_space_settings(
                     125.5 if reference is None else reference
                 )
                 assert now.call_count == int(reference is None)
-                assert (
-                    sum(
-                        "FROM mnemotrace.spaces" in str(call.args[1])
-                        for call in execute.call_args_list
-                    )
-                    == 2
-                )
 
     run(exercise())
 

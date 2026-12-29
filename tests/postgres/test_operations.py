@@ -15,7 +15,7 @@ import httpx
 import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from psycopg import AsyncConnection, AsyncCursor, AsyncTransaction
+from psycopg import AsyncConnection, AsyncTransaction
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 
@@ -54,7 +54,7 @@ from tests.ports.fakes import FakeDateParser
 from ..ports.decision import FakeDecision
 from ..ports.fakes import FakeEmbedder, FakeLLM
 from .conftest import PgDatabase
-from .sample import pool, run
+from .sample import expect_space_reads, pool, run
 
 pytestmark = pytest.mark.postgres
 _FACT = "项目 Atlas-903 默认导出 XLSX"
@@ -1617,38 +1617,26 @@ def test_write_paths_reuse_authorized_space_timezone(
             operations = PostgresOperations(
                 scope.connections, SubmissionSettings(10, True)
             )
-            with (
-                patch.object(
-                    PostgresReader,
-                    "get_space",
-                    side_effect=AssertionError("入队与写入准备不应额外调用 get_space"),
-                ),
-                patch.object(
-                    AsyncCursor,
-                    "execute",
-                    autospec=True,
-                    side_effect=AsyncCursor.execute,
-                ) as execute,
+            with patch.object(
+                PostgresReader,
+                "get_space",
+                side_effect=AssertionError("入队与写入准备不应额外调用 get_space"),
             ):
-                await operations.submit(
-                    owner_id=scope.owner,
-                    space_id=scope.space_id,
-                    command=SubmitCommand(
-                        session_id=session_id,
-                        idempotency_key="reuse-tz-submit",
-                        messages=(MessageInput("user", "普通消息", 1_700_000_000.0),),
-                    ),
-                )
-                assert (
-                    sum(
-                        "FROM mnemotrace.spaces" in str(call.args[1])
-                        for call in execute.call_args_list
+                with expect_space_reads(1):
+                    await operations.submit(
+                        owner_id=scope.owner,
+                        space_id=scope.space_id,
+                        command=SubmitCommand(
+                            session_id=session_id,
+                            idempotency_key="reuse-tz-submit",
+                            messages=(
+                                MessageInput("user", "普通消息", 1_700_000_000.0),
+                            ),
+                        ),
                     )
-                    == 1
-                )
 
                 model = _Model()
                 assert await scope.runner(model).run_once()
-                assert model.prompts[0]["timezone"] == "Asia/Shanghai"
+            assert model.prompts[0]["timezone"] == "Asia/Shanghai"
 
     run(exercise())

@@ -75,15 +75,12 @@ class Text2DateParser:
     async def warmup(self) -> None:
         """启动子进程并完成首调预热；允许预热失败，后续解析按需恢复。"""
 
-        async def _prime(worker: ProcessParser) -> None:
-            await asyncio.to_thread(worker.load)
-            await worker.aparse("today", _WARMUP_ANCHOR, "UTC")
-
         try:
             async with asyncio.timeout(_START_TIMEOUT_SECONDS):
-                await self._run(_prime)
-        except (OSError, RuntimeError, ValueError) as error:
-            _LOG.warning("日期解析预热失败 reason=%s", type(error).__name__)
+                await self.parse("today", _WARMUP_ANCHOR, "UTC")
+        except (DateParserUnavailable, TimeoutError) as error:
+            cause = error if isinstance(error, TimeoutError) else error.__cause__
+            _LOG.warning("日期解析预热失败 reason=%s", type(cause or error).__name__)
 
     async def parse(
         self, text: str, anchor: datetime, timezone: str

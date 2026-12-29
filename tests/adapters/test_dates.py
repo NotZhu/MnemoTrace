@@ -18,6 +18,7 @@ _ANCHOR = datetime(2026, 6, 15, 12, tzinfo=_ZONE)
 async def test_real_worker_calendar_and_close() -> None:
     parser = Text2DateParser()
     try:
+        await parser.warmup()
         long_text = "去年在哪工作？" + "这是另外一段话。" * 18 + "明年呢？"
         assert len(await parser.parse(long_text, _ANCHOR, _ZONE.key)) == 2
         (spring,) = await parser.parse("2026-03-08", _ANCHOR, "America/New_York")
@@ -86,26 +87,45 @@ async def test_cancelled_waiter_cannot_release_running_worker(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "fault",
+    [RuntimeError(), TimeoutError(), KeyError("ranges"), TypeError(), OverflowError()],
+)
 async def test_failed_startup_allows_recovery_and_close(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fault: Exception, caplog: pytest.LogCaptureFixture
 ) -> None:
     parser = Text2DateParser()
-    load = Mock(side_effect=RuntimeError("synthetic"))
     close = Mock()
-    monkeypatch.setattr(parser._worker, "load", load)
     monkeypatch.setattr(parser._worker, "close", close)
     monkeypatch.setattr(
         parser._worker,
         "aparse",
-        AsyncMock(return_value=[(_ANCHOR.date(), _ANCHOR.date())]),
+        AsyncMock(side_effect=[fault, [(_ANCHOR.date(), _ANCHOR.date())]]),
     )
     try:
         await parser.warmup()
-        load.assert_called_once()
+        assert f"日期解析预热失败 reason={type(fault).__name__}" in caplog.text
+        assert "ranges" not in caplog.text
         assert len(await parser.parse("今天", _ANCHOR, _ZONE.key)) == 1
     finally:
         await parser.aclose()
     close.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_warmup_deadline_allows_next_parse(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    parser = Text2DateParser()
+    monkeypatch.setattr("mnemotrace.adapters.dates._START_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(parser._worker, "aparse", AsyncMock(return_value=[]))
+    try:
+        await parser.warmup()
+        assert "日期解析预热失败 reason=TimeoutError" in caplog.text
+        async with asyncio.timeout(1):
+            assert await parser.parse("今天", _ANCHOR, _ZONE.key) == ()
+    finally:
+        await parser.aclose()
 
 
 @pytest.mark.anyio
@@ -149,13 +169,10 @@ async def test_warmup_primes_worker_before_first_parse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parser = Text2DateParser()
-    load = Mock()
     aparse = AsyncMock(return_value=[])
-    monkeypatch.setattr(parser._worker, "load", load)
     monkeypatch.setattr(parser._worker, "aparse", aparse)
     try:
         await parser.warmup()
-        load.assert_called_once()
         aparse.assert_awaited_once()
     finally:
         await parser.aclose()

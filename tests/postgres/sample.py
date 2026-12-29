@@ -1,10 +1,13 @@
-"""提供真库测试使用的合成领域记录。"""
+"""提供真库测试使用的合成记录、连接和查询断言。"""
 
 import asyncio
-from collections.abc import Coroutine
+import re
+from collections.abc import Coroutine, Iterator
+from contextlib import contextmanager
+from unittest.mock import patch
 from uuid import uuid4
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, AsyncCursor
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 
@@ -52,6 +55,19 @@ def pool(
     return AsyncConnectionPool(
         dsn, open=False, min_size=0, max_size=max_size, timeout=5
     )
+
+
+@contextmanager
+def expect_space_reads(expected: int) -> Iterator[None]:
+    """统计作用域内直接读取空间表的 SQL 语句，忽略大小写与空白差异。"""
+    with patch.object(
+        AsyncCursor, "execute", autospec=True, side_effect=AsyncCursor.execute
+    ) as execute:
+        yield
+    queries = (str(call.args[1]) for call in execute.call_args_list)
+    space_read = re.compile(r"\bfrom\s+mnemotrace\.spaces\b", re.IGNORECASE)
+    reads = [query for query in queries if space_read.search(query)]
+    assert len(reads) == expected, reads
 
 
 def space(owner: str = "owner") -> Space:
