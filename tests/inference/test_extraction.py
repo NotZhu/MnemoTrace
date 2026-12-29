@@ -939,26 +939,35 @@ def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
     asyncio.run(exercise())
 
 
-def test_extraction_normalizes_all_null_plan_schedule(
+def test_extraction_normalizes_all_null_schedules_without_correction(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """无支持日期的 PLAN 输出全空 schedule 对象时规整为 None。"""
-    plan = _fact(
-        kind="PLAN",
-        schedule={"start": None, "end": None, "deadline": None},
-        text="用户计划以后尝试百英里骑行。",
-    )
+    """混合批次中各类事实的全空日程均在首轮规整为 None。"""
+    empty = {"start": None, "end": None, "deadline": None}
+    facts = [
+        _fact(schedule=empty),
+        _fact(kind="EVENT", schedule=empty, text="用户完成了骑行。"),
+        _fact(kind="PLAN", schedule=empty, text="用户计划以后尝试百英里骑行。"),
+    ]
+    calls = 0
 
     def respond(_: httpx.Request) -> httpx.Response:
-        return chat_response(json.dumps({"facts": [plan]}))
+        nonlocal calls
+        calls += 1
+        return chat_response(json.dumps({"facts": facts}))
 
     async def exercise() -> None:
         with caplog.at_level("INFO", logger="mnemotrace.application.extraction"):
             async with configured_chat(respond) as llm:
-                (extracted,) = await extract_facts(llm, *_batch())
-        assert extracted.kind is FactKind.PLAN
-        assert extracted.schedule is None
-        assert "field=schedule rule=empty_to_null count=1" in caplog.text
+                extracted = await extract_facts(llm, *_batch())
+        assert calls == 1
+        assert [f.kind for f in extracted] == [
+            FactKind.STATE,
+            FactKind.EVENT,
+            FactKind.PLAN,
+        ]
+        assert all(f.schedule is None for f in extracted)
+        assert "field=schedule rule=empty_to_null count=3" in caplog.text
 
     asyncio.run(exercise())
 

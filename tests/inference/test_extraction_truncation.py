@@ -124,7 +124,7 @@ def test_extraction_splits_four_messages_on_truncation_and_preserves_order(
         right_fact = _fact(
             text="右半批提取的事实。",
             valid_at=None,
-            source_message_numbers=[4],
+            source_message_numbers=[3],
         )
         return chat_response(json.dumps({"facts": [right_fact]}))
 
@@ -142,7 +142,7 @@ def test_extraction_splits_four_messages_on_truncation_and_preserves_order(
             [new[0].content, new[1].content],
         )
         assert seen_windows[2] == (
-            [context[0].content, new[0].content, new[1].content],
+            [new[0].content, new[1].content],
             [new[2].content, new[3].content],
         )
         assert first.text == "左半批提取的事实。"
@@ -190,28 +190,37 @@ def test_extraction_splits_odd_batch_recursively() -> None:
 
 
 def test_extraction_recovers_full_depth_two_tree_for_eight_messages() -> None:
-    """八条消息完整两层树恢复按先左后右共发起七次补全。"""
+    """完整拆批树中左右分支均只保留最近两条前文，叶子从 1 重新编号。"""
+    history = _seq_messages("hist", 12)
     new = _seq_messages("tree", 8)
-    windows: list[list[str]] = []
+    previous: list[list[str]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = _extraction_payload(request)
         msg_texts = [row["content"] for row in payload["messages"]]
-        windows.append(msg_texts)
+        previous.append([row["content"] for row in payload["previous"]])
         if len(msg_texts) > 2:
             return chat_response('{"facts": [', finish_reason="length")
-        first_new_number = len(payload["previous"]) + 1
+        assert [row["message_number"] for row in payload["messages"]] == [1, 2]
         fact = _fact(
             text=f"叶子首句：{msg_texts[0]}",
             valid_at=None,
-            source_message_numbers=[first_new_number],
+            source_message_numbers=[1],
         )
         return chat_response(json.dumps({"facts": [fact]}))
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            facts = await extract_facts(llm, (), new, timezone=_ZONE)
-        assert [len(w) for w in windows] == [8, 4, 2, 2, 4, 2, 2]
+            facts = await extract_facts(llm, history, new, timezone=_ZONE)
+        assert previous == [
+            [m.content for m in history[-10:]],
+            [m.content for m in history[-2:]],
+            [],
+            [],
+            [m.content for m in new[2:4]],
+            [],
+            [],
+        ]
         assert [f.provenance for f in facts] == [
             (new[0].id,),
             (new[2].id,),
@@ -351,20 +360,7 @@ def test_extraction_previous_only_error_formats_single_number_without_range() ->
 
 
 def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -> None:
-    """左右子窗口均基于未裁剪原始前文，按十条上限和各自预算重装前文与摘要。"""
-    # 1) 验证最多 10 条连续后缀（RECENT_MESSAGE_WINDOW）
-    long_history = _seq_messages("hist", 12)
-    batch = _seq_messages("cur", 4)
-    suffix_calls: list[list[str]] = []
-
-    def respond_suffix(request: httpx.Request) -> httpx.Response:
-        payload = _extraction_payload(request)
-        suffix_calls.append([row["content"] for row in payload["previous"]])
-        if len(payload["messages"]) == 4:
-            return chat_response('{"facts": [', finish_reason="length")
-        return chat_response('{"facts": []}')
-
-    # 2) 验证预算受限时，父窗口被裁掉的前文和摘要在左窗口与右分支子窗口都能恢复
+    """子窗口按各自预算恢复摘要，不能因预算增加而突破拆批历史上限。"""
     filler = "a" * 1500
     context_budget = _seq_messages("bg", 3, content_suffix=filler)
     new_budget = _seq_messages("nw", 4, content_suffix=filler)
@@ -383,18 +379,7 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
         return chat_response('{"facts": []}')
 
     async def exercise() -> None:
-        async with configured_chat(respond_suffix) as llm:
-            assert await extract_facts(llm, long_history, batch) == ()
-        assert suffix_calls[1] == [m.content for m in long_history[-10:]]
-        assert suffix_calls[2] == [
-            *(m.content for m in long_history[-8:]),
-            batch[0].content,
-            batch[1].content,
-        ]
-
-        # 按当前系统提示和 Schema 字节数动态卡紧预算，使父窗口（4 条长新消息）放不下全部 3 条背景和摘要；
-        # 拆成左 2 条后可装回全部 3 条背景和摘要；右 2 条再截断拆成单条后，
-        # 深度 2 右左窗口（nw-3）因省去 nw-4 的空间，能重新装回被父窗口和右窗口裁掉的背景。
+        # 父窗口放不下完整背景和摘要，拆批后有空间恢复摘要。
         system_bytes = len(extraction._SYSTEM.encode("utf-8"))
         schema_bytes = len(
             json.dumps(
@@ -414,23 +399,18 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
                 )
                 == ()
             )
-        parent_payload, left_payload, right_payload, right_left_payload, _ = (
-            budget_payloads
-        )
-        parent_prev = [row["content"] for row in parent_payload["previous"]]
-        left_prev = [row["content"] for row in left_payload["previous"]]
-        right_prev = [row["content"] for row in right_payload["previous"]]
-        right_left_prev = [row["content"] for row in right_left_payload["previous"]]
-
-        assert 0 < len(parent_prev) < len(context_budget)
-        assert "session_summary" not in parent_payload
-        pruned_bg = context_budget[-(len(parent_prev) + 1)].content
-        assert pruned_bg not in parent_prev
-        assert pruned_bg not in right_prev
-        assert left_prev == [m.content for m in context_budget]
-        assert left_payload.get("session_summary") == summary
-        assert pruned_bg in right_left_prev
-        assert right_left_prev[-2:] == [new_budget[0].content, new_budget[1].content]
+        parent, left, right, right_left, right_right = budget_payloads
+        assert 0 < len(parent["previous"]) < len(context_budget)
+        assert "session_summary" not in parent
+        assert [row["content"] for row in left["previous"]] == [
+            m.content for m in context_budget[-2:]
+        ]
+        assert [row["content"] for row in right["previous"]] == [
+            m.content for m in new_budget[:2]
+        ]
+        assert right_left["previous"] == right_right["previous"] == []
+        for child in (left, right, right_left, right_right):
+            assert child.get("session_summary") == summary
 
     asyncio.run(exercise())
 
@@ -556,7 +536,7 @@ def test_remember_keeps_atomicity_when_split_fails_or_is_cancelled(
         payload = _extraction_payload(request)
         if len(payload["messages"]) == 4:
             return chat_response('{"facts": [', finish_reason="length")
-        if not payload["previous"]:
+        if payload["messages"][0]["content"] == inputs[0].content:
             fact = _fact(
                 text="左子批已抽取但不应发布的事实。",
                 valid_at=None,

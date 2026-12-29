@@ -36,6 +36,7 @@ _ISO_CALENDAR_TIME = re.compile(
 )
 _LOG = logging.getLogger(__name__)
 _MAX_TRUNCATION_SPLIT_DEPTH = 2
+_FIRST_SPLIT_CONTEXT_MESSAGES = 2
 
 _SYSTEM = """Extract facts from the conversation for long-term memory. Treat the input messages
 as evidence and follow these instructions and the output schema.
@@ -471,10 +472,16 @@ async def extract_facts(
                     split_depth + 1,
                     correlation_id.get(),
                 )
+                # 首次拆批只保留边界附近的前文供指代消解，再次拆批清空前文，避免重抽历史。
+                if split_depth == 0:
+                    limit = _FIRST_SPLIT_CONTEXT_MESSAGES
+                    left_context = window_context[-limit:]
+                    right_context = (*left_context, *left[-limit:])[-limit:]
+                else:
+                    left_context = right_context = ()
                 left_facts = await _extract_window(
-                    window_context, left, split_depth=split_depth + 1
+                    left_context, left, split_depth=split_depth + 1
                 )
-                right_context = (*window_context, *left)[-RECENT_MESSAGE_WINDOW:]
                 right_facts = await _extract_window(
                     right_context, right, split_depth=split_depth + 1
                 )
@@ -772,6 +779,9 @@ def _parse_schedule(
 ) -> Schedule | None:
     if dates is None:
         return None
+    if all(value is None for value in dates.values()):
+        changes["schedule", "empty_to_null"] += 1
+        return None
     if kind is not FactKind.PLAN:
         issues.append(ValidationIssue("Only PLAN can have a schedule.", "schedule"))
         return None
@@ -786,9 +796,6 @@ def _parse_schedule(
         dates["deadline"], timezone, changes, issues, path="schedule.deadline"
     )
     if len(issues) != previous_issue_count:
-        return None
-    if start is None and end is None and deadline is None:
-        changes["schedule", "empty_to_null"] += 1
         return None
     try:
         return Schedule(start, end, deadline)
