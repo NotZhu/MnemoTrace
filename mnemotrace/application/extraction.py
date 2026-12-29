@@ -200,11 +200,10 @@ following rules in order, independently for each validity boundary:
    intention or commitment with no other establishment time specified,
    use the statement's sent_at. Its invalid_at is cancellation or replacement.
 
-   Keep execution dates and deadlines in both the fact text and schedule
-   (start, end, deadline), independently of plan validity.
-   Never infer a start from a deadline. Use null for schedule without
-   supported dates and for all non-plans. A schedule end requires a
-   strictly earlier start.
+   For PLAN, record each supported execution date, interval, or deadline
+   in both text and schedule, independently of plan validity.
+   Never infer start from a deadline. An end requires a strictly earlier start.
+   Set schedule to null for non-plans or when no execution date or deadline can be resolved.
    On rescheduling, record the new plan separately. For explicit cancellation,
    record an EVENT identifying the cancelled plan and its original schedule in text,
    starting at cancellation time. If both decisions are in this batch and no

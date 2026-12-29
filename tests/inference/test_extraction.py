@@ -165,8 +165,14 @@ def test_extraction_sends_temporal_rules_and_field_descriptions(mode: str) -> No
             in rules
         )
         assert (
-            "in both the fact text and schedule (start, end, deadline), "
-            "independently of plan validity" in rules
+            "For PLAN, record each supported execution date, interval, or deadline "
+            "in both text and schedule, independently of plan validity" in rules
+        )
+        assert "Never infer start from a deadline" in rules
+        assert "An end requires a strictly earlier start" in rules
+        assert (
+            "Set schedule to null for non-plans or when no execution date "
+            "or deadline can be resolved" in rules
         )
 
         fields = schema["properties"]["facts"]["items"]["properties"]
