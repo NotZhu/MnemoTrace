@@ -94,19 +94,28 @@ _Price = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 
 
 class MemorySettings(Record):
-    """标识独立评测实例及其写入和嵌入模型版本。"""
+    """声明独立评测实例、模型版本和召回策略。"""
 
     version: str = Field(min_length=1)
     write_model: str = Field(min_length=1)
     decision_model: str = Field(min_length=1, pattern=r"^\S+$")
     decision_input_usd_per_million: _Price | None = None
     embedding_model: str = Field(min_length=1)
+    rerank: bool = Field(strict=True)
+    rerank_model: str | None = Field(default=None, pattern=r"^\S+$")
     write_input_usd_per_million: _Price | None = None
     write_output_usd_per_million: _Price | None = None
     embedding_input_usd_per_million: _Price | None = None
     include_source_messages: bool = Field(default=False, strict=True)
     source_top_k: int = Field(default=3, strict=True, ge=1, le=MAX_TOP_K)
     source_max_tokens: int = Field(default=1536, strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def validate_rerank(self) -> Self:
+        """重排实验须声明型号，关闭时不接受无效的型号声明。"""
+        if self.rerank != (self.rerank_model is not None):
+            raise ValueError("开启重排须填写 rerank_model，关闭时须省略")
+        return self
 
     @model_validator(mode="after")
     def validate_write_prices(self) -> Self:

@@ -11,6 +11,28 @@ from eval.config import Config, load_config
 EXAMPLE = Path(__file__).resolve().parents[2] / "eval/longmemeval.example.toml"
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {"rerank": 1},
+        {"rerank": "false"},
+        {"rerank": True},
+        {"rerank": True, "rerank_model": ""},
+        {"rerank": True, "rerank_model": " model "},
+        {"rerank": False, "rerank_model": "model"},
+    ],
+)
+def test_reject_invalid_rerank_settings(
+    config: Config, settings: dict[str, object]
+) -> None:
+    values = config.model_dump(exclude_none=True)
+    del values["mnemotrace"]["rerank"]
+    values["mnemotrace"].update(settings)
+    with pytest.raises(ValidationError, match="rerank"):
+        Config.model_validate(values)
+
+
 @pytest.mark.parametrize("section", ["reader", "judge"])
 @pytest.mark.parametrize("price", ["input_usd_per_million", "output_usd_per_million"])
 def test_requires_both_prices(config: Config, section: str, price: str) -> None:

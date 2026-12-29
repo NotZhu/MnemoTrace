@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 
 import httpx
+from pydantic import JsonValue
 
 from eval import runner
 from eval.benchmarks.data import Dataset
@@ -24,6 +25,27 @@ EVENT_TIME = "2020-01-01T10:00:00+00:00"
 OWNER_ID = "fixture-eval-owner"
 
 
+def recall_response(count: int = 1, *, applied: bool = False) -> dict[str, JsonValue]:
+    """生成与 HTTP 契约一致的合成召回响应。"""
+    return {
+        "evidence": [
+            {
+                "kind": "STATE",
+                "schedule": None,
+                "valid_at": None,
+                "invalid_at": None,
+                "text": "format XLSX",
+                "source_message_ids": [MESSAGE_ID],
+            }
+            for _ in range(count)
+        ],
+        "source_messages": None,
+        "source_messages_truncated": False,
+        "degraded_reasons": [],
+        "rerank_applied": applied,
+    }
+
+
 @dataclass
 class FakeEvalApi:
     spaces: dict[str, str] = field(default_factory=dict)
@@ -33,6 +55,7 @@ class FakeEvalApi:
     reader_prompts: list[str] = field(default_factory=list)
     fail_write: bool = False
     fail_recall: bool = True
+    rerank: bool = False
     fail_delete: bool = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -166,24 +189,15 @@ class FakeEvalApi:
             "query": "Which format?",
             "top_k": 15,
             "track_usage": False,
+            "rerank": self.rerank,
             "reference_time": EVENT_TIME,
         }
         flag = "embedding_timeout" if self.fail_recall else None
         return httpx.Response(
             200,
             json={
-                "evidence": [
-                    {
-                        "kind": "STATE",
-                        "schedule": None,
-                        "valid_at": None,
-                        "invalid_at": None,
-                        "text": "format XLSX",
-                        "source_message_ids": [MESSAGE_ID],
-                    }
-                ],
+                **recall_response(applied=self.rerank and not flag),
                 "source_messages": sources,
-                "source_messages_truncated": False,
                 "degraded_reasons": [flag] if flag else [],
             },
         )

@@ -24,7 +24,7 @@ from .contracts import (
     scoped_name,
 )
 from .http import Chat, Http
-from .mnemotrace import validate_history
+from .mnemotrace import validate_history, verify_retrieval
 from .mnemotrace_contract import MAX_QUERY_CHARS
 from .reader import Reader
 from .results.artifacts import IngestRecord, Manifest, Store, run_id
@@ -110,6 +110,10 @@ def resume_dataset(store: Store, config: Config) -> Dataset:
         store.questions()
     ) != dataset.select(config.question_ids):
         raise EvaluationError("数据版本或题目清单已变化")
+    if "mnemotrace" in config.backends:
+        assert config.mnemotrace is not None
+        for retrieved in store.memory_retrievals():
+            verify_retrieval(retrieved, config.mnemotrace)
     return dataset
 
 

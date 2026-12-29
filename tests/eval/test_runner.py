@@ -27,6 +27,58 @@ from eval.runner import (
     preflight,
     reader_for,
 )
+from tests.eval.support import MESSAGE_ID, recall_response
+
+
+@pytest.mark.parametrize(
+    ("enabled", "applied", "count", "valid"),
+    [
+        (False, False, 2, True),
+        (False, True, 1, False),
+        (True, False, 0, True),
+        (True, False, 1, True),
+        (True, True, 1, True),
+        (True, True, 2, True),
+        (True, True, 0, False),
+        (True, False, 2, False),
+        (True, None, 1, False),
+        (True, "true", 1, False),
+        (True, 1, 1, False),
+    ],
+)
+def test_recall_rerank_contract(
+    config: Config,
+    enabled: bool,
+    applied: bool | str | int | None,
+    count: int,
+    valid: bool,
+) -> None:
+    values = config.model_dump()
+    values["mnemotrace"].update(
+        rerank=enabled, rerank_model="model" if enabled else None
+    )
+    config = Config.model_validate(values)
+    assert config.mnemotrace
+    raw = recall_response(count)
+    if applied is None:
+        del raw["rerank_applied"]
+    else:
+        raw["rerank_applied"] = applied
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["rerank"] is enabled
+        return httpx.Response(200, json=raw)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        backend = MnemoTrace(
+            Http(client, "mnemotrace", config.mnemotrace), config, "owner"
+        )
+        space = PreparedSpace("d" * 32, {MESSAGE_ID: ("s1", "t1")}, [])
+        if valid:
+            assert backend.retrieve(space, Query("问题"), max(1, count)).raw == raw
+        else:
+            with pytest.raises(EvaluationError, match="重排|契约"):
+                backend.retrieve(space, Query("问题"), max(1, count))
 
 
 def test_preflight_reports_base_prompt_limit_for_bm25(
@@ -155,7 +207,11 @@ def test_chat_can_opt_out_of_deepseek_thinking(provider: str | None) -> None:
 
 @pytest.mark.parametrize(
     "reasons",
-    [["date_parser_unavailable"], ["embedding_timeout", "date_parser_unavailable"]],
+    [
+        ["date_parser_unavailable"],
+        ["embedding_timeout", "date_parser_unavailable"],
+        ["reranker_timeout"],
+    ],
 )
 def test_reject_degraded_empty_recall(config: Config, reasons: list[str]) -> None:
     assert config.mnemotrace
@@ -164,6 +220,7 @@ def test_reject_degraded_empty_recall(config: Config, reasons: list[str]) -> Non
         "source_messages": None,
         "source_messages_truncated": False,
         "degraded_reasons": reasons,
+        "rerank_applied": False,
     }
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
     with httpx.Client(transport=transport) as client:
@@ -221,6 +278,7 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
         "source_messages": None,
         "source_messages_truncated": False,
         "degraded_reasons": [],
+        "rerank_applied": False,
     }
 
     seen_bodies: list[dict[str, object]] = []
@@ -242,9 +300,10 @@ def test_mnemotrace_retrieve_formats_validity_timestamps(config: Config) -> None
             "query": "museum",
             "top_k": 10,
             "track_usage": False,
+            "rerank": False,
             "reference_time": "2023-05-01T00:00:00Z",
         },
-        {"query": "museum", "top_k": 10, "track_usage": False},
+        {"query": "museum", "top_k": 10, "track_usage": False, "rerank": False},
     ]
 
     assert [item.text for item in retrieved.evidence] == [
@@ -340,6 +399,7 @@ def test_sources_follow_response_not_server_internal_limits(config: Config) -> N
         ],
         "source_messages_truncated": True,
         "degraded_reasons": [],
+        "rerank_applied": False,
     }
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json=raw))
     with httpx.Client(transport=transport) as client:
@@ -393,6 +453,7 @@ def test_rejects_unbound_source_messages(config: Config, invalid: str) -> None:
                 "source_messages": [message] * (2 if invalid == "duplicate" else 1),
                 "source_messages_truncated": False,
                 "degraded_reasons": [],
+                "rerank_applied": False,
             },
         )
 

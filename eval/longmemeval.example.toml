@@ -28,6 +28,9 @@ version = "replace-with-image-or-commit"
 write_model = "replace-with-versioned-write-model"
 decision_model = "jev-1.16"
 embedding_model = "replace-with-versioned-embedding-model"
+rerank = false
+# 启用时将上行改为 true，并填写实际部署的重排模型版本。
+# rerank_model = "BAAI/bge-reranker-v2-m3"
 # 合成示例，按服务实际美元/百万 token 价格填写，未知时保持注释。
 # write_input_usd_per_million = 1.0
 # write_output_usd_per_million = 2.0

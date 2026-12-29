@@ -36,6 +36,7 @@ from ..contracts import (
     EvaluationError,
     ModelCall,
     Record,
+    Retrieval,
     Stage,
     scoped_name,
 )
@@ -512,6 +513,16 @@ class Store:
                 "SELECT backend, question_id, stage FROM stages"
             ).fetchall()
         )
+
+    def memory_retrievals(self) -> Iterator[Retrieval]:
+        """续跑前逐条读取记忆召回，避开全文基线和答评载荷。"""
+        rows = self._db.execute(
+            "SELECT value FROM stages WHERE backend='mnemotrace' AND stage='retrieve'"
+        )
+        for (value,) in rows:
+            yield Retrieval.model_validate(
+                StageRecord.model_validate_json(value).payload
+            )
 
     def results(self) -> Iterator[QuestionResult]:
         """按对照组和题号归拢阶段，每次只读取一道题的载荷。"""

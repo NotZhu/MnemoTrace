@@ -61,12 +61,28 @@ MnemoTrace 在每个独立评测空间中按历史会话序号生成 `session-1`
 | `reader.tokenizer` | 默认 `deepseek-v4.1-flash`，也可填写 tiktoken 支持的编码名。本地证据选择、回答上下文预算和 PersonaMem v2 的 BM25 候选切块使用同一编码。 |
 | `[judge]` | LongMemEval_S 和 LoCoMo 必须配置。LongMemEval 示例使用 `gpt-4o-2024-08-06`。更换裁判时，报告记录实际返回的模型名和所用的上游模板。 |
 | `[mnemotrace]` | 选用 MnemoTrace 时填写评测服务地址、镜像或代码版本，以及抽取、决策（`decision_model`）和嵌入模型版本。使用独立评测账号，服务需提供 `GET /v1/me`。 |
+| `mnemotrace.rerank` | 必填布尔值。关闭时填写 `false` 并省略 `rerank_model`。开启时填写 `true` 和不含空白的 `rerank_model` 模型标识。每次召回显式传递开关，服务端负责装配模型。 |
 | `history_concurrency` | MnemoTrace 同时写入和召回的历史数，默认 1。共享一份历史的题目使用同一个空间，按原顺序写完历史再逐题召回。 |
 | `answer_score_concurrency` | 同时执行答评的题数，默认 2。每个任务先回答并保存答案，再评分。 |
 | `answer_score_queue_capacity` | 等待答评的题数，默认 10。每份历史先提交已返回的召回结果，队列满时等待空位再派发答评。 |
 | `write_timeout_seconds` | 单个已受理写入任务的本地轮询预算，默认 240 秒。剩余预算用于限制休眠和各 HTTP 传输阶段的超时，评测只采纳截止前取得的响应。同步请求返回后检查是否到期，远端任务仍可能继续。 |
 | 凭据与价格 | 用 `key_env` 指定读取凭据的环境变量。回答和裁判模型的 `input_usd_per_million` 和 `output_usd_per_million` 须同时填写或同时省略。价格单位为美元/百万 token，省略时费用未知，零表示免费。 |
 | 写入价格 | `[mnemotrace]` 的 `write_input_usd_per_million` 和 `write_output_usd_per_million` 成对填写或省略。`decision_input_usd_per_million` 与 `embedding_input_usd_per_million` 各自独立设置。仅在确认免费时填 0。价格须为有限非负数，随运行清单冻结。 |
+
+### 重排控制与复核
+
+在同一服务上对照两种策略时，分别创建运行。关闭模型重排后仍按现有召回规则计算时间信号。开启时可在 `[mnemotrace]` 中填写以下设置，模型名换成实际部署版本。
+
+```toml
+rerank = true
+rerank_model = "BAAI/bge-reranker-v2-m3"
+```
+
+清单和报告的 `settings.mnemotrace` 记录配置声明。服务端的 [召回响应](../docs/reference/http-api.md#召回选项) 只能确认是否实际重排，无法独立证明模型型号。变更开关或型号须新建运行。
+
+运行、续跑、报告重算和公开包校验都要求原始响应包含布尔值 `rerank_applied` 和空的 `degraded_reasons`。关闭重排或返回空证据时必须为 `false`。开启重排且返回多条证据时必须为 `true`。只返回一条时两种状态都合法，因为重排发生在 Top-K 裁剪之前。运行时拒绝的响应记为召回失败，续跑在连接服务前复核全部已保存的 MnemoTrace 召回，包括已有答案或评分的题目。
+
+`backends.mnemotrace.rerank` 按每题最终通过验收的召回记录统计，包含尚未回答的题目。`applied` 和 `not_applied` 分别是已应用和未应用次数，`application_rate` 为已应用次数除以两者之和，分母为零时为 `null`。失败尝试不计入分母。重排费用不在现有计费范围内。
 
 ### 可选的来源原文
 
@@ -144,7 +160,9 @@ uv run --locked python -m eval import-usage --run-dir ".artifacts/eval/<run_id>"
 
 正式运行应从可核验的 Git 提交启动。运行清单在创建时记录评测源码的指纹和匹配的提交，发布校验据此复核评测代码、协议文件与依赖输入。
 
-评测命令使用协议 `mnemotrace-eval-3`。仅接受当前协议的运行和公开包。`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
+评测命令使用协议 `mnemotrace-eval-1`。仅接受当前结构的运行和公开包。所有清单必须包含带时区的 `started_at`，包括仅运行基线的清单。缺少该字段的同名历史清单和其他协议版本须使用原版本代码处理，不推断历史重排设置。
+
+`run`、`resume` 和 `cleanup` 更新 SQLite 和 `report.json`。`validate --run-dir` 从 SQLite 重算并输出报告。`report` 刷新报告并导出当前逐题快照，部分运行只导出已提交的阶段。续跑或清理后，如需最新的逐题文件，再执行一次 `report`。将下面的 `<run_id>` 替换为运行输出的 ID。
 
 ```sh
 uv run --locked python -m eval validate --run-dir ".artifacts/eval/<run_id>"

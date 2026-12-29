@@ -26,7 +26,7 @@ from ..contracts import (
     Retrieval,
     Score,
 )
-from ..mnemotrace import verify_sources
+from ..mnemotrace import verify_retrieval
 from ..reader import Reader
 from .artifacts import (
     RESULT_STAGES,
@@ -105,6 +105,8 @@ class _Usage:
 
 @dataclass
 class _BackendMetrics:
+    reranked: int = 0
+    not_reranked: int = 0
     writes: WriteMetrics | None = None
     categories: dict[str, list[bool]] = field(default_factory=lambda: defaultdict(list))
     qa_results: list[bool] = field(default_factory=list)
@@ -198,7 +200,7 @@ def build_report(source: ReportSource) -> dict[str, object]:
         "actual_reader_models": sorted(reader_models),
         "actual_judge_models": sorted(judge_models),
         "backends": {
-            name: _group_summary(config, group, definition)
+            name: _group_summary(name, config, group, definition)
             for name, group in groups.items()
         },
     }
@@ -318,7 +320,6 @@ def _rebuild_answer_context(
     retrieved: Retrieval,
     answer: Answer,
     reader: Reader | None,
-    config: PublicConfig,
     *,
     full_context: bool,
 ) -> tuple[Evidence, ...] | str:
@@ -334,8 +335,6 @@ def _rebuild_answer_context(
         return "全文组缺少候选"
     selected = tuple(candidates[rank - 1] for rank in ranks)
     if reader is not None:
-        assert config.mnemotrace is not None
-        verify_sources(retrieved, config.mnemotrace)
         packed = reader.pack(retrieved, full=False)
         if (
             packed.candidate_ranks != ranks
@@ -378,6 +377,12 @@ def _recompute_question(
     if retrieval_record is None:
         return None
     retrieved = Retrieval.model_validate(retrieval_record.payload)
+    if result.backend == "mnemotrace":
+        assert config.mnemotrace is not None
+        if verify_retrieval(retrieved, config.mnemotrace):
+            group.reranked += 1
+        else:
+            group.not_reranked += 1
     group.latency_seconds["retrieve"].append(retrieval_record.seconds)
     metrics = definition.retrieval_metrics(case, retrieved)
     if metrics is not None:
@@ -397,7 +402,6 @@ def _recompute_question(
         retrieved,
         answer,
         reader,
-        config,
         full_context=result.backend == "full-context",
     )
     if isinstance(context_evidence, str):
@@ -434,7 +438,10 @@ def _recompute_question(
 
 
 def _group_summary(
-    config: PublicConfig, group: _BackendMetrics, definition: BenchmarkDefinition
+    name: str,
+    config: PublicConfig,
+    group: _BackendMetrics,
+    definition: BenchmarkDefinition,
 ) -> dict[str, object]:
     summary: dict[str, object] = {
         "qa": _accuracy(group.qa_results),
@@ -471,6 +478,13 @@ def _group_summary(
         "judge_usage": group.judge.summary(config.judge),
         "total_write_cost_usd": None,
     }
+    if name == "mnemotrace":
+        total = group.reranked + group.not_reranked
+        summary["rerank"] = {
+            "applied": group.reranked,
+            "not_applied": group.not_reranked,
+            "application_rate": group.reranked / total if total else None,
+        }
     if group.writes is not None:
         summary.update(group.writes.summary())
     if definition.group_details is not None:

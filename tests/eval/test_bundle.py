@@ -28,6 +28,8 @@ def completed_run(
             "mnemotrace": config.mnemotrace.model_copy(
                 update={
                     "include_source_messages": True,
+                    "rerank": True,
+                    "rerank_model": "fixture-reranker",
                     "write_input_usd_per_million": 1.0,
                     "write_output_usd_per_million": 2.0,
                     "decision_input_usd_per_million": 0.5,
@@ -41,7 +43,7 @@ def completed_run(
     monkeypatch.setattr(runner, "code_fingerprint", lambda: "a" * 64)
     monkeypatch.setattr(runner, "source_commit", lambda _: "b" * 40)
     monkeypatch.setattr(report, "committed_fingerprint", lambda _: "a" * 64)
-    api = FakeEvalApi(fail_recall=False)
+    api = FakeEvalApi(fail_recall=False, rerank=True)
     with (
         httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
         Store.create(
@@ -176,7 +178,8 @@ def test_validate_exported_copy(
     )
     assert "mnemotrace_owner_id" not in manifest
     assert "data_dir" not in manifest["config"]
-    assert manifest["protocol_version"] == "mnemotrace-eval-3"
+    assert manifest["protocol_version"] == "mnemotrace-eval-1"
+    assert manifest["config"]["mnemotrace"]["rerank_model"] == "fixture-reranker"
     assert manifest["config"]["history_concurrency"] == 1
     assert manifest["config"]["answer_score_concurrency"] == 2
     assert manifest["config"]["answer_score_queue_capacity"] == 10
@@ -187,6 +190,12 @@ def test_validate_exported_copy(
     rebuilt = json.loads(capsys.readouterr().out)
     assert rebuilt["publishable"] is True
     backend = rebuilt["backends"]["mnemotrace"]
+    assert backend["rerank"] == {
+        "applied": 1,
+        "not_applied": 0,
+        "application_rate": 1.0,
+    }
+    assert "rerank" not in rebuilt["backends"]["bm25"]
     assert backend["mean_source_tokens"] > 0
     assert backend["source_messages_used"] == 1
     assert rebuilt["backends"]["bm25"]["source_messages_used"] == 0
@@ -194,6 +203,21 @@ def test_validate_exported_copy(
     assert rebuilt == json.loads(
         (published_bundle / "report.json").read_text(encoding="utf-8")
     )
+
+
+@pytest.mark.parametrize("baseline_only", [False, True])
+def test_reject_legacy_eval_1_bundle(
+    published_bundle: Path, capsys: pytest.CaptureFixture[str], baseline_only: bool
+) -> None:
+    path = published_bundle / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    del manifest["started_at"]
+    if baseline_only:
+        manifest["config"].update(backends=["bm25"], mnemotrace=None)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    _refresh_digest(published_bundle, "manifest.json", records=1)
+    assert cli.main() == 2
+    assert "started_at" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -216,11 +240,11 @@ def test_validate_rejects_invalid_bundle_files(
     elif change == "old_protocol":
         path = published_bundle / "manifest.json"
         manifest = json.loads(path.read_bytes())
-        manifest["protocol_version"] = "unsupported-protocol"
+        manifest["protocol_version"] = "mnemotrace-eval-3"
         manifest["config"]["mnemotrace"]["max_source_chars"] = 8000
         path.write_text(json.dumps(manifest), encoding="utf-8")
         _refresh_digest(published_bundle, "manifest.json", records=1)
-        message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-3"
+        message = "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1"
     else:
         path = published_bundle / "report.json"
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -240,6 +264,8 @@ def test_validate_rejects_invalid_bundle_files(
         ("duplicate", "逐题记录重复或顺序错误"),
         ("out_of_order", "逐题记录重复或顺序错误"),
         ("altered_source", "阶段记录无效"),
+        ("missing_rerank", "阶段记录无效"),
+        ("degraded", "阶段记录无效"),
         ("wrong_sources", "原文或回答上下文"),
         ("invalid_rank", "装入候选的排名越界或顺序错误"),
         ("missing_rank", "回答上下文与装入候选不一致"),
@@ -256,6 +282,13 @@ def test_validate_checks_results_even_with_valid_digest(
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
     if change == "missing_row":
         rows.pop(0)
+    elif change in {"missing_rerank", "degraded"}:
+        row = next(row for row in rows if row["backend"] == "mnemotrace")
+        raw = row["retrieve"]["payload"]["raw"]
+        if change == "missing_rerank":
+            del raw["rerank_applied"]
+        else:
+            raw["degraded_reasons"] = ["reranker_timeout"]
     elif change == "altered_source":
         row = next(row for row in rows if row["backend"] == "mnemotrace")
         row["retrieve"]["payload"]["source_messages"][0]["content"] = "tampered"

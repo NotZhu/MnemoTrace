@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,6 +38,48 @@ from tests.eval.support import (
     execute,
     make_manifest,
 )
+
+
+@pytest.mark.parametrize("rewind", [None, "score", "answer"])
+def test_resume_and_report_recheck_saved_rerank(
+    tmp_path: Path,
+    config: Config,
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    rewind: str | None,
+) -> None:
+    """关闭原文补充时也复核已完成、待评分和待回答题目的原始召回。"""
+    monkeypatch.setattr(runner, "load_dataset", lambda *_: dataset)
+    monkeypatch.setattr(runner, "code_fingerprint", lambda: "a" * 64)
+    monkeypatch.setattr(runner, "source_commit", lambda _: None)
+    api = FakeEvalApi(fail_recall=False)
+    with (
+        httpx.Client(transport=httpx.MockTransport(api.handle)) as client,
+        Store.create(
+            tmp_path, make_manifest(config, dataset, dataset.cases), dataset.cases
+        ) as store,
+    ):
+        execute(store, dataset, reader_for(config), client)
+        if rewind:
+            store.rewind(rewind)
+        assert resume_dataset(store, config) == dataset
+        directory = store.directory
+    with closing(sqlite3.connect(directory / "run.sqlite3")) as db, db:
+        db.execute(
+            """UPDATE stages SET value=json_set(value, '$.payload.raw.rerank_applied', json('true'))
+               WHERE backend='mnemotrace' AND stage='retrieve'"""
+        )
+    with Store.open(directory) as store:
+        with pytest.raises(EvaluationError, match="重排"):
+            resume_dataset(store, config)
+        result = json.loads(json.dumps(build_report(store)))
+        assert not result["complete"] and not result["publishable"]
+        assert any("阶段记录无效" in error for error in result["errors"])
+        assert result["backends"]["mnemotrace"]["rerank"] == {
+            "applied": 0,
+            "not_applied": 0,
+            "application_rate": None,
+        }
 
 
 def test_resume_keeps_successes_and_exports_recomputable_report(
@@ -83,7 +126,12 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
                 persisted["backends"]["mnemotrace"]["retrieval"]["recall_all@5"] == 1.0
             )
             assert persisted["backends"]["bm25"]["retrieval"]["recall_all@5"] == 1.0
-            assert persisted["protocol_version"] == "mnemotrace-eval-3"
+            assert persisted["protocol_version"] == "mnemotrace-eval-1"
+            assert persisted["backends"]["mnemotrace"]["rerank"] == {
+                "applied": 0,
+                "not_applied": 1,
+                "application_rate": 0.0,
+            }
             rows = (
                 (directory / "results.jsonl").read_text(encoding="utf-8").splitlines()
             )
@@ -127,6 +175,12 @@ def test_resume_keeps_successes_and_exports_recomputable_report(
             )
             with pytest.raises(EvaluationError, match="配置"):
                 resume_dataset(store, config.model_copy(update={"top_k": 25}))
+            assert config.mnemotrace
+            changed = config.mnemotrace.model_copy(
+                update={"rerank": True, "rerank_model": "other"}
+            )
+            with pytest.raises(EvaluationError, match="配置"):
+                resume_dataset(store, config.model_copy(update={"mnemotrace": changed}))
             first = store.get("mnemotrace", "q1", "retrieve")
             assert first is not None
             with pytest.raises(sqlite3.IntegrityError):

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 
 from .mnemotrace_contract import ResourceId
 
-PROTOCOL_VERSION = "mnemotrace-eval-3"
+PROTOCOL_VERSION = "mnemotrace-eval-1"
 EVIDENCE_SEPARATOR = "\n\n"
 
 type Benchmark = Literal["longmemeval-s", "locomo", "personamem-v2"]

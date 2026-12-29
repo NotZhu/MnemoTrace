@@ -165,6 +165,7 @@ class _SourceMessage(BaseModel):
 
 
 class _Recall(BaseModel):
+    rerank_applied: StrictBool
     source_messages: list[_SourceMessage] | None
     source_messages_truncated: bool = Field(strict=True)
     evidence: list[_Fact]
@@ -213,9 +214,22 @@ def _map_sources(
     return tuple(sources)
 
 
-def verify_sources(retrieved: Retrieval, settings: MemorySettings) -> None:
-    """重放时核对冻结的服务响应、原文内容和排名候选的来源范围。"""
-    recall = _response(_Recall, retrieved.raw)
+def _validated_recall(raw: JsonValue, settings: MemorySettings) -> _Recall:
+    """运行与离线复核共用同一套召回验收规则。"""
+    recall = _response(_Recall, raw)
+    if recall.degraded_reasons:
+        raise EvaluationError("MnemoTrace 召回发生降级", raw=raw)
+    # 重排先于 Top-K 裁剪，单条证据既可能已重排，也可能只有一个候选。
+    if recall.rerank_applied and (not settings.rerank or not recall.evidence):
+        raise EvaluationError("关闭重排或空召回时不应报告已重排", raw=raw)
+    if settings.rerank and not recall.rerank_applied and len(recall.evidence) > 1:
+        raise EvaluationError("启用重排且返回多条证据时未执行重排", raw=raw)
+    return recall
+
+
+def verify_retrieval(retrieved: Retrieval, settings: MemorySettings) -> bool:
+    """复核冻结的召回与来源映射，返回服务报告的实际重排状态。"""
+    recall = _validated_recall(retrieved.raw, settings)
     ids = {m.message_id: (m.session_id, m.turn_id) for m in retrieved.source_messages}
     if (
         _map_sources(recall, settings, ids) != retrieved.source_messages
@@ -229,6 +243,7 @@ def verify_sources(retrieved: Retrieval, settings: MemorySettings) -> None:
                 session, turn = ids[mid]
                 if session not in item.session_ids or turn not in item.turn_ids:
                     raise EvaluationError("原文与候选来源不一致")
+    return recall.rerank_applied
 
 
 def _response[M: BaseModel](model: type[M], raw: JsonValue) -> M:
@@ -484,6 +499,7 @@ class MnemoTrace:
             "query": query.text,
             "top_k": top_k,
             "track_usage": False,
+            "rerank": settings.rerank,
         }
         if query.event_time is not None:
             body["reference_time"] = query.event_time
@@ -497,9 +513,7 @@ class MnemoTrace:
             f"/v1/spaces/{prepared.space_id}/recall",
             body=body,
         )
-        recall = _response(_Recall, raw)
-        if recall.degraded_reasons:
-            raise EvaluationError("MnemoTrace 召回发生降级", raw=raw)
+        recall = _validated_recall(raw, settings)
         evidence = []
         sources_mappable = True
         for fact in recall.evidence:

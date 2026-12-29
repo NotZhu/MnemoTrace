@@ -204,7 +204,7 @@ def test_cli_keeps_spaces_by_default(
         '[judge]\nbase_url = "http://127.0.0.1:8002/v1"\nmodel = "judge"\n'
         '[mnemotrace]\nbase_url = "http://127.0.0.1:8000"\nversion = "fixture"\n'
         'write_model = "writer"\ndecision_model = "decision"\nembedding_model = "embedder"\n'
-        'key_env = "EVAL_FIXTURE_MNEMOTRACE_KEY"\n',
+        'rerank = false\nkey_env = "EVAL_FIXTURE_MNEMOTRACE_KEY"\n',
         encoding="utf-8",
     )
     api = FakeEvalApi(fail_recall=False)
@@ -530,12 +530,22 @@ def test_cli_cleanup_invalidates_report_before_deleting_renamed_space(
     ("update", "exclude", "message"),
     [
         pytest.param(
-            {"protocol_version": "unsupported-protocol"},
+            {"protocol_version": "mnemotrace-eval-3"},
             set(),
-            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-3",
+            "评测协议版本不匹配，当前仅接受 mnemotrace-eval-1",
             id="old-protocol",
         ),
         pytest.param({}, {"keep_spaces"}, "keep_spaces", id="missing-keep-spaces"),
+        pytest.param({}, {"started_at"}, "started_at", id="legacy-eval-1"),
+        pytest.param(
+            {"started_at": "2026-01-01T00:00:00"}, set(), "started_at", id="naive-time"
+        ),
+        pytest.param(
+            {"mnemotrace_owner_id": None},
+            {"started_at"},
+            "started_at",
+            id="legacy-baseline",
+        ),
         pytest.param(
             {}, {"mnemotrace_owner_id"}, "mnemotrace_owner_id", id="missing-owner-field"
         ),
@@ -559,9 +569,10 @@ def test_cli_rejects_incompatible_manifest_before_processing(
 ) -> None:
     """运行清单不符合当前契约时，命令在连接或导出前终止。"""
     manifest = make_manifest(config, dataset, dataset.cases)
-    payload = manifest.model_copy(update=update).model_dump(
-        mode="json", exclude=exclude
-    )
+    payload = manifest.model_dump(mode="json", exclude=exclude)
+    payload.update(update)
+    if "started_at" in exclude and "mnemotrace_owner_id" in update:
+        payload["config"].update(backends=["bm25"], mnemotrace=None)
     if "protocol_version" in update:
         payload["config"]["mnemotrace"]["max_source_chars"] = 8000
     invalid_manifest = json.dumps(payload)

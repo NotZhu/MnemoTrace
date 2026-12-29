@@ -38,6 +38,7 @@ from tests.eval.support import (
     cleanup,
     execute,
     make_manifest,
+    recall_response,
 )
 
 
@@ -429,6 +430,7 @@ def test_resume_keeps_shared_space_after_recall_was_saved(
             ),
         )
         recalled = Retrieval(
+            raw=recall_response(),
             evidence=(Evidence(text="format XLSX", session_ids=("s1",)),),
             is_ranked=True,
             sources_mappable=True,

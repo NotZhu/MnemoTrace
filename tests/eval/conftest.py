@@ -65,5 +65,6 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
             write_model="writer",
             decision_model="decision",
             embedding_model="embedder",
+            rerank=False,
         ),
     )
