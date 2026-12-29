@@ -116,9 +116,6 @@ def test_extraction_bounds_enum_arrays_and_deduplicates_at_limit() -> None:
         schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
         fact_schema = schema["properties"]["facts"]["items"]
         fields = fact_schema["properties"]
-        for field in ("valid_at", "invalid_at"):
-            assert fields[field]["anyOf"] == [{"type": "string"}, {"type": "null"}]
-            assert fields[field]["description"]
         assert fields["source_message_numbers"] == {
             "type": "array",
             "items": {"type": "integer"},
@@ -138,6 +135,62 @@ def test_extraction_bounds_enum_arrays_and_deduplicates_at_limit() -> None:
             (fact,) = await extract_facts(llm, *_batch(), timezone=_ZONE)
         assert fact.labels == (Label("user_preferences"),)
         assert fact.profile_groups == (ProfileGroup("communication_preferences"),)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode", ["json_schema", "json_object", "prompt"])
+def test_extraction_sends_temporal_rules_and_field_descriptions(mode: str) -> None:
+    """三种输出模式均向模型传递时间判断规则和可空字段的语义。"""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        system = body["messages"][0]["content"]
+        if mode == "json_schema":
+            schema = body["response_format"]["json_schema"]["schema"]
+        else:
+            system, encoded = system.rsplit("\n", 1)
+            schema = json.loads(encoded)
+        rules = " ".join(system.split())
+        assert "sent_at of the originating message" in rules
+        assert (
+            "If a specified effective time cannot be resolved, leave valid_at null"
+            in rules
+        )
+        assert "no start is specified, use that message's sent_at as valid_at" in rules
+        assert "Leave an unknown historical start null" in rules
+        assert "Leave an event end null unless the evidence establishes it" in rules
+        assert (
+            "no other establishment time specified, use the statement's sent_at"
+            in rules
+        )
+        assert (
+            "in both the fact text and schedule (start, end, deadline), "
+            "independently of plan validity" in rules
+        )
+
+        fields = schema["properties"]["facts"]["items"]["properties"]
+        assert "planned action" in fields["kind"]["description"]
+        assert "independent of validity" in fields["schedule"]["description"]
+        schedule, empty = fields["schedule"]["anyOf"]
+        assert empty == {"type": "null"}
+        assert set(schedule["required"]) == {"start", "end", "deadline"}
+        dates = schedule["properties"]
+        for field, meaning in (
+            (fields["valid_at"], "establishment time"),
+            (fields["invalid_at"], "cancellation or replacement"),
+            (dates["start"], "begins or occurs"),
+            (dates["end"], "exclusive end"),
+            (dates["deadline"], "must be completed"),
+        ):
+            assert field["anyOf"] == [{"type": "string"}, {"type": "null"}]
+            assert meaning in field["description"].lower()
+        return chat_response('{"facts":[]}')
+
+    async def exercise() -> None:
+        env = {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
+        async with configured_chat(respond, env) as llm:
+            await extract_facts(llm, *_batch(), timezone=_ZONE)
 
     asyncio.run(exercise())
 
@@ -376,6 +429,51 @@ def test_extraction_anchors_relative_date_to_evidence(
             "sent_at": "2026-11-16T00:30:00+08:00" if known_time else None,
         }
         assert payload["messages"][0]["sent_at"] == "2026-11-17T10:00:00+08:00"
+
+    asyncio.run(exercise())
+
+
+def test_plan_adoption_preserves_original_month_and_confirmation_time() -> None:
+    """跨月采纳提议时，保留两条消息的时间锚点和模型返回的不同精度。"""
+    proposal = _message(
+        "proposal",
+        Role.ASSISTANT,
+        "下个月开始整理书稿怎么样？",
+        datetime(2026, 10, 31, 19, tzinfo=_ZONE).timestamp(),
+    )
+    confirmation = _message("confirmation", Role.USER, "好，就这么定。", _CONFIRMED_AT)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+        assert payload["previous"][0]["sent_at"] == "2026-10-31T19:00:00+08:00"
+        assert payload["messages"][0]["sent_at"] == "2026-11-17T10:00:00+08:00"
+        plan = _fact(
+            kind="PLAN",
+            predicate="plans_to",
+            object={"kind": "Literal", "value": "整理书稿"},
+            text="用户计划在 2026 年 11 月开始整理书稿。",
+            valid_at="2026-11-17T10:00:00+08:00",
+            schedule={"start": "2026-11", "end": None, "deadline": None},
+            source_message_numbers=[1, 2],
+            labels=[],
+        )
+        return chat_response(json.dumps({"facts": [plan]}))
+
+    async def exercise() -> None:
+        async with configured_chat(respond) as llm:
+            (plan,) = await extract_facts(
+                llm, (proposal,), (confirmation,), timezone=_ZONE
+            )
+        assert plan.provenance == (proposal.id, confirmation.id)
+        assert plan.valid_at == TemporalValue(_CONFIRMED_AT, TimePrecision.SECOND)
+        assert plan.invalid_at is None
+        assert plan.schedule == Schedule(
+            start=TemporalValue(
+                datetime(2026, 11, 1, tzinfo=_ZONE).timestamp(), TimePrecision.MONTH
+            ),
+            end=None,
+            deadline=None,
+        )
 
     asyncio.run(exercise())
 

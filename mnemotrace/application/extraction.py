@@ -187,15 +187,23 @@ following rules in order, independently for each validity boundary:
    when the assertion is explicitly current or immediately effective and no
    other effective time is specified. If a specified effective time cannot be
    resolved, leave valid_at null.
-4. Use STATE for continuing states, preferences and activities in progress.
+4. STATE covers continuing states, preferences and ongoing activities.
+   If the state holds at the time of the statement or confirmation and
+   no start is specified, use that message's sent_at as valid_at.
+   Leave an unknown historical start null.
    Use EVENT for occurrences, including actual completion and explicit cancellation.
    Leave an event end null unless the evidence establishes it. Never infer an end
    from the precision of its start. A correction of a mistaken claim is not a cancellation.
-   Use PLAN for intentions, commitments and scheduled actions. Its valid_at is
-   establishment, invalid_at is cancellation or replacement. Keep execution dates
-   and deadlines in the fact text and in schedule (start, end, deadline). Never
-   infer a start from a deadline. Use null for schedule without supported dates
-   and for all non-plans. A schedule end requires a strictly earlier start.
+   Use PLAN for intentions, commitments and scheduled actions.
+   Its valid_at is when the plan was established or adopted. For a current
+   intention or commitment with no other establishment time specified,
+   use the statement's sent_at. Its invalid_at is cancellation or replacement.
+
+   Keep execution dates and deadlines in both the fact text and schedule
+   (start, end, deadline), independently of plan validity.
+   Never infer a start from a deadline. Use null for schedule without
+   supported dates and for all non-plans. A schedule end requires a
+   strictly earlier start.
    On rescheduling, record the new plan separately. For explicit cancellation,
    record an EVENT identifying the cancelled plan and its original schedule in text,
    starting at cancellation time. If both decisions are in this batch and no
@@ -309,8 +317,19 @@ def _nullable(schema: Mapping[str, object]) -> dict[str, object]:
     return {"anyOf": [schema, {"type": "null"}]}
 
 
+def _time_field(description: str) -> dict[str, object]:
+    return {**_nullable(_STRING), "description": description}
+
+
 _STRING = {"type": "string"}
 _INT = {"type": "integer"}
+_SCHEDULE = _object_schema(
+    {
+        "start": _time_field("When the planned action begins or occurs."),
+        "end": _time_field("Exclusive end of the planned execution interval."),
+        "deadline": _time_field("Latest time by which the action must be completed."),
+    }
+)
 _FACT = _object_schema(
     {
         "subject": _object_schema(
@@ -330,26 +349,24 @@ _FACT = _object_schema(
             }
         ),
         "text": _STRING,
-        "kind": {"type": "string", "enum": [item.value for item in FactKind]},
-        "schedule": _nullable(
-            _object_schema(
-                {key: _nullable(_STRING) for key in ("start", "end", "deadline")}
-            )
+        "kind": {
+            "type": "string",
+            "enum": [item.value for item in FactKind],
+            "description": "Continuing state, actual occurrence or planned action.",
+        },
+        "schedule": {
+            **_nullable(_SCHEDULE),
+            "description": (
+                "Execution timing and deadlines for PLAN only, independent of validity."
+            ),
+        },
+        "valid_at": _time_field(
+            "Effective start of a state, occurrence time of an event, "
+            "or establishment time of a plan."
         ),
-        "valid_at": {
-            **_nullable(_STRING),
-            "description": (
-                "The effective start of the assertion. "
-                "An ISO year, month, week, date or date-time, or null if undetermined."
-            ),
-        },
-        "invalid_at": {
-            **_nullable(_STRING),
-            "description": (
-                "The exclusive effective end of the assertion. "
-                "An ISO year, month, week, date or date-time, or null if undetermined."
-            ),
-        },
+        "invalid_at": _time_field(
+            "Exclusive end of validity, including plan cancellation or replacement."
+        ),
         "source_message_numbers": {"type": "array", "items": _INT},
         "labels": {
             "type": "array",
