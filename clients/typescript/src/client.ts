@@ -362,7 +362,14 @@ export class MnemoTraceClient {
         ? Date.parse(operation.next_retry_at) - Date.now()
         : 0
       const delay = untilRetry > 0 ? untilRetry : POLL_INTERVAL_MS
-      await sleep(Math.min(delay, Math.max(0, deadline - performance.now())))
+      const remainingBeforeSleep = deadline - performance.now()
+      if (remainingBeforeSleep <= 0) throw new OperationWaitTimeout(handle)
+      // 下次轮询已超出等待预算时直接按剩余预算等待并超时，避免 setTimeout 截断小数提前唤醒多发一次请求。
+      if (delay >= remainingBeforeSleep) {
+        await sleep(remainingBeforeSleep)
+        throw new OperationWaitTimeout(handle)
+      }
+      await sleep(delay)
     }
   }
 
