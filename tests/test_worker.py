@@ -134,7 +134,9 @@ def test_http_loads_default_space_timezone(
     settings = Settings.from_env(env)
     assert settings.default_space_timezone == expected
     with pytest.raises(ValueError, match="MNEMOTRACE_DEFAULT_SPACE_TIMEZONE"):
-        Settings(RuntimeSettings("dbname=unused"), default_space_timezone="Invalid/Zone")
+        Settings(
+            RuntimeSettings("dbname=unused"), default_space_timezone="Invalid/Zone"
+        )
 
 
 @pytest.mark.parametrize("configured", ["Invalid/TimeZone", ""])
