@@ -30,6 +30,42 @@ function formatRefreshError(code: string | undefined, hasPrevious: boolean): str
   return hasPrevious ? `${reason}，已保留上次画像` : `${reason}，请稍后重试`
 }
 
+const PILL_STAGGER_STEP_MS = 32
+const PILL_MAX_DELAY_MS = 680
+
+/**
+ * 计算用户画像各栏目胶囊的中心交错入场延迟（毫秒）。
+ *
+ * 每个栏目内以视觉中心条目为起点向两侧扩散，右侧附加半步微差避免完全对称同步，
+ * 跨栏目则在上一段中程接力启动，复现 Loopsii 风格的轻弹性错落弹出节奏。
+ *
+ * Args:
+ *   sectionSizes: 各可见栏目的条目数量列表。
+ *
+ * Returns:
+ *   与输入结构一一对应的各条目延迟毫秒二维数组。
+ */
+export function computeProfilePillDelays(sectionSizes: number[]): number[][] {
+  let sectionOffset = 0
+  return sectionSizes.map((count) => {
+    if (count <= 0) return []
+    const pivot = Math.floor((count - 1) * 0.52)
+    let maxSpan = 0
+    const delays = Array.from({ length: count }, (_, localIdx) => {
+      const dist = Math.abs(localIdx - pivot)
+      const sideBias = localIdx > pivot ? PILL_STAGGER_STEP_MS * 0.45 : 0
+      const localSpan = dist * PILL_STAGGER_STEP_MS * 1.15 + sideBias
+      if (localSpan > maxSpan) maxSpan = localSpan
+      return Math.min(Math.round(sectionOffset + localSpan), PILL_MAX_DELAY_MS)
+    })
+    sectionOffset += Math.max(
+      PILL_STAGGER_STEP_MS * 2.1,
+      Math.min(maxSpan, PILL_STAGGER_STEP_MS * 3.2),
+    )
+    return delays
+  })
+}
+
 export function ProfileTag({ entry }: { entry: ProfileEntry }) {
   return (
     <span className="inline-flex items-center gap-2">
@@ -341,7 +377,7 @@ export default function Profile() {
     ? `将于 ${formatShortDateTime(data.next_retry_at, zone)} 自动重试`
     : ''
 
-  let pillOrder = 0
+  const pillDelays = computeProfilePillDelays(visibleSections.map(([, entries]) => entries.length))
 
   return (
     <div ref={wallRef} className="w-full space-y-5 pb-16">
@@ -376,17 +412,20 @@ export default function Profile() {
 
       {profile.isError && <ErrorState message={errorMessage(profile.error)} onRetry={() => { void profile.refetch() }} />}
 
-      <div className="space-y-9">
-        {visibleSections.map(([section, entries]) => (
+      <div key={data.updated_at ?? 'profile'} className="space-y-9">
+        {visibleSections.map(([section, entries], sectionIdx) => (
           <section key={section} className="space-y-3.5">
-            <h2 className="pl-0.5 text-[15.5px] font-semibold tracking-[-0.015em] text-foreground">
+            <h2
+              style={{ '--section-delay': `${Math.min(sectionIdx * 55, 220)}ms` } as CSSProperties}
+              className="profile-section-title pl-0.5 text-[15.5px] font-semibold tracking-[-0.015em] text-foreground"
+            >
               {LABELS[section]}
             </h2>
             <div className="flex flex-wrap gap-2.5">
               {entries.map((entry, index) => {
                 const key = `${section}:${index}`
                 const isActive = activeKey === key
-                const delayMs = Math.min(pillOrder++ * 28, 360)
+                const delayMs = pillDelays[sectionIdx]?.[index] ?? 0
                 return (
                   <div key={key} className="relative max-w-full">
                     <button

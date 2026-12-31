@@ -20,7 +20,7 @@ vm.runInNewContext(source, {
     return require(name)
   },
 })
-const { ProfileTag } = moduleData.exports
+const { ProfileTag, computeProfilePillDelays } = moduleData.exports
 const render = (count, text = '咖啡') => renderToStaticMarkup(
   React.createElement(ProfileTag, { entry: { text, fact_ids: Array.from({length: count}, (_, i) => String(i)) } }),
 )
@@ -38,4 +38,21 @@ test('画像文字经过 React 转义', () => {
   const html = render(1, '<img src=x onerror=alert(1)>')
   assert.doesNotMatch(html, /<img/)
   assert.match(html, /&lt;img/)
+})
+
+test('画像胶囊中心交错延迟从视觉中心向外扩散并跨栏目接力', () => {
+  const [first, second] = computeProfilePillDelays([5, 4])
+  assert.equal(first.length, 5)
+  assert.equal(second.length, 4)
+  // 首栏目以中心项（索引 2）为 0ms 起点，向两侧递增且左右微差交错
+  assert.equal(first[2], 0)
+  assert.ok(first[1] > first[2] && first[0] > first[1])
+  assert.ok(first[3] > first[2] && first[4] > first[3])
+  assert.notEqual(first[1], first[3])
+  // 第二栏目接力启动，且同样以中心项最早弹出
+  assert.ok(second[1] > first[2] && second[1] <= Math.max(...first) + 32)
+  assert.ok(second[0] > second[1] && second[2] > second[1] && second[3] > second[2])
+  // 大量条目场景下延迟受上限约束
+  const huge = computeProfilePillDelays([30, 30, 30])
+  assert.ok(huge.flat().every(ms => ms <= 680))
 })
