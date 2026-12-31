@@ -42,8 +42,9 @@ function makeFact(id, text, overrides = {}) {
     source_message_ids: [],
     relation: null,
     labels: [],
+    kind: 'STATE',
+    schedule: null,
     ...overrides,
-    kind: 'STATE', schedule: null,
     valid_at: overrides.valid_at === null ? null : { value: overrides.valid_at ?? '2026-11-15T10:30:00Z', precision: 'SECOND' },
     invalid_at: overrides.invalid_at ? { value: overrides.invalid_at, precision: 'SECOND' } : null,
   }
@@ -792,7 +793,6 @@ test('同一空间按原始精度显示计划成立与执行，跨区不补未�
   assert.equal(time.evidenceTime(plan, zone), '计划成立 2026/06/01 · 预定执行 2026/06/20')
   assert.equal(time.formatTemporal(stamp, 'America/New_York'), '2026/05/31')
   assert.equal(time.formatTemporal(null, zone), '')
-  assert.match(time.timelineText(plan, zone), /预定执行 2026\/06\/20/)
   const precisions = ['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND']
   assert.deepEqual(precisions.map(precision => time.formatTemporal({ value, precision }, zone)), [
     '2026年', '2026/06', '2026-W23', '2026/06/01', '2026/06/01 00时', '2026/06/01 00:00', '2026/06/01 00:00:00',
@@ -817,4 +817,84 @@ test('月界按空间时区独立换算夏令时偏移与跳过的零点', () =>
   assert.equal(time.monthStart(2026, 3, 'America/New_York'), '2026-03-01T05:00:00.000Z')
   assert.equal(time.monthStart(2026, 4, 'America/New_York'), '2026-04-01T04:00:00.000Z')
   assert.equal(time.monthStart(2017, 10, 'America/Asuncion'), '2017-10-01T04:00:00.000Z')
+})
+
+test('时间线列表与日历视图对计划类事实仅显示原文，不附加计划成立或日程后缀', () => {
+  const evalAt = '2026-12-24T00:00:00Z'
+  const oldPlan = makeFact('c'.repeat(32), '原计划去杭州出差', {
+    kind: 'PLAN',
+    valid_at: '2026-12-01T09:00:00Z',
+    invalid_at: '2026-12-04T11:05:00Z',
+    schedule: { start: { value: '2026-12-18T00:00:00Z', precision: 'DAY' }, end: null, deadline: null },
+  })
+  const scheduledPlan = makeFact('d'.repeat(32), '准备去上海出差', {
+    kind: 'PLAN',
+    valid_at: '2026-12-04T11:05:00Z',
+    schedule: { start: { value: '2026-12-20T00:00:00Z', precision: 'DAY' }, end: null, deadline: null },
+  })
+  const unscheduledPlan = makeFact('e'.repeat(32), '尝试做草莓蛋糕', {
+    kind: 'PLAN',
+    valid_at: '2026-12-04T16:30:00Z',
+    schedule: null,
+  })
+  const pageData = {
+    isLoading: false,
+    isFetching: false,
+    error: null,
+    paginationError: null,
+    refetch: () => {},
+    data: {
+      pages: [{
+        evaluated_at: evalAt,
+        next_cursor: null,
+        prev_cursor: null,
+        months: ['2026-12'],
+        items: [
+          { fact: scheduledPlan, superseded: [oldPlan] },
+          { fact: unscheduledPlan, superseded: [] },
+        ],
+      }],
+    },
+  }
+  const diffTexts = (tree) => tree
+    .filter(n => typeof n.props?.className === 'string' && (n.props.className.includes('timeline-diff-del') || n.props.className.includes('timeline-diff-add')))
+    .map(n => {
+      const spans = nodes(n).filter(child => child.type === 'span')
+      return [spans[0].props.children, spans[2].props.children]
+    })
+
+  const listPage = setupPage(pageData, {}, { initialView: 'list' })
+  let listTree = listPage.render()
+  const listTexts = listTree
+    .filter(n => n.type === 'li' && n.props?.['data-timeline-fact'])
+    .map(n => textContent(nodes(n).find(c => c.type === 'span')))
+  assert.deepEqual(listTexts, ['准备去上海出差', '尝试做草莓蛋糕'])
+  const listToggle = listTree.find(n => n.type === 'button' && 'aria-expanded' in (n.props ?? {}))
+  assert.ok(listToggle)
+  listToggle.props.onClick()
+  assert.deepEqual(diffTexts(listPage.render()), [
+    ['−', '原计划去杭州出差'],
+    ['+', '准备去上海出差'],
+  ])
+
+  const calPage = setupPage(pageData, {}, { initialView: 'calendar' })
+  let calTree = calPage.render()
+  const dayBtn = calTree.find(n =>
+    n.type === 'button'
+    && typeof n.props?.className === 'string'
+    && n.props.className.includes('cal-day-cell has-facts'),
+  )
+  assert.ok(dayBtn)
+  dayBtn.props.onClick()
+  calTree = calPage.render()
+  const calRows = calTree.filter(n => n.type === 'li' && n.props?.className === 'cal-day-fact-row')
+  const calTexts = calRows.map(n => textContent(nodes(n).find(c => c.type === 'span')))
+  assert.deepEqual(calTexts, ['准备去上海出差', '尝试做草莓蛋糕'])
+  const calToggle = nodes(calRows[0]).find(n => n.type === 'button' && 'aria-expanded' in (n.props ?? {}))
+  assert.ok(calToggle)
+  calToggle.props.onClick()
+  assert.deepEqual(diffTexts(calPage.render()), [
+    ['−', '原计划去杭州出差'],
+    ['+', '准备去上海出差'],
+  ])
 })

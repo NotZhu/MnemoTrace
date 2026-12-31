@@ -38,7 +38,7 @@ export function formatTemporal(value: BusinessTime, zone: string): string {
   return temporalStamp(value, zone).full
 }
 
-export function scheduleText(fact: FactTimes, zone: string) {
+function scheduleText(fact: FactTimes, zone: string) {
   const plan = fact.schedule
   if (!plan) return ''
   return [
@@ -46,12 +46,6 @@ export function scheduleText(fact: FactTimes, zone: string) {
     plan.end && '结束（不含）' + formatTemporal(plan.end, zone),
     plan.deadline && '期限 ' + formatTemporal(plan.deadline, zone),
   ].filter(Boolean).join(' · ')
-}
-
-export function timelineText(fact: FactItem, zone: string) {
-  if (fact.kind !== 'PLAN') return fact.text
-  const schedule = scheduleText(fact, zone)
-  return fact.text + ' · 计划成立 · ' + (schedule || '日程未知')
 }
 
 export function evidenceTime(fact: FactTimes, zone: string) {

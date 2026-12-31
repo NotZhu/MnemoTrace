@@ -3,7 +3,7 @@ import { type ReactNode, useMemo, useState } from 'react'
 import type { TimelineEntry } from '../lib/api'
 import { copy as t } from '../lib/copy'
 import type { FactValidity } from '../lib/factValidity'
-import { formatTemporal, temporalStamp, timelineText } from '../lib/format'
+import { formatTemporal, temporalStamp } from '../lib/format'
 import { calendarDate, monthKeyOf } from '../lib/temporal'
 import { cx } from './ui'
 
@@ -144,7 +144,7 @@ export function Timeline({
                             )}
                             data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                           >
-                            {timelineText(fact, zone)}
+                            {fact.text}
                           </span>
                           {hasHistory && (
                             <button
@@ -166,13 +166,13 @@ export function Timeline({
                               <div key={old.fact_id} className="timeline-diff-del flex items-baseline gap-2.5 px-3 py-1.5">
                                 <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-rose">−</span>
                                 <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(old.valid_at, zone)}</span>
-                                <span className="min-w-0 break-words">{timelineText(old, zone)}</span>
+                                <span className="min-w-0 break-words">{old.text}</span>
                               </div>
                             ))}
                             <div className="timeline-diff-add flex items-baseline gap-2.5 px-3 py-1.5">
                               <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-mint">+</span>
                               <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(fact.valid_at, zone)}</span>
-                              <span className="min-w-0 break-words">{timelineText(fact, zone)}</span>
+                              <span className="min-w-0 break-words">{fact.text}</span>
                             </div>
                           </div>
                         )}

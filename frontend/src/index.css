@@ -624,15 +624,6 @@
     padding-top: 6px;
     text-align: right;
   }
-  @media (max-width: 640px) {
-    .timeline-l2-day-row {
-      grid-template-columns: 1fr;
-      gap: 8px;
-    }
-    .timeline-l2-date {
-      text-align: left;
-    }
-  }
   .timeline-l2-day-big {
     display: block;
     font-size: 28px;
@@ -657,7 +648,20 @@
     padding: 13px 0;
   }
   .timeline-l2-item:first-child {
-    padding-top: 6px;
+    /* 日期大数字位于 6px + 28px/2 = 20px 中线；首行文字行高约 22px，取 10px 顶部内边距使其视觉中线与日期数字居中对齐。 */
+    padding-top: 10px;
+  }
+  @media (max-width: 640px) {
+    .timeline-l2-day-row {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    .timeline-l2-date {
+      text-align: left;
+    }
+    .timeline-l2-item:first-child {
+      padding-top: 4px;
+    }
   }
   .timeline-load-more {
     display: flex;

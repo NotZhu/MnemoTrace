@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 
 import { copy as t } from '../lib/copy'
-import { formatTemporal, temporalStamp, timelineText } from '../lib/format'
+import { formatTemporal, temporalStamp } from '../lib/format'
 import { monthKeyOf, parseMonthKey } from '../lib/temporal'
 import type { TimelineItem } from './Timeline'
 import { cx } from './ui'
@@ -415,7 +415,7 @@ export function TimelineCalendar({
                         )}
                         data-tooltip={isExpired && invalidAt ? `${validityLabel} · ${invalidAt}` : undefined}
                       >
-                        {timelineText(fact, zone)}
+                        {fact.text}
                       </span>
                       {hasHistory && (
                         <button
@@ -437,13 +437,13 @@ export function TimelineCalendar({
                           <div key={old.fact_id} className="timeline-diff-del flex items-baseline gap-2.5 px-3 py-1.5">
                             <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-rose">−</span>
                             <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(old.valid_at, zone)}</span>
-                            <span className="min-w-0 break-words">{timelineText(old, zone)}</span>
+                            <span className="min-w-0 break-words">{old.text}</span>
                           </div>
                         ))}
                         <div className="timeline-diff-add flex items-baseline gap-2.5 px-3 py-1.5">
                           <span aria-hidden="true" className="w-2.5 shrink-0 font-mono font-bold text-brand-mint">+</span>
                           <span className="shrink-0 font-mono text-[11px] tabular-nums text-ghost/80">{formatTemporal(fact.valid_at, zone)}</span>
-                          <span className="min-w-0 break-words">{timelineText(fact, zone)}</span>
+                          <span className="min-w-0 break-words">{fact.text}</span>
                         </div>
                       </div>
                     )}
