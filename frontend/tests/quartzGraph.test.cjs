@@ -72,19 +72,44 @@ test('使用 Quartz 的 D3 受力配置，支持参数调整', () => {
   const model = createQuartzModel({nodes: ['a','b'].map(node), edges: [edge('a','b')]})
   const simulation = createQuartzSimulation(model, settings)
   assert.equal(simulation.force('charge').strength()(model.nodes[0]), -50)
-  assert.equal(simulation.force('center').strength(), 0.2)
+  assert.equal(simulation.force('charge').distanceMax(), 280)
+  assert.equal(simulation.force('center'), undefined)
   assert.ok(Math.abs(simulation.force('x').strength()(model.nodes[0]) - 0.02) < 1e-10)
   assert.equal(simulation.force('link').distance()(model.forceLinks[0]), 30)
   assert.equal(simulation.force('link').strength()(model.forceLinks[0]), 0.6)
   assert.equal(simulation.force('collide').iterations(), 3)
-  configureQuartzForces(simulation, model, {...settings, repelForce: 1.2, centerForce: 0.4, linkDistance: 70, linkForce: 0.3, nodeScale: 1.5})
+  configureQuartzForces(simulation, model, {...settings, repelForce: 1.2, centerForce: 0.4, linkDistance: 120, linkForce: 0.3, nodeScale: 1.5})
   assert.equal(simulation.force('charge').strength()(model.nodes[0]), -120)
-  assert.equal(simulation.force('link').distance()(model.forceLinks[0]), 70)
+  assert.equal(simulation.force('charge').distanceMax(), 360)
+  assert.equal(simulation.force('link').distance()(model.forceLinks[0]), 120)
   assert.equal(simulation.force('link').strength()(model.forceLinks[0]), 0.3)
   assert.equal(simulation.force('radial'), undefined)
   assert.ok(Math.abs(simulation.force('y').strength()(model.nodes[0]) - 0.04) < 1e-10)
   assert.equal(simulation.force('collide').radius()(model.nodes[0]), model.nodes[0].radius * 1.5 + 8)
   simulation.stop()
+})
+
+test('拖拽高连接星团靠近不相连小孤岛时，不会将孤岛反向弹飞到远处', () => {
+  const data = {
+    nodes: [node('u'), ...Array.from({length: 64}, (_, i) => node(`n${i}`)), node('i1'), node('i2')],
+    edges: [
+      ...Array.from({length: 64}, (_, i) => ({...edge('u', `n${i}`), fact_id: `e${i}`})),
+      {...edge('i1', 'i2'), fact_id: 'island'},
+    ],
+  }
+  const starSettings = {...settings, nodeScale: 1.4, repelForce: 1, centerForce: 0.2, linkDistance: 110}
+  const model = createQuartzModel(data)
+  const simulation = createQuartzSimulation(model, starSettings)
+  simulation.tick(300).stop()
+  const hub = model.nodes[0]
+  const islandA = model.nodes[65]
+  const beforeX = islandA.x, beforeY = islandA.y
+  // 将大星团中心拖到孤岛位置并保持 120 帧，模拟持续拖拽靠近
+  hub.fx = beforeX
+  hub.fy = beforeY
+  simulation.alphaTarget(0.3).alpha(0.3).tick(120).stop()
+  const displacement = Math.hypot(islandA.x - beforeX, islandA.y - beforeY)
+  assert.ok(displacement < 600, `孤岛应仅温和避让而非被质心弹飞（实际位移 ${Math.round(displacement)}px）`)
 })
 
 test('空图、孤立点、自环、缺失端点及 120 节点均能运行，相同输入结果确定', () => {
@@ -105,12 +130,40 @@ test('空图、孤立点、自环、缺失端点及 120 节点均能运行，相
   }
 })
 
-test('节点大小反映不同邻居数，自环和重复事实不夸大节点', () => {
-  const data = {nodes: ['a','b','c'].map(node), edges: [edge('a','b'),edge('a','c')]}
+test('节点大小按关联度拉开层次，不同事实适度加权，自环/重复事实不夸大且超大枢纽封顶', () => {
+  const data = {nodes: ['a','b','c','iso'].map(node), edges: [edge('a','b'),edge('a','c')]}
   const model = createQuartzModel(data)
   const repeated = createQuartzModel({...data, edges: [...data.edges, edge('b','a'), edge('a','a')]})
   assert.ok(model.nodes[0].radius > model.nodes[1].radius)
+  assert.ok(model.nodes[1].radius > model.nodes[3].radius)
   assert.deepEqual(model.nodes.map(n => n.radius), repeated.nodes.map(n => n.radius))
+
+  // 同一对实体存在多条不同事实时适度加权（帮助一对多星型图区分重点实体）
+  const multiFact = createQuartzModel({
+    nodes: ['user', 'key', 'leaf'].map(node),
+    edges: [
+      {...edge('user', 'key'), fact_id: 'f1', predicate: 'uses', fact_text: '事实 1'},
+      {...edge('user', 'key'), fact_id: 'f2', predicate: 'owns', fact_text: '事实 2'},
+      {...edge('user', 'key'), fact_id: 'f3', predicate: 'likes', fact_text: '事实 3'},
+      {...edge('user', 'leaf'), fact_id: 'f4', predicate: 'mentions', fact_text: '事实 4'},
+    ],
+  })
+  assert.ok(multiFact.nodes[1].radius > multiFact.nodes[2].radius, '多条不同事实关联的实体应略大于单条事实实体')
+
+  // 单对实体的额外事实数受上限约束（1 条基准 + 最多 4 条额外事实）
+  const pairWithFacts = (count) => createQuartzModel({
+    nodes: ['u', 'v'].map(node),
+    edges: Array.from({length: count}, (_, i) => ({...edge('u', 'v'), fact_id: `p${i}`, predicate: `p${i}`})),
+  })
+  assert.ok(pairWithFacts(5).nodes[0].radius > pairWithFacts(4).nodes[0].radius)
+  assert.equal(pairWithFacts(7).nodes[0].radius, pairWithFacts(5).nodes[0].radius)
+
+  // 超大枢纽软封顶，防止中心节点吞屏
+  const hugeStar = createQuartzModel({
+    nodes: Array.from({length: 301}, (_, i) => node(String(i))),
+    edges: Array.from({length: 300}, (_, i) => ({...edge('0', String(i + 1)), fact_id: `h${i}`})),
+  })
+  assert.equal(hugeStar.nodes[0].radius, 13.5)
 })
 
 const React = require('react')

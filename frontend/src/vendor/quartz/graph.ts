@@ -30,6 +30,7 @@ interface NodeRenderData {
   overviewName: string; overviewWidth: number
   alpha: number; labelAlpha: number
   drawnRadius: number; drawnColor: string; hitRadius: number
+  drawnSelected: boolean; drawnRingGap: number; drawnRingWidth: number
 }
 interface LinkRenderData { link: QuartzLink; gfx: Graphics; label: Text; alpha: number }
 
@@ -335,15 +336,30 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       gfx.visible = label.visible = visibleNodeIds.has(node.id)
       if (!gfx.visible) continue
       const x = (node.x ?? 0) + size.width / 2, y = (node.y ?? 0) + size.height / 2
-      const active = node.id === id || node.id === selectedId
+      const isSelected = node.id === selectedId
+      const active = node.id === id || isSelected
       const isLive = liveNodeIds.has(node.id)
       const drawRadius = visualRadius(node, node.id === id)
       const nodeColor = active ? palette.active : isLive ? palette.node : palette.nodeMuted
-      if (Math.abs(item.drawnRadius - drawRadius) > 0.01 || item.drawnColor !== nodeColor) {
+      // 仅选中态绘制外圈细圆环，间距与线宽按缩放反比保持屏幕等宽。
+      const ringGap = isSelected ? 3 / transform.k : 0
+      const ringWidth = isSelected ? 1.6 / transform.k : 0
+      if (
+        Math.abs(item.drawnRadius - drawRadius) > 0.01
+        || item.drawnColor !== nodeColor
+        || item.drawnSelected !== isSelected
+        || (isSelected && (Math.abs(item.drawnRingGap - ringGap) > 0.01 || Math.abs(item.drawnRingWidth - ringWidth) > 0.01))
+      ) {
         gfx.clear()
         gfx.circle(0, 0, drawRadius).fill({ color: nodeColor })
+        if (isSelected) {
+          gfx.circle(0, 0, drawRadius + ringGap).stroke({ width: ringWidth, color: palette.active, alpha: 0.9 })
+        }
         item.drawnRadius = drawRadius
         item.drawnColor = nodeColor
+        item.drawnSelected = isSelected
+        item.drawnRingGap = ringGap
+        item.drawnRingWidth = ringWidth
       }
       gfx.position.set(x, y); gfx.alpha = item.alpha
       const hitRadius = Math.max(drawRadius, 10 / transform.k)
@@ -354,7 +370,7 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       const fontScale = transform.k < 1
         ? 0.85 + 0.15 * Math.max(0, transform.k)
         : 1 + Math.min(0.12, (transform.k - 1) * 0.04)
-      label.position.set(x, y + drawRadius + 4.5 / transform.k)
+      label.position.set(x, y + drawRadius + (isSelected ? 7.5 : 4.5) / transform.k)
       label.scale.set(((node.id === id ? 1.08 : 1) * fontScale) / transform.k)
       label.alpha = item.labelAlpha
       const nextNodeFill = id && neighbors.has(node.id) ? palette.foreground : palette.text
@@ -566,7 +582,11 @@ export async function createQuartzGraph(host: HTMLElement, data: GraphData, opti
       gfx.on('pointerover', () => { if (!dragging && !panning) { hoveredId = node.id; syncCursor(); updateAppearance() } })
       gfx.on('pointerleave', () => { if (!dragging && !panning) { hoveredId = null; syncCursor(); updateAppearance() } })
       nodesContainer.addChild(gfx); labelsContainer.addChild(label)
-      nodeRenderData.push({ node, gfx, label, overviewName, overviewWidth, alpha: 1, labelAlpha: 1, drawnRadius: -1, drawnColor: '', hitRadius: 12 })
+      nodeRenderData.push({
+        node, gfx, label, overviewName, overviewWidth, alpha: 1, labelAlpha: 1,
+        drawnRadius: -1, drawnColor: '', hitRadius: 12,
+        drawnSelected: false, drawnRingGap: 0, drawnRingWidth: 0,
+      })
     }
     for (const link of model.links) {
       const gfx = new Graphics({ eventMode: 'none' }), label = makeLabel(link.record.predicate, 11)

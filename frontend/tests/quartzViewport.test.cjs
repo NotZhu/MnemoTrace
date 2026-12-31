@@ -41,8 +41,8 @@ async function scene({reducedMotion=false,data=baseGraph,viewCache,liveOnly=fals
   }
   class Graphics extends Container {
     on(name,handler) {this.handlers??={};this.handlers[name]=handler;return this}
-    clear() {this.firstPoint=undefined;return this}
-    circle() {return this}
+    clear() {this.firstPoint=undefined;this.circles=[];this.lastStroke=undefined;return this}
+    circle(x,y,r) {this.circles??=[];this.circles.push({x,y,r});return this}
     fill() {return this}
     moveTo(x,y) {this.firstPoint??=[x,y];return this}
     lineTo() {return this}
@@ -609,5 +609,37 @@ test('拖拽节点开始时立即高亮其连通子树，无关节点退暗',asy
     assert.ok(links[0].lastStroke.alpha>links[8].lastStroke.alpha,'拖拽时相连边高于无关边')
     s.dragEnd(s.simulation.nodes()[0]);s.draw()
     assert.ok(nodes.every(n=>n.alpha===1),'松手离开后恢复常态')
+  } finally {s.controller.destroy()}
+})
+
+test('仅选中节点显示外圈圆环，悬停与未选中不出现圆环，缩放保持屏幕等宽',async()=>{
+  const s=await scene({reducedMotion:true})
+  try {
+    s.draw()
+    const nodes=s.stage.children[1].children
+    assert.ok(nodes.every(n=>n.circles.length===1 && n.lastStroke===undefined),'初始未选中时不绘制外圆环')
+
+    // 仅悬停不绘制选中圆环
+    nodes[0].handlers.pointerover();s.draw()
+    assert.equal(nodes[0].circles.length,1)
+    assert.equal(nodes[0].lastStroke,undefined)
+    nodes[0].handlers.pointerleave();s.draw()
+
+    // 选中后仅该节点绘制外圈圆环
+    s.controller.setSelected('0');s.draw()
+    assert.equal(nodes[0].circles.length,2)
+    assert.ok(nodes[0].circles[1].r > nodes[0].circles[0].r)
+    assert.ok(nodes[0].lastStroke && Math.abs(nodes[0].lastStroke.width * s.stage.scale.x - 1.6) < 1e-6)
+    assert.equal(nodes[1].circles.length,1)
+    assert.equal(nodes[1].lastStroke,undefined)
+
+    // 缩放后圆环线宽按比例反算，保持屏幕视觉等宽
+    s.controller.zoomBy(2);s.draw()
+    assert.ok(Math.abs(nodes[0].lastStroke.width * s.stage.scale.x - 1.6) < 1e-6)
+
+    // 取消选中后移除外圆环
+    s.controller.setSelected(null);s.draw()
+    assert.equal(nodes[0].circles.length,1)
+    assert.equal(nodes[0].lastStroke,undefined)
   } finally {s.controller.destroy()}
 })
