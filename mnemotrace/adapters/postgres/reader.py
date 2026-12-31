@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping, Sequence
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow, args_row, kwargs_row
@@ -776,16 +775,14 @@ class PostgresReader:
         *,
         exclude_sensitive: bool = True,
         calendar_only: bool = False,
-        timezone: str = "UTC",
     ) -> Sequence[str]:
-        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
-        ZoneInfo(timezone)
+        """返回可见时间线主轴事实覆盖的全部空间当地自然月（YYYY-MM，倒序去重）。"""
         conditions = self._timeline_conditions(
             TimelineQuery(
                 exclude_sensitive=exclude_sensitive, calendar_only=calendar_only
             )
         )
-        conditions.params["timezone"] = timezone
+        conditions.params["timezone"] = self.space_timezone
         async with self._conn.cursor() as cursor:
             await cursor.execute(
                 sql.SQL("""

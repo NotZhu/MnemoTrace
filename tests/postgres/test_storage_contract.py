@@ -93,11 +93,9 @@ def test_calendar_limits_roots_before_pagination(
                     for f in facts
                     if f.valid_at and f.valid_at.precision in expected
                 }
-                assert list(
-                    await reader.query_timeline_months(
-                        calendar_only=True, timezone=scope.timezone
-                    )
-                ) == ["2025-12"]
+                assert list(await reader.query_timeline_months(calendar_only=True)) == [
+                    "2025-12"
+                ]
 
     run(exercise())
 
@@ -139,11 +137,9 @@ def test_plan_calendar_uses_decision_not_execution(
                 } == {plan.id, coarse.id}
                 (row,) = await reader.query_timeline(TimelineQuery(calendar_only=True))
                 assert row.fact == plan
-                assert list(
-                    await reader.query_timeline_months(
-                        calendar_only=True, timezone=scope.timezone
-                    )
-                ) == ["2026-06"]
+                assert list(await reader.query_timeline_months(calendar_only=True)) == [
+                    "2026-06"
+                ]
 
     run(exercise())
 

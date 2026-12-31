@@ -42,7 +42,7 @@ export const qk = {
   facts: (params: FactsFilterParams = {}) => ['facts', ns(), params] as const,
   factSources: (messageIds: readonly string[]) => ['fact-sources', ns(), ...messageIds] as const,
   timelineRoot: () => ['timeline', ns()] as const,
-  timelineMonths: (tz: string) => ['timeline', ns(), 'months', { tz, include_sensitive: false }] as const,
+  timelineMonths: () => ['timeline', ns(), 'months', { calendar_only: true, include_sensitive: false }] as const,
   timelineMonth: (year: number | undefined, month: number | undefined, tz: string) => ['timeline', ns(), 'month', tz, year, month] as const,
   graphRoot: () => ['graph', ns()] as const,
   graph: (params: GraphQuery = {}) => ['graph', ns(), params] as const,
@@ -157,14 +157,14 @@ export function useTimeline(enabled = true) {
   return { ...query, paginationError }
 }
 
-export function useTimelineMonths(enabled: boolean, tz: string) {
+export function useTimelineMonths(enabled: boolean) {
   const spaceId = useAuth((s) => s.spaceId)
   return useQuery({
-    queryKey: qk.timelineMonths(tz),
+    queryKey: qk.timelineMonths(),
     enabled: enabled && !!spaceId,
     staleTime: 30_000,
     retry: false,
-    queryFn: ({ signal }) => api.timelineMonths(tz, signal),
+    queryFn: ({ signal }) => api.timelineMonths(signal),
   })
 }
 

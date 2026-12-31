@@ -865,10 +865,10 @@ def test_space_timezone_is_fixed_at_creation(
 ) -> None:
     """首次发放密钥与显式创建都固定时区，重发、更新和配置变化不改写。"""
     owner = uuid4().hex
-    monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", "Asia/Shanghai")
+    monkeypatch.setenv("MNEMOTRACE_DEFAULT_SPACE_TIMEZONE", "Asia/Shanghai")
     with psycopg.connect(database.key_admin) as conn:
         first = issue_key(conn, owner)
-        monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", "Invalid/Zone")
+        monkeypatch.setenv("MNEMOTRACE_DEFAULT_SPACE_TIMEZONE", "Invalid/Zone")
         again = issue_key(conn, owner)
         assert first.default_space_id == again.default_space_id
 

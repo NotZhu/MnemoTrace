@@ -564,7 +564,9 @@ def test_timeline_bidirectional_pagination_jump_and_timezone(
     """真库验证时间线双向分页、按时间点跳转、时区分月及敏感隔离。"""
 
     async def exercise() -> None:
-        async with _scope(database, configured=False) as scope:
+        async with _scope(
+            database, configured=False, default_space_timezone="Asia/Shanghai"
+        ) as scope:
             storage = PostgresStorage(scope.connections, owner_id=scope.owner)
             t_june = datetime(2026, 6, 10, 12, 0, tzinfo=UTC).timestamp()
             t_boundary = datetime(2026, 3, 31, 20, 0, tzinfo=UTC).timestamp()
@@ -594,21 +596,18 @@ def test_timeline_bidirectional_pagination_jump_and_timezone(
                 )
 
             path = scope.path + "/timeline"
-            utc_page = (await scope.status(path + "/months?tz=UTC")).json()
-            assert utc_page["months"] == ["2026-06", "2026-03", "2025-11"]
+            assert (await scope.status(path + "/months?tz=UTC")).status_code == 422
             assert "months" not in (await scope.status(path)).json()
 
-            shanghai_page = (
-                await scope.status(path + "/months?tz=Asia/Shanghai")
-            ).json()
+            shanghai_page = (await scope.status(path + "/months")).json()
             assert shanghai_page["months"] == ["2026-06", "2026-04", "2025-11"]
 
             sensitive_page = (
-                await scope.status(path + "/months?include_sensitive=true&tz=UTC")
+                await scope.status(path + "/months?include_sensitive=true")
             ).json()
             assert sensitive_page["months"] == [
                 "2026-06",
-                "2026-03",
+                "2026-04",
                 "2025-11",
                 "2024-01",
             ]

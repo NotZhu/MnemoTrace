@@ -73,7 +73,6 @@ export type TimelineQuery = PageQuery & {
 export type TimelineMonthsQuery = {
   calendar_only?: boolean
   include_sensitive?: boolean
-  tz?: string
 }
 
 export interface OperationHandle {

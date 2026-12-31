@@ -384,11 +384,10 @@ async def list_timeline_months(
     query: Annotated[TimelineMonthsQuery, Query()],
     storage: AuthorizedStorage,
 ) -> TimelineMonths:
-    """按指定时区列出可见时间线主事实覆盖的月份。"""
+    """按空间时区列出可见时间线主事实覆盖的月份。"""
     async with storage.session(SpaceId(space_id)) as reader:
         months = await reader.query_timeline_months(
             exclude_sensitive=not query.include_sensitive,
-            timezone=query.tz,
             calendar_only=query.calendar_only,
         )
     return TimelineMonths(months=list(months))

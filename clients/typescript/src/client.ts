@@ -35,6 +35,7 @@ import type {
   TimelineQuery,
   WaitOperationOptions,
 } from './types'
+import { hasFactTime, isEvidenceTime, isTimeZone } from './responseValidation'
 
 const REQUEST_TIMEOUT_MS = 45_000
 const SUBMIT_TIMEOUT_MS = 15_000
@@ -157,31 +158,6 @@ function validateOperation(operation: OperationSummary, response: Response): voi
   }
 }
 
-function isEvidenceTime(value: unknown): value is RecallEvidence['valid_at'] {
-  if (value === null) return true
-  if (typeof value !== 'object' || !('value' in value) || !('precision' in value)) return false
-  return typeof value.value === 'string'
-    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value.value)
-    && Number.isFinite(Date.parse(value.value))
-    && new Date(value.value).toISOString() === value.value.replace('Z', '.000Z')
-    && typeof value.precision === 'string'
-    && ['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'].includes(value.precision)
-}
-
-function hasFactTime(value: unknown): boolean {
-  const item = value as Partial<RecallEvidence> | null
-  if (!item) return false
-  if (item.kind !== 'STATE' && item.kind !== 'PLAN' && item.kind !== 'EVENT') return false
-  if (item.schedule !== null) {
-    if (item.kind !== 'PLAN' || !item.schedule || typeof item.schedule !== 'object') return false
-    const { start, end, deadline } = item.schedule
-    if (![start, end, deadline].every(isEvidenceTime) || (!start && !deadline)
-      || (end && (!start || start.value >= end.value))) return false
-  }
-  return isEvidenceTime(item.valid_at) && isEvidenceTime(item.invalid_at)
-    && (!item.valid_at || !item.invalid_at || item.valid_at.value < item.invalid_at.value)
-}
-
 function isChangePage(page: FactChangePage): boolean {
   return Array.isArray(page?.items) && page.items.every(change =>
     change && (change.before === null || hasFactTime(change.before)) && hasFactTime(change.after)
@@ -249,13 +225,8 @@ export class MnemoTraceClient {
 
   async getSpace(spaceId: string): Promise<SpaceResponse> {
     const { data, response } = await this.#request<SpaceResponse>(spacePath(spaceId))
-    if (!data || data.space_id !== spaceId || typeof data.timezone !== 'string'
-      || !data.timezone.trim() || typeof data.name !== 'string') throw invalidResponse(response)
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: data.timezone })
-    } catch {
-      throw invalidResponse(response)
-    }
+    if (!data || data.space_id !== spaceId || !isTimeZone(data.timezone)
+      || typeof data.name !== 'string') throw invalidResponse(response)
     return data
   }
 

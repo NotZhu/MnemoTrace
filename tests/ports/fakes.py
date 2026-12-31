@@ -699,10 +699,9 @@ class FakeSpaceSession:
         *,
         exclude_sensitive: bool = True,
         calendar_only: bool = False,
-        timezone: str = "UTC",
     ) -> Sequence[str]:
-        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。"""
-        tz = ZoneInfo(timezone)
+        """返回可见时间线主轴事实覆盖的全部空间当地自然月（YYYY-MM，倒序去重）。"""
+        tz = ZoneInfo(self.space_timezone)
         visible = {
             fact_id: fact
             for fact_id, fact in self._facts.items()

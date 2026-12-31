@@ -232,7 +232,11 @@ def test_extraction_keeps_a_contiguous_suffix_with_new_evidence_numbers(
         env = {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         async with configured_chat(respond, env) as llm:
             (fact,) = await extract_facts(
-                llm, (oldest, long, recent), (new,), session_summary="摘要" * 5000
+                llm,
+                (oldest, long, recent),
+                (new,),
+                timezone=UTC,
+                session_summary="摘要" * 5000,
             )
         assert calls == 2
         assert fact.provenance == (recent.id, new.id)
@@ -344,7 +348,7 @@ def test_upstream_correction_input_limit_preserves_validation_error() -> None:
         new = (_message("new", Role.USER, "合成新原文", _RECEIVED_AT),)
         async with configured_chat(respond) as llm:
             with pytest.raises(InvalidStructuredOutput, match="valid message numbers"):
-                await extract_facts(llm, (), new)
+                await extract_facts(llm, (), new, timezone=UTC)
         assert calls == 2
 
     asyncio.run(exercise())
@@ -367,7 +371,7 @@ def test_extraction_reports_a_known_input_limit_without_retry(
         new = (_message("new", Role.USER, text, _RECEIVED_AT),)
         async with configured_chat(respond) as llm:
             with pytest.raises(InferenceInputTooLarge):
-                await extract_facts(llm, (), new)
+                await extract_facts(llm, (), new, timezone=UTC)
         assert calls == (0 if local_limit else 1)
 
     asyncio.run(exercise())
@@ -651,7 +655,7 @@ def test_plan_date_and_unknown_start_remain_distinct() -> None:
         async with configured_chat(
             lambda _: chat_response(json.dumps(response, ensure_ascii=False))
         ) as llm:
-            plan, historical = await extract_facts(llm, (), messages)
+            plan, historical = await extract_facts(llm, (), messages, timezone=UTC)
         assert plan.kind is FactKind.PLAN
         assert plan.schedule == Schedule(
             start=TemporalValue(
@@ -940,7 +944,7 @@ def test_extraction_rejects_entire_response_when_one_fact_is_invalid(
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
             with pytest.raises(InvalidStructuredOutput, match=error):
-                await extract_facts(llm, *_batch())
+                await extract_facts(llm, *_batch(), timezone=UTC)
 
     asyncio.run(exercise())
 
@@ -965,7 +969,7 @@ def test_extraction_normalizes_all_null_schedules_without_correction(
     async def exercise() -> None:
         with caplog.at_level("INFO", logger="mnemotrace.application.extraction"):
             async with configured_chat(respond) as llm:
-                extracted = await extract_facts(llm, *_batch())
+                extracted = await extract_facts(llm, *_batch(), timezone=UTC)
         assert calls == 1
         assert [f.kind for f in extracted] == [
             FactKind.STATE,
@@ -1084,7 +1088,7 @@ def test_schedule_and_source_errors_share_one_correction() -> None:
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            await extract_facts(llm, *_batch())
+            await extract_facts(llm, *_batch(), timezone=UTC)
         _, retry = requests
         correction = json.loads(retry.content)["messages"][-1]["content"]
         assert "facts[0].source_message_numbers" in correction
@@ -1120,7 +1124,7 @@ def test_extraction_corrects_domain_errors(
         async with configured_chat(
             respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         ) as llm:
-            kept, fact = await extract_facts(llm, *_batch())
+            kept, fact = await extract_facts(llm, *_batch(), timezone=UTC)
         assert kept.text == original["text"]
         assert fact.text == corrected["text"]
         first, retry = calls
@@ -1154,7 +1158,7 @@ def test_extraction_stops_on_invalid_enum_after_domain_correction(mode: str) -> 
             respond, {**CHAT_ENV, "MNEMOTRACE_LLM_JSON_MODE": mode}
         ) as llm:
             with pytest.raises(InvalidStructuredOutput) as caught:
-                await extract_facts(llm, *_batch())
+                await extract_facts(llm, *_batch(), timezone=UTC)
         assert calls == 2
         assert caught.value.phase == "schema"
         assert caught.value.correction_rounds == 1
@@ -1214,7 +1218,7 @@ def test_extraction_reasks_twice_even_after_http_retry(
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            facts = await extract_facts(llm, *_batch())
+            facts = await extract_facts(llm, *_batch(), timezone=UTC)
         assert [fact.text for fact in facts] == [valid["text"], "第二条合成事实。"]
         assert len(calls) == 4
         assert calls[retry_round] == calls[retry_round + 1]
@@ -1259,7 +1263,7 @@ def test_extraction_http_retry_limit_is_shared_between_rounds() -> None:
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
             with pytest.raises(InferenceRequestError) as caught:
-                await extract_facts(llm, *_batch())
+                await extract_facts(llm, *_batch(), timezone=UTC)
         assert caught.value.status_code == 503
         assert next(statuses, None) is None
 
@@ -1459,7 +1463,7 @@ def test_extraction_accepts_no_facts() -> None:
 
     async def exercise() -> None:
         async with configured_chat(lambda _: chat_response('{"facts":[]}')) as llm:
-            assert await extract_facts(llm, (), messages) == ()
+            assert await extract_facts(llm, (), messages, timezone=UTC) == ()
 
     asyncio.run(exercise())
 
@@ -1476,10 +1480,16 @@ def test_summary_is_optional_background_and_leaves_original_evidence_numbering_i
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            baseline = await extract_facts(llm, *_batch())
-            assert await extract_facts(llm, *_batch(), session_summary="") == baseline
+            baseline = await extract_facts(llm, *_batch(), timezone=UTC)
             assert (
-                await extract_facts(llm, *_batch(), session_summary=summary) == baseline
+                await extract_facts(llm, *_batch(), timezone=UTC, session_summary="")
+                == baseline
+            )
+            assert (
+                await extract_facts(
+                    llm, *_batch(), timezone=UTC, session_summary=summary
+                )
+                == baseline
             )
         plain, empty, with_summary = requests
         assert plain == empty
@@ -1511,7 +1521,9 @@ def test_summary_cannot_be_referenced_as_an_extra_source_message() -> None:
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
             with pytest.raises(InvalidStructuredOutput, match="valid message numbers"):
-                await extract_facts(llm, *_batch(), session_summary="窗口外的原文摘要")
+                await extract_facts(
+                    llm, *_batch(), timezone=UTC, session_summary="窗口外的原文摘要"
+                )
 
     asyncio.run(exercise())
 
@@ -1536,7 +1548,7 @@ def test_assistant_only_batch_extracts_deliverable() -> None:
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            (fact,) = await extract_facts(llm, (request,), (agenda,))
+            (fact,) = await extract_facts(llm, (request,), (agenda,), timezone=UTC)
         assert fact.text == delivered["text"]
         assert fact.provenance == (agenda.id,)
         assert fact.profile_groups == ()
@@ -1553,7 +1565,7 @@ def test_empty_batch_skips_extraction() -> None:
 
     async def exercise() -> None:
         async with configured_chat(respond) as llm:
-            assert await extract_facts(llm, previous, ()) == ()
+            assert await extract_facts(llm, previous, (), timezone=UTC) == ()
 
     asyncio.run(exercise())
 

@@ -14,6 +14,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    fs: { allow: ['.', '../clients/typescript/src'] },
     // Windows 的原子写入临时目录可能短暂锁住文件，监听这些目录会导致 EBUSY 退出。
     watch: { ignored: ['**/.*.tmpdir', '**/.*.tmpdir/**'] },
     proxy: {

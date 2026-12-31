@@ -1,7 +1,7 @@
 import { isSessionId } from './sessionId'
 import { currentSession, isCurrentSession, useAuth, type ConsoleAccount } from '../store/auth'
 import { copy as t } from '../lib/copy'
-import { isTimeZone } from './temporal'
+import { hasFactTime, isTimeZone } from '../../../clients/typescript/src/responseValidation'
 import { isValidApiKey } from './apiKey'
 import { readSseEvents } from './sse'
 import type { components, operations } from '../../../clients/typescript/src/generated/openapi'
@@ -237,26 +237,6 @@ function isOperationItem(item: OperationSummary): boolean {
 
 function isOptionalDateTime(value: string | null | undefined): boolean {
   return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
-}
-
-const TIME_PRECISIONS = new Set(['YEAR', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND'])
-
-function isTemporal(time: FactItem['valid_at']): boolean {
-  return time === null || (typeof time?.value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time.value)
-    && Number.isFinite(Date.parse(time.value)) && new Date(time.value).toISOString() === time.value.replace('Z', '.000Z')
-    && TIME_PRECISIONS.has(time.precision))
-}
-
-function hasFactTime(item: Pick<FactItem, 'kind' | 'schedule' | 'valid_at' | 'invalid_at'>): boolean {
-  if (!isTemporal(item.valid_at) || !isTemporal(item.invalid_at)) return false
-  if (item.valid_at && item.invalid_at && item.valid_at.value >= item.invalid_at.value) return false
-  const { kind, schedule } = item
-  if (!['STATE', 'EVENT', 'PLAN'].includes(kind)) return false
-  if (schedule === null) return true
-  if (kind !== 'PLAN' || !schedule) return false
-  const { start, end, deadline } = schedule
-  return [start, end, deadline].every(isTemporal) && Boolean(start || deadline)
-    && (!end || Boolean(start && start.value < end.value))
 }
 
 function isFactItem(item: FactItem): boolean {
@@ -543,10 +523,10 @@ export const api = {
     }
     return page
   },
-  async timelineMonths(tz: string, signal?: AbortSignal): Promise<string[]> {
+  async timelineMonths(signal?: AbortSignal): Promise<string[]> {
     const spaceId = requireSelectedSpaceId()
     const data = await request<components['schemas']['TimelineMonths']>(
-      `/v1/spaces/${spaceId}/timeline/months${qs({ tz, calendar_only: true })}`, { signal },
+      `/v1/spaces/${spaceId}/timeline/months${qs({ calendar_only: true })}`, { signal },
     )
     if (!Array.isArray(data?.months) || data.months.some(
       month => typeof month !== 'string' || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month),

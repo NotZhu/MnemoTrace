@@ -58,7 +58,7 @@ export function buildCategoryDistribution(
     })
 }
 
-export function formatFactDate(iso: string | null | undefined, nowMs: number = Date.now(), zone: string = 'UTC'): string {
+export function formatFactDate(iso: string | null | undefined, nowMs: number, zone: string): string {
   if (!iso) return ''
   const parsed = Date.parse(iso)
   if (Number.isNaN(parsed)) return iso.slice(0, 10)

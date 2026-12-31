@@ -47,7 +47,7 @@ class MessageInput:
 
 
 class UnrepresentableMessageTime(InvalidMessage):
-    """表示指定下标的发言时刻超出抽取时区支持的日历范围。"""
+    """表示指定下标的发言时刻超出空间时区支持的日历范围。"""
 
     def __init__(self, message_index: int) -> None:
         super().__init__("消息发言时刻超出支持的日历范围")
@@ -57,7 +57,7 @@ class UnrepresentableMessageTime(InvalidMessage):
 def validate_message_timestamps(
     timestamps: Iterable[float | None], *, timezone: tzinfo
 ) -> None:
-    """检查已验证的 UTC 发言时刻能否用抽取时区表示，允许尚未补齐的时刻。"""
+    """检查已验证的 UTC 发言时刻能否用空间时区表示，允许尚未补齐的时刻。"""
     for index, sent_at in enumerate(timestamps):
         if sent_at is not None and local_datetime(sent_at, timezone=timezone) is None:
             raise UnrepresentableMessageTime(index)

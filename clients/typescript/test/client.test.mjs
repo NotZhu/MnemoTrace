@@ -582,14 +582,14 @@ test('时间线月份独立查询，反向续页保留时间范围', async () =>
   const sdk = client(async url => {
     const target = new URL(url)
     if (target.pathname === '/proxy' + SPACE + '/timeline/months') {
-      assert.equal(target.searchParams.get('tz'), 'Asia/Shanghai')
+      assert.deepEqual(Object.fromEntries(target.searchParams), { calendar_only: 'true' })
       return json({ months: ['2026-11'] })
     }
     assert.equal(target.pathname, '/proxy' + SPACE + '/timeline')
     assert.deepEqual(Object.fromEntries(target.searchParams), { ...bounds, prev_cursor: 'newer' })
     return json({ items: [], next_cursor: null, prev_cursor: null, evaluated_at: TIME })
   })
-  assert.deepEqual(await sdk.listTimelineMonths(HANDLE.spaceId, { tz: 'Asia/Shanghai' }), { months: ['2026-11'] })
+  assert.deepEqual(await sdk.listTimelineMonths(HANDLE.spaceId, { calendar_only: true }), { months: ['2026-11'] })
   await sdk.listTimeline(HANDLE.spaceId, { ...bounds, prev_cursor: 'newer' })
 })
 

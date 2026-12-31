@@ -22,7 +22,6 @@ from ...domain.values import Predicate
 from ...ports.queries import MAX_GRAPH_EDGES, FactState
 from ..schemas.common import (
     RFC3339,
-    IanaTimezone,
     NonblankText,
     PageQuery,
 )
@@ -201,12 +200,11 @@ class TimelineQueryParams(PageQuery):
 
 
 class TimelineMonthsQuery(BaseModel):
-    """按可见性和时区读取月份索引。"""
+    """按可见性读取空间当地月份索引。"""
 
     model_config = ConfigDict(extra="forbid")
     include_sensitive: bool = False
     calendar_only: bool = False
-    tz: IanaTimezone = "UTC"
 
 
 class TimelineMonths(BaseModel):

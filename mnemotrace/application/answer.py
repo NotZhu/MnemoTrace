@@ -72,17 +72,11 @@ type AnswerStreamEvent = AnswerDeltaEvent | AnswerDoneEvent
 
 def _build_answer_prompt(query: RecallQuery, recall: RecallResult) -> str:
     zone = ZoneInfo(recall.space_timezone)
-    reference = (
-        recall.reference_time
-        if recall.reference_time is not None
-        else query.reference_time
-    )
-    lines: list[str] = []
-    if reference is not None:
-        local = local_datetime(reference, timezone=zone)
-        label = zone.key if local is not None else "UTC"
-        instant = local or utc_datetime(reference)
-        lines.append(f"Query time ({label}): {instant.isoformat()}")
+    reference = recall.reference_time
+    local = local_datetime(reference, timezone=zone)
+    label = zone.key if local is not None else "UTC"
+    instant = local or utc_datetime(reference)
+    lines = [f"Query time ({label}): {instant.isoformat()}"]
     lines.append("<memory_evidence>")
     messages = recall.source_messages or ()
     refs = {m.id: f"M{i}" for i, m in enumerate(messages, 1)}

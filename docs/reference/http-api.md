@@ -110,7 +110,7 @@ HTTP 与 MCP 的 `remember` 共用会话和幂等规则。可选的 `session_id`
 - 同一空间内重试必须保持原幂等键和请求内容，首次省略 ID 时重试也要省略。HTTP 的 `Idempotency-Key` 对应 MCP 的 `idempotency_key`。跨入口重放返回同一任务，换会话或消息会返回 `idempotency_conflict`。
 - 擦除会话或清空空间后，原会话 ID 和原写入键均不可复用。读取或删除不存在的会话不会创建会话。
 
-每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `sent_at`。对新任务，发言时刻须能转换到空间创建时固定的时区，否则返回 `422 invalid_request` 并指向对应的 `sent_at` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [抽取时区配置](../../deploy/README.md#配置)
+每次提交一个按原始发言顺序排列的消息批次。`messages` 包含 1 到 64 条消息，`role` 可为 `user` 或 `assistant`。已知发言时刻时，可传入带时区的 RFC 3339 `sent_at`。对新任务，发言时刻须能转换到空间创建时固定的时区，否则返回 `422 invalid_request` 并指向对应的 `sent_at` 字段。省略时使用任务接收时刻。在已有空间接入时，把示例消息换成实际消息。 [空间默认时区配置](../../deploy/README.md#配置)
 
 ```bash
 WRITE_KEY=$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')
@@ -248,7 +248,7 @@ print(next((item["source_message_ids"][0] for item in evidence if item["source_m
 | 召回 | `POST /v1/spaces/{space_id}/recall`                                | 召回证据                       |
 | 问答 | `POST /v1/spaces/{space_id}/answer`                                | 流式返回证据和回答             |
 | 事实 | `GET /v1/spaces/{space_id}/facts`                                  | 列出事实                       |
-| 时间线月份 | `GET /v1/spaces/{space_id}/timeline/months` | 按时区列出有可见主事实的月份 |
+| 时间线月份 | `GET /v1/spaces/{space_id}/timeline/months` | 按空间时区列出有可见主事实的月份 |
 | 时间线 | `GET /v1/spaces/{space_id}/timeline`                             | 按发生时间列出时间线与替换链   |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}`                        | 读取事实                       |
 | 事实 | `GET /v1/spaces/{space_id}/facts/{fact_id}/changes`                | 列出事实变更                   |
@@ -433,13 +433,13 @@ HTTP（含 SSE）统一用 UTC 整秒表示业务时间，系统时间保留亚�
 
 `GET /v1/spaces/{space_id}/timeline` 的主轴只包含有明确发生时间（`valid_at`）且没有可见当前截止归因的事实，按 `valid_at` 倒序稳定分页。每条记录的 `superseded` 包含沿当前截止归因追溯的全部可见旧事实。`include_sensitive` 默认为 `false`，此时替换链在敏感节点处断开，有发生时间的可见旧事实可回到主轴。
 
-`/timeline` 和 `/timeline/months` 均接受 `calendar_only`（默认 `false`）。传 `true` 时在分页与月份聚合前仅保留日、小时、分钟或秒精度的主事实，替换链仍可含年、月、周精度。计划按成立时间 `valid_at` 定位，执行区间与期限只作补充。控制台按空间时区传入 `tz` 并换算月界。
+`/timeline` 和 `/timeline/months` 均接受 `calendar_only`（默认 `false`）。传 `true` 时在分页与月份聚合前仅保留日、小时、分钟或秒精度的主事实，替换链仍可含年、月、周精度。计划按成立时间 `valid_at` 定位，执行区间与期限只作补充。服务端按空间时区聚合月份，控制台按同一时区换算月界。
 
 可选的 RFC 3339 参数 `since`（含）和 `before`（不含）限制主事实的发生时间，不裁剪替换链。同时提供时须满足 `since < before`。例如按上海时间读取 2026 年 12 月，可传 `since=2026-11-30T16:00:00Z` 和 `before=2026-12-31T16:00:00Z`。
 
 将响应的 `next_cursor` 作为 `cursor` 加载更早页，将 `prev_cursor` 作为 `prev_cursor` 加载更新页。两者互斥，无对应方向记录时该游标为 `null`。续页须保留原 `since`、`before`、`calendar_only` 和 `include_sensitive`，可调整 `limit`。筛选条件绑定到游标，避免翻页越界，参见 [AIP-158](https://google.aip.dev/158)。
 
-`GET /v1/spaces/{space_id}/timeline/months` 接受 `include_sensitive`（默认 `false`）和 `tz`（IANA 时区名，默认 `UTC`），返回倒序去重的自然月，例如 `{"months":["2026-12","2026-10"]}`。月份索引单独读取，避免每次续页都对整个空间做月份聚合。
+`GET /v1/spaces/{space_id}/timeline/months` 接受 `include_sensitive` 和 `calendar_only`（均默认 `false`），返回按空间固定时区归组、倒序去重的自然月，例如 `{"months":["2026-12","2026-10"]}`。月份索引单独读取，避免每次续页都对整个空间做月份聚合。
 
 任务的事实变更和事实的有效期变更通过端点索引中的 `fact-changes` 和 `changes` 接口查询。审计记录包含变更前后的有效期和截止归因；行为细节见[记忆引擎架构](../architecture/memory.md#事实生命周期)。
 

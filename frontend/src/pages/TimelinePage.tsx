@@ -20,7 +20,7 @@ export default function TimelinePage() {
   const calendar = viewMode === 'calendar'
   const [target, setTarget] = useState<{ spaceId: typeof spaceId; year: number; month: number } | null>(null)
   const list = useTimeline(!calendar)
-  const index = useTimelineMonths(calendar, zone)
+  const index = useTimelineMonths(calendar)
   const months = index.data ?? []
   const active = target && target.spaceId === spaceId ? target : parseMonthKey(months[0] ?? '')
   const hasRecords = !!active && months.includes(monthKeyOf(active.year, active.month))

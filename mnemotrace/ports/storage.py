@@ -441,13 +441,12 @@ class SpaceReader(Protocol):
         *,
         exclude_sensitive: bool = True,
         calendar_only: bool = False,
-        timezone: str = "UTC",
     ) -> Sequence[str]:
-        """返回可见时间线主轴事实覆盖的全部自然月（指定时区 YYYY-MM，倒序去重）。
+        """返回可见时间线主轴事实覆盖的全部空间当地自然月（YYYY-MM，倒序去重）。
 
         Args:
             exclude_sensitive: 是否排除敏感事实。
-            timezone: 用于归组自然月的 IANA 时区名，默认 UTC。
+            calendar_only: 是否仅保留日或更细精度的主轴事实。
 
         Returns:
             按时间倒序排列的 ``YYYY-MM`` 字符串序列。

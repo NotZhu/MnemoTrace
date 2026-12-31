@@ -214,7 +214,7 @@ class RecallEvidence:
 
 @dataclass(frozen=True)
 class RecallResult:
-    """保存证据、降级原因、实际重排状态、查询参考时刻及正文截断状态。"""
+    """保存证据、降级原因、实际重排状态、查询参考时刻、空间时区及正文截断状态。"""
 
     evidence: tuple[RecallEvidence, ...]
     degraded_reasons: tuple[RecallDegradedReason, ...] = ()
@@ -222,8 +222,9 @@ class RecallResult:
     truncated: bool = False
     source_messages: tuple[Message, ...] | None = None
     source_messages_truncated: bool = False
-    reference_time: float | None = None
-    space_timezone: str = "UTC"
+    _: KW_ONLY
+    reference_time: float
+    space_timezone: str
 
 
 @dataclass(frozen=True)

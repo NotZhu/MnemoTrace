@@ -12,11 +12,6 @@ function calendar(zone: string) {
   return formatter
 }
 
-export function isTimeZone(zone: unknown): zone is string {
-  if (typeof zone !== 'string' || !zone || /^[+-]/.test(zone)) return false
-  try { calendar(zone); return true } catch { return false }
-}
-
 export function localParts(ms: number, zone: string) {
   const parts = Object.fromEntries(calendar(zone).formatToParts(ms).map(p => [p.type, p.value]))
   const { month, day, hour, minute, second } = parts

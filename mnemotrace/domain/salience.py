@@ -15,8 +15,8 @@ _HALF_LIFE_SECONDS = 14 * 86_400
 _REINFORCEMENT_DIVISOR = 3
 
 
-def _legacy_anchor(fact: Fact) -> float:
-    """未初始化的计划最多保护到提前失效时，其他旧事实从生效时回溯。"""
+def _uninitialized_anchor(fact: Fact) -> float:
+    """未初始化的计划最多保护到提前失效时，其他事实从生效时回溯。"""
     start = fact.valid_at
     if fact.schedule is not None:
         start = fact.schedule.start or fact.schedule.deadline or start
@@ -53,10 +53,10 @@ class FactSalience:
 
 
 def effective_salience(fact: Fact, stored: FactSalience | None, at: float) -> float:
-    """从缺行旧记忆、初始化行或最后一次强化惰性计算显著度。"""
+    """从未初始化、已初始化或最后一次强化的状态惰性计算显著度。"""
     at = timestamp(at, "at", DomainError)
     if stored is None:
-        anchor, value = _legacy_anchor(fact), _BASELINE
+        anchor, value = _uninitialized_anchor(fact), _BASELINE
     else:
         anchor = fact.created_at if stored.last_access is None else stored.last_access
         value = stored.salience

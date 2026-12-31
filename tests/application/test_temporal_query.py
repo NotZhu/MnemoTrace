@@ -58,7 +58,6 @@ async def test_real_parser_with_local_reference_and_multiple_ranges() -> None:
         for text, intent in [
             ("最近在忙什么", TemporalIntent.NONE),
             ("现在住在哪里", TemporalIntent.CURRENT_STATE),
-            ("v2025.03.10", TemporalIntent.NONE),
             ("2025年2月30日", TemporalIntent.NONE),
             ("项目代号", TemporalIntent.NONE),
         ]:
@@ -122,6 +121,17 @@ async def test_priority_and_clipping() -> None:
     assert await resolve_temporal_query(
         "去年和明年各有什么安排", _NOW, _ZONE.key, parser
     ) == TemporalQuery(TemporalIntent.HISTORICAL_RANGE, past)
+
+
+@pytest.mark.anyio
+async def test_version_number_reaches_date_parser_unchanged() -> None:
+    text = "v2025.03.10 昨天有哪些报错"
+    parser = AsyncMock()
+    yesterday = _window("2026-06-14", "2026-06-15")
+    parser.parse.return_value = (yesterday,)
+    result = await resolve_temporal_query(text, _NOW, _ZONE.key, parser)
+    parser.parse.assert_awaited_once_with(text, _ANCHOR, _ZONE.key)
+    assert result == TemporalQuery(TemporalIntent.HISTORICAL_RANGE, yesterday)
 
 
 @pytest.mark.anyio

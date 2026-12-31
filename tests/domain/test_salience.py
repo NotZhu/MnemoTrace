@@ -24,7 +24,7 @@ def test_decay_and_reinforcement(fact: Fact) -> None:
     assert reinforce(fact, None, 0).salience <= 1.2
 
 
-def test_plan_cutoff_only_caps_legacy_anchor(fact: Fact) -> None:
+def test_plan_cutoff_only_caps_uninitialized_anchor(fact: Fact) -> None:
     def sec(value: float) -> TemporalValue:
         return TemporalValue(value, TimePrecision.SECOND)
 

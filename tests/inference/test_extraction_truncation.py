@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC
 from typing import NotRequired, TypedDict, cast
 from unittest.mock import Mock
 
@@ -395,7 +396,11 @@ def test_extraction_child_window_rebuilds_previous_and_summary_within_budget() -
         async with configured_chat(respond_budget, env=tight_env) as llm:
             assert (
                 await extract_facts(
-                    llm, context_budget, new_budget, session_summary=summary
+                    llm,
+                    context_budget,
+                    new_budget,
+                    timezone=UTC,
+                    session_summary=summary,
                 )
                 == ()
             )

@@ -345,7 +345,7 @@ export interface paths {
         };
         /**
          * List Timeline Months
-         * @description 按指定时区列出可见时间线主事实覆盖的月份。
+         * @description 按空间时区列出可见时间线主事实覆盖的月份。
          */
         get: operations["listTimelineMonths"];
         put?: never;
@@ -6710,7 +6710,6 @@ export interface operations {
             query?: {
                 include_sensitive?: boolean;
                 calendar_only?: boolean;
-                tz?: string;
             };
             header?: never;
             path: {

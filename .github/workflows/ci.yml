@@ -47,12 +47,13 @@ jobs:
           MNEMOTRACE_IMAGE: mnemotrace:console-ci
         run: |
           compose() { docker compose --env-file deploy/.env.example -f deploy/compose.yaml -f tests/deploy/compose.yaml "$@"; }
-          MNEMOTRACE_EXTRACTION_TIMEZONE=Asia/Shanghai compose --profile ops config --format json |
+          MNEMOTRACE_DEFAULT_SPACE_TIMEZONE=Asia/Shanghai compose --profile ops config --format json |
             node -e '
               const { services } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-              for (const name of ["api", "worker", "admin"]) {
-                require("node:assert/strict").equal(services[name].environment.MNEMOTRACE_EXTRACTION_TIMEZONE, "Asia/Shanghai", name)
+              for (const name of ["api", "admin"]) {
+                require("node:assert/strict").equal(services[name].environment.MNEMOTRACE_DEFAULT_SPACE_TIMEZONE, "Asia/Shanghai", name)
               }
+              require("node:assert/strict").equal(services.worker.environment.MNEMOTRACE_DEFAULT_SPACE_TIMEZONE, undefined)
             '
           trap 'compose down --volumes' EXIT
           compose up --build --wait --wait-timeout 150

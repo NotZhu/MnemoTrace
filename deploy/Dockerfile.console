@@ -7,6 +7,7 @@ COPY frontend/index.html frontend/tsconfig*.json frontend/vite.config.ts fronten
 COPY frontend/src/ src/
 COPY frontend/public/ public/
 COPY clients/typescript/src/generated/openapi.ts /app/clients/typescript/src/generated/openapi.ts
+COPY clients/typescript/src/responseValidation.ts /app/clients/typescript/src/responseValidation.ts
 RUN pnpm run build
 
 FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03

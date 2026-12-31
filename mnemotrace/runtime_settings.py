@@ -93,29 +93,27 @@ def _seconds(env: Mapping[str, str], name: str, default: int) -> int:
 def read_default_space_timezone(env: Mapping[str, str]) -> str:
     """仅供创建空间时确定默认时区。"""
     try:
-        return validate_timezone(env.get("MNEMOTRACE_EXTRACTION_TIMEZONE", "UTC"))
+        return validate_timezone(env.get("MNEMOTRACE_DEFAULT_SPACE_TIMEZONE", "UTC"))
     except ValueError:
         raise ValueError(
-            "MNEMOTRACE_EXTRACTION_TIMEZONE 须为有效的 IANA 时区名称"
+            "MNEMOTRACE_DEFAULT_SPACE_TIMEZONE 须为有效的 IANA 时区名称"
         ) from None
 
 
 @dataclass(frozen=True)
 class RuntimeSettings:
-    """提供数据库连接串、推理环境和新空间的默认时区。"""
+    """提供数据库连接串、推理环境和数据库时限。"""
 
     postgres_dsn: str = field(repr=False)
     inference_env: Mapping[str, str] = field(default_factory=dict, repr=False)
     database_timeouts: DatabaseTimeouts = field(default_factory=DatabaseTimeouts)
-    default_space_timezone: str = "UTC"
 
     def __post_init__(self) -> None:
         _validate_postgres_dsn(self.postgres_dsn)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
-        """解析两个进程共用的数据库、推理和空间配置。"""
-        default_space_timezone = read_default_space_timezone(env)
+        """解析两个进程共用的数据库和推理配置。"""
         inference_env = {
             key: value
             for key, value in env.items()
@@ -133,5 +131,4 @@ class RuntimeSettings:
             env.get(_POSTGRES_DSN, "").strip(),
             inference_env,
             DatabaseTimeouts.from_env(env),
-            default_space_timezone,
         )

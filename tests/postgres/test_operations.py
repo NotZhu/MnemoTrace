@@ -177,7 +177,7 @@ async def _scope(
     env = {
         "MNEMOTRACE_POSTGRES_DSN": database.runtime,
         "MNEMOTRACE_QUEUE_LIMIT": str(limit),
-        "MNEMOTRACE_EXTRACTION_TIMEZONE": default_space_timezone,
+        "MNEMOTRACE_DEFAULT_SPACE_TIMEZONE": default_space_timezone,
         **(config if configured else {}),
     }
     app = create_app(Settings.from_env(env))
@@ -213,7 +213,7 @@ async def _scope(
 def test_http_rejects_unrepresentable_sent_at_before_enqueue(
     database: PgDatabase,
 ) -> None:
-    """新批次的发言时刻须能转换到配置的抽取时区。"""
+    """新批次的发言时刻须能转换到配置的空间时区。"""
 
     async def exercise() -> None:
         async with _scope(database, default_space_timezone="Asia/Shanghai") as scope:
@@ -436,7 +436,7 @@ def test_http_admission_idempotency_capacity_and_publication(
 def test_http_write_worker_uses_space_timezone(
     database: PgDatabase, monkeypatch: pytest.MonkeyPatch, zone: str, valid_at: str
 ) -> None:
-    """午夜后的同一条原文按空间时区解析，不受 worker 配置变化影响。"""
+    """午夜后的同一条原文按各自空间时区解析，worker 无需配置时区。"""
 
     @asynccontextmanager
     async def inference(
@@ -480,9 +480,7 @@ def test_http_write_worker_uses_space_timezone(
             assert admitted.status_code == 202
             await asyncio.wait_for(
                 worker._run(
-                    RuntimeSettings(
-                        database.runtime, default_space_timezone="Europe/Paris"
-                    ),
+                    RuntimeSettings(database.runtime),
                     worker._WorkerConcurrency(write=1),
                 ),
                 timeout=5,

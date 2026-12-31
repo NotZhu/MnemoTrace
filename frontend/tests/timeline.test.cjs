@@ -286,10 +286,10 @@ test('时间线接口遵循 /v1/spaces/{space_id}/timeline 契约并拒绝无发
   assert.equal(page.items.length, 1)
   assert.equal(page.items[0].superseded[0].fact_id, old.fact_id)
   s.respond(async () => Response.json({ months: ['2026-11'] }))
-  assert.deepEqual([...await s.api.timelineMonths('Asia/Shanghai')], ['2026-11'])
-  assert.equal(s.requests[1].url, `/v1/spaces/${s.spaceId}/timeline/months?tz=Asia%2FShanghai&calendar_only=true`)
+  assert.deepEqual([...await s.api.timelineMonths()], ['2026-11'])
+  assert.equal(s.requests[1].url, `/v1/spaces/${s.spaceId}/timeline/months?calendar_only=true`)
   s.respond(async () => Response.json({ months: ['2026-13'] }))
-  await assert.rejects(s.api.timelineMonths('UTC'), { status: 502 })
+  await assert.rejects(s.api.timelineMonths(), { status: 502 })
 
   s.respond(async () => Response.json({
     items: [{ fact: makeFact('3'.repeat(32), '无发生时间', { valid_at: null }), superseded: [] }],

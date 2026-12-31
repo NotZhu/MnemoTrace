@@ -46,7 +46,7 @@ const client = new MnemoTraceClient({
 })
 
 const { timezone } = await client.getSpace(spaceId)
-const { months } = await client.listTimelineMonths(spaceId, { tz: timezone, calendar_only: true })
+const { months } = await client.listTimelineMonths(spaceId, { calendar_only: true })
 console.log(timezone, months)
 
 const operation = await client.rememberAndWait(

@@ -747,7 +747,9 @@ def test_recall_reports_inference_timeout_and_keeps_the_expected_order(
             assert result.degraded_reasons == ("embedding_timeout",)
             assert await reader.recall(
                 RecallQuery("未命中", rerank=True, prefer_recent=prefer_recent),
-            ) == RecallResult((), ("embedding_timeout",), reference_time=100.0)
+            ) == RecallResult(
+                (), ("embedding_timeout",), reference_time=100.0, space_timezone="UTC"
+            )
         else:
             assert ids == [shared.id, lexical.id if boosted else semantic.id]
             assert result.degraded_reasons == ("reranker_timeout",)

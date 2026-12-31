@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from typing import Self
 from urllib.parse import urlsplit
 
-from ..runtime_settings import RuntimeSettings
+from ..domain.space import validate_timezone
+from ..runtime_settings import RuntimeSettings, read_default_space_timezone
 from .mcp.settings import McpSettings
 
 _DEFAULT_MAX_BODY_BYTES = 64 * 1024
@@ -30,6 +31,7 @@ class Settings:
     queue_limit: int = _DEFAULT_QUEUE_LIMIT
     console_origin: str = _DEFAULT_CONSOLE_ORIGIN
     mcp: McpSettings = field(default_factory=McpSettings)
+    default_space_timezone: str = "UTC"
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -58,6 +60,12 @@ class Settings:
             raise ValueError(
                 "MNEMOTRACE_CONSOLE_ORIGIN 须为 HTTPS origin 或回环 HTTP origin"
             ) from None
+        try:
+            validate_timezone(self.default_space_timezone)
+        except ValueError:
+            raise ValueError(
+                "MNEMOTRACE_DEFAULT_SPACE_TIMEZONE 须为有效的 IANA 时区名称"
+            ) from None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -74,4 +82,5 @@ class Settings:
                 "MNEMOTRACE_CONSOLE_ORIGIN", _DEFAULT_CONSOLE_ORIGIN
             ),
             mcp=McpSettings.from_env(env),
+            default_space_timezone=read_default_space_timezone(env),
         )

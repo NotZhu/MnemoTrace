@@ -371,6 +371,11 @@ async def test_openapi_request_and_response_schemas(openapi_response: Response) 
     """公开契约描述分页、写入与擦除参数，以及响应结构。"""
     spec = openapi_response.json()
     schemas = spec["components"]["schemas"]
+    months = spec["paths"]["/v1/spaces/{space_id}/timeline/months"]["get"]
+    assert {p["name"] for p in months["parameters"] if p["in"] == "query"} == {
+        "include_sensitive",
+        "calendar_only",
+    }
     answer = spec["paths"]["/v1/spaces/{space_id}/answer"]["post"]["responses"]["200"]
     assert answer["content"] == {"text/event-stream": {"schema": {"type": "string"}}}
     stats = spec["paths"]["/v1/spaces/{space_id}/stats"]["get"]["responses"]
@@ -1652,11 +1657,16 @@ async def test_list_timeline_orders_dated_facts_groups_superseded_and_isolates_s
 
 
 @pytest.mark.anyio
-async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -> None:
-    """时间线支持按时区归组月份、按时间点跳转、向上续页及参数互斥校验。"""
+@pytest.mark.parametrize(
+    ("zone", "boundary_month"), [("UTC", "2026-03"), ("Asia/Shanghai", "2026-04")]
+)
+async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone(
+    zone: str, boundary_month: str
+) -> None:
+    """时间线按空间时区归组月份，支持时间点跳转、向上续页及参数互斥校验。"""
     clock = FakeClock(at=1_780_000_000.0)
     storage = FakeStorage(clock=clock)
-    space = Space(SpaceId("a" * 32), "owner", "时区时间线", clock.now())
+    space = Space(SpaceId("a" * 32), "owner", "时区时间线", clock.now(), timezone=zone)
     await storage.create_space(space)
     subject = Entity(space.id, "用户")
     t_june = datetime(2026, 6, 10, 12, 0, tzinfo=UTC).timestamp()
@@ -1743,24 +1753,18 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        utc_page = await client.get(url + "/months", params={"tz": "UTC"})
-        assert utc_page.status_code == 200
-        assert utc_page.json()["months"] == ["2026-06", "2026-03", "2025-11"]
+        page = await client.get(url + "/months")
+        assert page.status_code == 200
+        assert page.json()["months"] == ["2026-06", boundary_month, "2025-11"]
         assert "months" not in (await client.get(url)).json()
 
-        shanghai_page = await client.get(
-            url + "/months", params={"tz": "Asia/Shanghai"}
-        )
-        assert shanghai_page.status_code == 200
-        assert shanghai_page.json()["months"] == ["2026-06", "2026-04", "2025-11"]
-
         sensitive_page = await client.get(
-            url + "/months", params={"include_sensitive": "true", "tz": "UTC"}
+            url + "/months", params={"include_sensitive": "true"}
         )
         assert sensitive_page.status_code == 200
         assert sensitive_page.json()["months"] == [
             "2026-06",
-            "2026-03",
+            boundary_month,
             "2025-11",
             "2024-01",
         ]
@@ -1796,5 +1800,5 @@ async def test_list_timeline_supports_bidirectional_paging_jump_and_timezone() -
         ):
             rejected = await client.get(url, params=bad_params)
             _assert_problem(rejected, 422, "invalid_request")
-        invalid = await client.get(url + "/months", params={"tz": "Mars/Phobos"})
+        invalid = await client.get(url + "/months", params={"tz": "UTC"})
         _assert_problem(invalid, 422, "invalid_request")

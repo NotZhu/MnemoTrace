@@ -25,6 +25,7 @@
   },
   "include": [
     "src",
-    "../clients/typescript/src/generated/openapi.ts"
+    "../clients/typescript/src/generated/openapi.ts",
+    "../clients/typescript/src/responseValidation.ts"
   ]
 }

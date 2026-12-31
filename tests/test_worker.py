@@ -27,6 +27,7 @@ from mnemotrace.application.task_policy import ClaimOutcome
 from mnemotrace.domain.ids import SessionId, SpaceId
 from mnemotrace.runtime_settings import RuntimeSettings
 from mnemotrace.server.__main__ import main as server_main
+from mnemotrace.server.settings import Settings
 
 
 @pytest.mark.parametrize(
@@ -43,7 +44,6 @@ def test_worker_passes_concurrency_to_runtime(
     expected: tuple[int, int, int],
 ) -> None:
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", "dbname=unused")
-    monkeypatch.delenv("MNEMOTRACE_EXTRACTION_TIMEZONE", raising=False)
     monkeypatch.setattr(sys, "argv", ["mnemotrace.worker", *flags])
     run_worker = AsyncMock()
     monkeypatch.setattr(worker, "_run", run_worker)
@@ -124,48 +124,40 @@ def test_worker_starts_configured_consumers_with_matching_pool_limit(
 @pytest.mark.parametrize(
     ("configured", "expected"), [(None, "UTC"), ("Asia/Shanghai", "Asia/Shanghai")]
 )
-def test_worker_loads_default_space_timezone(
-    monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str
+def test_http_loads_default_space_timezone(
+    configured: str | None, expected: str
 ) -> None:
     """命令行按部署配置选择时区，省略时保持 UTC。"""
-    monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", "dbname=unused")
-    monkeypatch.setattr(sys, "argv", ["mnemotrace.worker"])
-    if configured is None:
-        monkeypatch.delenv("MNEMOTRACE_EXTRACTION_TIMEZONE", raising=False)
-    else:
-        monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", configured)
-    run_worker = AsyncMock()
-    monkeypatch.setattr(worker, "_run", run_worker)
-
-    assert worker.main() == 0
-    run_worker.assert_awaited_once()
-    settings = run_worker.await_args_list[0].args[0]
-    assert isinstance(settings, RuntimeSettings)
+    env = {"MNEMOTRACE_POSTGRES_DSN": "dbname=unused"}
+    if configured is not None:
+        env["MNEMOTRACE_DEFAULT_SPACE_TIMEZONE"] = configured
+    settings = Settings.from_env(env)
     assert settings.default_space_timezone == expected
+    with pytest.raises(ValueError, match="MNEMOTRACE_DEFAULT_SPACE_TIMEZONE"):
+        Settings(RuntimeSettings("dbname=unused"), default_space_timezone="Invalid/Zone")
 
 
 @pytest.mark.parametrize("configured", ["Invalid/TimeZone", ""])
-@pytest.mark.parametrize(
-    "entrypoint", [worker.main, server_main], ids=["worker", "http"]
-)
-def test_process_rejects_invalid_default_space_timezone_before_starting(
+def test_only_http_rejects_invalid_default_space_timezone_before_starting(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     configured: str,
-    entrypoint: Callable[[], int],
 ) -> None:
-    """HTTP 与 worker 在启动前拒绝无效的空间默认时区。"""
+    """仅创建空间的 HTTP 进程校验默认时区，worker 按空间读取时区。"""
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", "dbname=unused")
-    monkeypatch.setenv("MNEMOTRACE_EXTRACTION_TIMEZONE", configured)
+    monkeypatch.setenv("MNEMOTRACE_DEFAULT_SPACE_TIMEZONE", configured)
     monkeypatch.setattr(sys, "argv", ["mnemotrace"])
     run_worker = AsyncMock()
     monkeypatch.setattr(worker, "_run", run_worker)
 
     with pytest.raises(SystemExit) as exit_info:
-        entrypoint()
+        server_main()
     assert exit_info.value.code == 2
-    assert "MNEMOTRACE_EXTRACTION_TIMEZONE" in capsys.readouterr().err
+    assert "MNEMOTRACE_DEFAULT_SPACE_TIMEZONE" in capsys.readouterr().err
     run_worker.assert_not_awaited()
+    monkeypatch.setattr(sys, "argv", ["mnemotrace.worker"])
+    assert worker.main() == 0
+    run_worker.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -183,7 +175,7 @@ def test_http_limits_only_apply_to_http_process(
 ) -> None:
     """API 拒绝非法接收限制，worker 命令仍能进入运行流程。"""
     monkeypatch.setenv("MNEMOTRACE_POSTGRES_DSN", "dbname=unused")
-    monkeypatch.delenv("MNEMOTRACE_EXTRACTION_TIMEZONE", raising=False)
+    monkeypatch.delenv("MNEMOTRACE_DEFAULT_SPACE_TIMEZONE", raising=False)
     monkeypatch.delenv("MNEMOTRACE_MAX_BODY_BYTES", raising=False)
     monkeypatch.delenv("MNEMOTRACE_QUEUE_LIMIT", raising=False)
     monkeypatch.setenv(name, value)

@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime, tzinfo
 from typing import TypedDict, cast
 
 from ..diagnostics import correlation_id
@@ -403,7 +403,7 @@ async def extract_facts(
     context_messages: Sequence[Message],
     new_messages: Sequence[Message],
     *,
-    timezone: tzinfo = UTC,
+    timezone: tzinfo,
     session_summary: str | None = None,
 ) -> tuple[ExtractedFact, ...]:
     """在事务外抽取本批事实并精确去重，截断时按有界规则拆分或重抽。
